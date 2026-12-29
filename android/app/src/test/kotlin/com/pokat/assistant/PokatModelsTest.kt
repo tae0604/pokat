@@ -1,6 +1,8 @@
 package com.pokat.assistant
 
+import com.pokat.assistant.local.OnDeviceModelManager
 import com.pokat.assistant.local.OnDeviceStreamParser
+import java.io.File
 import com.pokat.assistant.model.ON_DEVICE_MODELS
 import com.pokat.assistant.model.PEBBLE_PRESETS
 import com.pokat.assistant.model.canRunComfortably
@@ -18,11 +20,13 @@ import org.junit.Test
 class PokatModelsTest {
     @Test
     fun pebblePresetsHaveCleanDescriptionsWithoutBaseModelLeaks() {
-        assertEquals(3, PEBBLE_PRESETS.size)
+        assertEquals(4, PEBBLE_PRESETS.size)
         for (p in PEBBLE_PRESETS) {
             assertFalse(p.subtitle.lowercase().contains("gemma"))
             assertFalse(p.subtitle.lowercase().contains("qwen"))
-            assertTrue(isPebbleWordmarkModel(p.id))
+            if (p.id != "pebble-mini") {
+                assertTrue(isPebbleWordmarkModel(p.id))
+            }
         }
         assertEquals(3, ON_DEVICE_MODELS.size)
         for (m in ON_DEVICE_MODELS) {
@@ -80,6 +84,56 @@ class PokatModelsTest {
         assertEquals(1, parser.toolCalls.size)
         assertEquals("device_info", parser.toolCalls[0].name)
         assertEquals("{}", parser.toolCalls[0].argsJson)
+    }
+
+    @Test
+    fun streamParserParsesQwen35XmlToolCallsAndStartInThink() {
+        val thinking = StringBuilder()
+        val content = StringBuilder()
+        val parser = OnDeviceStreamParser(
+            onThinkingDelta = { thinking.append(it) },
+            onContentDelta = { content.append(it) },
+            startInThink = true,
+        )
+        parser.feed("타이머를 맞춰야 한다.</th")
+        parser.feed("ink>\n<tool_call>\n<function=set_timer>\n<parameter=seconds>\n180\n</parameter>\n<parameter=label>\n라면\n</parameter>\n</function>\n</tool_call>")
+        parser.finish()
+
+        assertEquals("타이머를 맞춰야 한다.", thinking.toString())
+        assertEquals("", content.toString().trim())
+        assertEquals(1, parser.toolCalls.size)
+        assertEquals("set_timer", parser.toolCalls[0].name)
+        assertTrue(parser.toolCalls[0].argsJson.contains("\"seconds\":180"))
+        assertTrue(parser.toolCalls[0].argsJson.contains("\"label\":\"라면\""))
+    }
+
+    @Test
+    fun onDeviceModelsPointToCustomPebbleReleaseAndAssembleChunks() {
+        for (m in ON_DEVICE_MODELS) {
+            assertTrue(m.downloadUrl.startsWith("https://github.com/tae0604/pokat/releases/download/pebble-1.0-models/"))
+            assertTrue(m.downloadUrls.isNotEmpty())
+        }
+        val pro = ON_DEVICE_MODELS.first { it.id == "pebble-pro" }
+        assertEquals(2, pro.downloadUrls.size)
+
+        val dir = kotlin.io.path.createTempDirectory("pokat-join-test").toFile()
+        try {
+            val c1 = File(dir, "m.gguf.chunk0").apply { writeBytes("GGUF\u0003\u0000".toByteArray()) }
+            val c2 = File(dir, "m.gguf.chunk1").apply { writeBytes("\u0000\u0000ok".toByteArray()) }
+            val target = File(dir, "m.gguf")
+            assertTrue(OnDeviceModelManager.assembleChunks(listOf(c1, c2), target))
+            assertTrue(OnDeviceModelManager.hasGgufMagic(target))
+            assertEquals(10L, target.length())
+            assertFalse(c1.exists())
+            assertFalse(c2.exists())
+
+            val bad = File(dir, "bad.chunk0").apply { writeBytes("NOPE1234".toByteArray()) }
+            val badTarget = File(dir, "bad.gguf")
+            assertFalse(OnDeviceModelManager.assembleChunks(listOf(bad), badTarget))
+            assertFalse(badTarget.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

@@ -555,25 +555,32 @@ export const PEBBLE_PRESETS: Array<{
   subtitle: string;
 }> = [
   {
+    id: 'pebble-mini',
+    label: 'Pebble 1.0 Mini',
+    baseModel: 'qwen3.5:0.8b',
+    thinking: true,
+    subtitle: '저사양 PC와 스마트폰 공통 초경량 모델',
+  },
+  {
     id: 'pebble-lite',
     label: 'Pebble 1.0 Lite',
     baseModel: 'qwen3.5:2b',
     thinking: true,
-    subtitle: '일반 노트북용 경량 고속 모델',
+    subtitle: '일반 노트북과 중급 스마트폰 공통 경량 모델',
   },
   {
     id: 'pebble-pro',
     label: 'Pebble 1.0 Pro',
-    baseModel: 'qwen3.5:9b',
+    baseModel: 'qwen3.5:4b',
     thinking: true,
-    subtitle: '즉답과 추론을 지원하는 기본 올라운더',
+    subtitle: 'PC와 스마트폰이 같은 가중치를 공유하는 기본 올라운더',
   },
   {
     id: 'pebble-ultra',
     label: 'Pebble 1.0 Ultra',
-    baseModel: 'gemma4:12b',
+    baseModel: 'qwen3.5:9b',
     thinking: true,
-    subtitle: '복잡한 추론과 작업에 최적화된 최상위 모델',
+    subtitle: '복잡한 추론과 작업에 최적화된 PC 전용 최상위 모델',
   },
 ];
 

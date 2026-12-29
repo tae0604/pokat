@@ -45,6 +45,9 @@ class OnDeviceModelManager(private val context: Context) {
     fun deleteModel(modelId: String): Boolean {
         val spec = findOnDeviceModel(modelId)
         partFile(spec).delete()
+        modelsDir.listFiles()?.forEach { f ->
+            if (f.name.startsWith("${spec.fileName}.chunk")) f.delete()
+        }
         val f = modelFile(spec)
         return !f.exists() || f.delete()
     }
@@ -77,7 +80,20 @@ class OnDeviceModelManager(private val context: Context) {
             return@withContext Result.success(target)
         }
 
-        val existingBytes = if (part.exists()) part.length() else 0L
+        val urls = spec.downloadUrls.ifEmpty { listOf(spec.downloadUrl) }
+        val existingBytes = if (urls.size == 1) {
+            if (part.exists()) part.length() else 0L
+        } else {
+            urls.indices.sumOf { idx ->
+                val cf = File(modelsDir, "${spec.fileName}.chunk$idx")
+                val cp = File(modelsDir, "${spec.fileName}.chunk$idx.part")
+                when {
+                    cf.exists() -> cf.length()
+                    cp.exists() -> cp.length()
+                    else -> 0L
+                }
+            }
+        }
         val remainingBytes = (spec.sizeBytes - existingBytes).coerceAtLeast(0L)
         val requiredBytes = remainingBytes + (150L * 1024L * 1024L)
         val freeBytes = runCatching { StatFs(modelsDir.path).availableBytes }.getOrDefault(Long.MAX_VALUE)
@@ -98,7 +114,6 @@ class OnDeviceModelManager(private val context: Context) {
             )
             return@withContext Result.failure(IllegalStateException(msg))
         }
-        var conn: HttpURLConnection? = null
         try {
             onProgress(
                 OnDeviceDownloadState(
@@ -111,87 +126,52 @@ class OnDeviceModelManager(private val context: Context) {
                 )
             )
 
-            conn = openWithRedirects(
-                urlStr = spec.downloadUrl,
-                rangeStart = existingBytes,
-            )
-            activeConnection = conn
-
-            val code = conn.responseCode
-            if (cancelled) {
-                return@withContext Result.failure(Exception("다운로드가 취소되었습니다."))
-            }
-            if (code == 416 && part.exists() && hasGgufMagic(part)) {
+            if (urls.size == 1) {
+                downloadUrlToFile(urls[0], part, spec, 0L, spec.sizeBytes, onProgress)
+                if (!hasGgufMagic(part) || part.length() < MIN_VALID_BYTES) {
+                    part.delete()
+                    return@withContext Result.failure(Exception("다운로드한 모델 파일 검증에 실패했습니다."))
+                }
+                if (target.exists()) target.delete()
                 if (!part.renameTo(target)) {
                     part.copyTo(target, overwrite = true)
                     part.delete()
                 }
-                return@withContext Result.success(target)
-            }
-            if (code !in 200..299 && code != HttpURLConnection.HTTP_PARTIAL) {
-                return@withContext Result.failure(Exception("다운로드 서버 응답 오류 (HTTP $code)"))
-            }
-
-            val isResuming = code == HttpURLConnection.HTTP_PARTIAL && existingBytes > 0L
-            val contentLen = conn.getHeaderFieldLong("Content-Length", -1L)
-            val totalBytes = when {
-                isResuming && contentLen > 0L -> existingBytes + contentLen
-                contentLen > 0L -> contentLen
-                else -> spec.sizeBytes
-            }
-            var downloaded = if (isResuming) existingBytes else 0L
-
-            RandomAccessFile(part, "rw").use { raf ->
-                if (isResuming) {
-                    raf.seek(existingBytes)
-                } else {
-                    raf.setLength(0L)
-                }
-                val buffer = ByteArray(64 * 1024)
-                var lastEmitMs = 0L
-                conn.inputStream.use { input ->
-                    while (true) {
-                        if (cancelled) {
-                            return@withContext Result.failure(Exception("다운로드가 취소되었습니다."))
-                        }
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        raf.write(buffer, 0, read)
-                        downloaded += read
-
-                        val now = System.currentTimeMillis()
-                        if (now - lastEmitMs >= 200L || downloaded >= totalBytes) {
-                            lastEmitMs = now
-                            val curMb = downloaded / (1024L * 1024L)
-                            val totMb = (totalBytes.coerceAtLeast(1L)) / (1024L * 1024L)
-                            onProgress(
-                                OnDeviceDownloadState(
-                                    modelId = spec.id,
-                                    label = spec.label,
-                                    active = true,
-                                    downloadedBytes = downloaded,
-                                    totalBytes = totalBytes,
-                                    statusText = "${spec.label} 다운로드 중 ($curMb / $totMb MB)",
-                                )
-                            )
+            } else {
+                val chunkFiles = mutableListOf<File>()
+                var completedPrior = 0L
+                for ((idx, url) in urls.withIndex()) {
+                    if (cancelled) {
+                        return@withContext Result.failure(Exception("다운로드가 취소되었습니다."))
+                    }
+                    val cf = File(modelsDir, "${spec.fileName}.chunk$idx")
+                    val cp = File(modelsDir, "${spec.fileName}.chunk$idx.part")
+                    if (!cf.exists() || cf.length() == 0L) {
+                        downloadUrlToFile(url, cp, spec, completedPrior, spec.sizeBytes, onProgress)
+                        if (cf.exists()) cf.delete()
+                        if (!cp.renameTo(cf)) {
+                            cp.copyTo(cf, overwrite = true)
+                            cp.delete()
                         }
                     }
+                    completedPrior += cf.length()
+                    chunkFiles.add(cf)
                 }
-            }
 
-            if (cancelled) {
-                return@withContext Result.failure(Exception("다운로드가 취소되었습니다."))
-            }
-
-            if (!hasGgufMagic(part) || part.length() < MIN_VALID_BYTES) {
-                part.delete()
-                return@withContext Result.failure(Exception("다운로드한 모델 파일 검증에 실패했습니다."))
-            }
-
-            if (target.exists()) target.delete()
-            if (!part.renameTo(target)) {
-                part.copyTo(target, overwrite = true)
-                part.delete()
+                onProgress(
+                    OnDeviceDownloadState(
+                        modelId = spec.id,
+                        label = spec.label,
+                        active = true,
+                        downloadedBytes = completedPrior,
+                        totalBytes = spec.sizeBytes.coerceAtLeast(completedPrior),
+                        statusText = "${spec.label} 조립 및 확인 중...",
+                    )
+                )
+                if (!assembleChunks(chunkFiles, target) || target.length() < MIN_VALID_BYTES) {
+                    target.delete()
+                    return@withContext Result.failure(Exception("다운로드한 모델 파일 검증에 실패했습니다."))
+                }
             }
 
             onProgress(
@@ -215,7 +195,7 @@ class OnDeviceModelManager(private val context: Context) {
                         modelId = spec.id,
                         label = spec.label,
                         active = false,
-                        downloadedBytes = if (part.exists()) part.length() else 0L,
+                        downloadedBytes = existingBytes,
                         totalBytes = spec.sizeBytes,
                         statusText = "",
                         error = msg,
@@ -223,6 +203,79 @@ class OnDeviceModelManager(private val context: Context) {
                 )
                 Result.failure(e)
             }
+        }
+    }
+
+    private fun downloadUrlToFile(
+        urlStr: String,
+        destPart: File,
+        spec: OnDeviceModelSpec,
+        priorBytes: Long,
+        overallTotalBytes: Long,
+        onProgress: (OnDeviceDownloadState) -> Unit,
+    ) {
+        val existingBytes = if (destPart.exists()) destPart.length() else 0L
+        var conn: HttpURLConnection? = null
+        try {
+            conn = openWithRedirects(urlStr = urlStr, rangeStart = existingBytes)
+            activeConnection = conn
+
+            val code = conn.responseCode
+            if (cancelled) throw Exception("다운로드가 취소되었습니다.")
+            if (code == 416 && destPart.exists() && destPart.length() > 0L) {
+                return
+            }
+            if (code !in 200..299 && code != HttpURLConnection.HTTP_PARTIAL) {
+                throw Exception("다운로드 서버 응답 오류 (HTTP $code)")
+            }
+
+            val isResuming = code == HttpURLConnection.HTTP_PARTIAL && existingBytes > 0L
+            val contentLen = conn.getHeaderFieldLong("Content-Length", -1L)
+            val chunkTotal = when {
+                isResuming && contentLen > 0L -> existingBytes + contentLen
+                contentLen > 0L -> contentLen
+                else -> (overallTotalBytes - priorBytes).coerceAtLeast(1L)
+            }
+            val displayTotal = overallTotalBytes.coerceAtLeast(priorBytes + chunkTotal)
+            var downloaded = if (isResuming) existingBytes else 0L
+
+            RandomAccessFile(destPart, "rw").use { raf ->
+                if (isResuming) {
+                    raf.seek(existingBytes)
+                } else {
+                    raf.setLength(0L)
+                }
+                val buffer = ByteArray(64 * 1024)
+                var lastEmitMs = 0L
+                conn.inputStream.use { input ->
+                    while (true) {
+                        if (cancelled) throw Exception("다운로드가 취소되었습니다.")
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        raf.write(buffer, 0, read)
+                        downloaded += read
+
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmitMs >= 200L || downloaded >= chunkTotal) {
+                            lastEmitMs = now
+                            val combined = priorBytes + downloaded
+                            val curMb = combined / (1024L * 1024L)
+                            val totMb = (displayTotal.coerceAtLeast(1L)) / (1024L * 1024L)
+                            onProgress(
+                                OnDeviceDownloadState(
+                                    modelId = spec.id,
+                                    label = spec.label,
+                                    active = true,
+                                    downloadedBytes = combined,
+                                    totalBytes = displayTotal,
+                                    statusText = "${spec.label} 다운로드 중 ($curMb / $totMb MB)",
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            if (cancelled) throw Exception("다운로드가 취소되었습니다.")
         } finally {
             runCatching { conn?.disconnect() }
             if (activeConnection === conn) activeConnection = null
@@ -271,5 +324,38 @@ class OnDeviceModelManager(private val context: Context) {
                     header[3] == 'F'.code.toByte()
             }
         }.getOrDefault(false)
+
+        fun assembleChunks(chunks: List<File>, target: File): Boolean {
+            if (chunks.isEmpty()) return false
+            val tmp = File(target.parentFile, "${target.name}.joining")
+            return runCatching {
+                val buf = ByteArray(64 * 1024)
+                tmp.outputStream().use { out ->
+                    for (chunk in chunks) {
+                        chunk.inputStream().use { inp ->
+                            while (true) {
+                                val n = inp.read(buf)
+                                if (n == -1) break
+                                out.write(buf, 0, n)
+                            }
+                        }
+                    }
+                }
+                if (!hasGgufMagic(tmp)) {
+                    tmp.delete()
+                    return false
+                }
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+                chunks.forEach { it.delete() }
+                true
+            }.getOrElse {
+                tmp.delete()
+                false
+            }
+        }
     }
 }

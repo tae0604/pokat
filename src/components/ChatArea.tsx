@@ -86,7 +86,7 @@ interface ChatAreaProps {
 }
 
 const OTHER_PROVIDERS: ProviderId[] = ['lmstudio', 'gemini', 'openai'];
-const PRESET_OLLAMA_MODELS = ['pebble-lite', 'pebble-pro', 'pebble-ultra'];
+const PRESET_OLLAMA_MODELS = ['pebble-mini', 'pebble-lite', 'pebble-pro', 'pebble-ultra'];
 
 const PokatHomeLogo: React.FC = () => (
   <svg

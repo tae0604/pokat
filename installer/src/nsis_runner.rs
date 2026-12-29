@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND};
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_EXPAND_SZ,
-    REG_SZ,
+    RegCloseKey, RegDeleteKeyW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ,
 };
 
 #[cfg(has_embedded_payload)]
@@ -17,8 +17,15 @@ pub const EMBEDDED_NSIS_PAYLOAD: &[u8] = include_bytes!(env!("POKAT_PAYLOAD_PATH
 #[cfg(not(has_embedded_payload))]
 pub const EMBEDDED_NSIS_PAYLOAD: &[u8] = &[];
 
+#[cfg(has_embedded_uninstaller)]
+pub const EMBEDDED_UNINSTALLER: &[u8] = include_bytes!(env!("POKAT_UNINSTALLER_PATH"));
+#[cfg(not(has_embedded_uninstaller))]
+pub const EMBEDDED_UNINSTALLER: &[u8] = &[];
+
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const DETACHED_PROCESS: u32 = 0x0000_0008;
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Pokat";
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 const COINIT_APARTMENTTHREADED: u32 = 0x2;
 const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
@@ -131,6 +138,27 @@ fn read_reg_sz(hkey: HKEY, value_name: &str) -> Option<String> {
     }
 }
 
+fn write_reg_sz(hkey: HKEY, value_name: &str, value: &str) -> Result<(), String> {
+    let name_w = to_wide_null(value_name);
+    let val_w = to_wide_null(value);
+    let byte_len = (val_w.len() * 2) as u32;
+    let rc = unsafe {
+        RegSetValueExW(
+            hkey,
+            name_w.as_ptr(),
+            0,
+            REG_SZ,
+            val_w.as_ptr() as *const u8,
+            byte_len,
+        )
+    };
+    if rc == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(format!("레지스트리 값({value_name}) 기록 실패 (코드 {rc})"))
+    }
+}
+
 pub fn detect_existing_install() -> Option<ExistingInstall> {
     let key_w = to_wide_null(UNINSTALL_KEY);
     let mut hkey: HKEY = std::ptr::null_mut();
@@ -173,6 +201,17 @@ pub fn default_install_dir(existing: Option<&ExistingInstall>) -> String {
         }
     }
     r"C:\Pokat".to_string()
+}
+
+pub fn detect_uninstall_dir() -> String {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if dir.join("pokat.exe").exists() || dir.join("uninstall.exe").exists() {
+                return dir.to_string_lossy().trim_end_matches(['\\', '/']).to_string();
+            }
+        }
+    }
+    default_install_dir(detect_existing_install().as_ref())
 }
 
 pub fn normalize_install_dir(raw: &str) -> String {
@@ -220,6 +259,77 @@ pub fn build_nsis_raw_args(install_dir: &str, passthrough_flags: &[&str]) -> Str
         parts.push(format!("/D={target_dir}"));
     }
     parts.join(" ")
+}
+
+pub fn build_nsis_uninstall_raw_args(install_dir: &str) -> String {
+    let clean = install_dir
+        .trim()
+        .trim_matches('"')
+        .trim_end_matches(['\\', '/']);
+    // NSIS requires `_?=<dir>` to be the last unquoted token so it runs synchronously without temp copy.
+    format!("/S _?={clean}")
+}
+
+fn canonical_cmp_str(raw: &str) -> String {
+    raw.trim()
+        .trim_matches('"')
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+pub fn is_safe_pokat_install_dir(dir: &str) -> bool {
+    let clean = dir.trim().trim_matches('"').trim_end_matches(['\\', '/']);
+    if clean.is_empty() {
+        return false;
+    }
+    let norm = canonical_cmp_str(clean);
+    if norm.len() <= 2 && norm.ends_with(':') {
+        return false;
+    }
+    if norm == r"c:\windows"
+        || norm == r"c:\windows\system32"
+        || norm == r"c:\windows\syswow64"
+        || norm == r"c:\program files"
+        || norm == r"c:\program files (x86)"
+    {
+        return false;
+    }
+    for env_key in ["USERPROFILE", "LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)", "SystemRoot"] {
+        if let Ok(val) = std::env::var(env_key) {
+            let env_norm = canonical_cmp_str(&val);
+            if !env_norm.is_empty() && norm == env_norm {
+                return false;
+            }
+            if env_key == "LOCALAPPDATA" && norm == format!("{env_norm}\\programs") {
+                return false;
+            }
+        }
+    }
+    let p = Path::new(clean);
+    let last_is_pokat = p
+        .file_name()
+        .map(|n| n.to_string_lossy().eq_ignore_ascii_case("pokat"))
+        .unwrap_or(false);
+    if last_is_pokat {
+        return true;
+    }
+    p.join("pokat.exe").exists()
+        || p.join("uninstall.exe").exists()
+        || p.join("pokat-uninstall.exe").exists()
+}
+
+fn extract_target_dir_from_args(default_dir: &str, passthrough_args: &[String]) -> String {
+    for arg in passthrough_args {
+        let f = arg.trim();
+        if f.len() >= 3 && f[..3].eq_ignore_ascii_case("/D=") {
+            let custom = f[3..].trim_matches('"').trim_end_matches(['\\', '/']);
+            if !custom.is_empty() {
+                return custom.to_string();
+            }
+        }
+    }
+    default_dir.to_string()
 }
 
 unsafe fn com_release(obj: *mut c_void) {
@@ -333,9 +443,61 @@ fn desktop_shortcut_paths() -> Vec<PathBuf> {
     paths
 }
 
+fn start_menu_paths() -> (Option<PathBuf>, Option<PathBuf>) {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let base = PathBuf::from(appdata)
+            .join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs");
+        return (Some(base.join("Pokat.lnk")), Some(base.join("Pokat")));
+    }
+    (None, None)
+}
+
 pub fn payload_sha256_hex() -> String {
     let digest = Sha256::digest(EMBEDDED_NSIS_PAYLOAD);
     digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn uninstaller_sha256_hex() -> String {
+    let digest = Sha256::digest(EMBEDDED_UNINSTALLER);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn register_modern_uninstaller(install_dir: &str) -> Result<(), String> {
+    if EMBEDDED_UNINSTALLER.is_empty() {
+        return Ok(());
+    }
+    let dir = Path::new(install_dir);
+    let uninst_exe = dir.join("pokat-uninstall.exe");
+    let old_exe = dir.join("pokat-uninstall.old.exe");
+    let _ = fs::remove_file(&old_exe);
+
+    if let Err(_) = fs::write(&uninst_exe, EMBEDDED_UNINSTALLER) {
+        if uninst_exe.exists() {
+            let _ = fs::rename(&uninst_exe, &old_exe);
+        }
+        fs::write(&uninst_exe, EMBEDDED_UNINSTALLER)
+            .map_err(|e| format!("제거 프로그램을 설치하지 못했습니다: {e}"))?;
+        let _ = fs::remove_file(&old_exe);
+    }
+
+    let key_w = to_wide_null(UNINSTALL_KEY);
+    let mut hkey: HKEY = std::ptr::null_mut();
+    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, key_w.as_ptr(), 0, KEY_SET_VALUE, &mut hkey) };
+    if rc == ERROR_SUCCESS && !hkey.is_null() {
+        let uninstall_cmd = format!("\"{}\"", uninst_exe.display());
+        let quiet_cmd = format!("\"{}\" /S", uninst_exe.display());
+        let display_icon = format!("\"{}\",0", dir.join("pokat.exe").display());
+        let _ = write_reg_sz(hkey, "UninstallString", &uninstall_cmd);
+        let _ = write_reg_sz(hkey, "QuietUninstallString", &quiet_cmd);
+        let _ = write_reg_sz(hkey, "DisplayIcon", &display_icon);
+        unsafe {
+            RegCloseKey(hkey);
+        }
+    }
+    Ok(())
 }
 
 pub fn run_embedded_nsis_silent_passthrough(passthrough_args: &[String]) -> Result<i32, String> {
@@ -348,6 +510,7 @@ pub fn run_embedded_nsis_silent_passthrough(passthrough_args: &[String]) -> Resu
 
     let existing = detect_existing_install();
     let default_dir = default_install_dir(existing.as_ref());
+    let target_dir = extract_target_dir_from_args(&default_dir, passthrough_args);
     let flag_refs: Vec<&str> = passthrough_args.iter().map(|s| s.as_str()).collect();
     let raw = build_nsis_raw_args(&default_dir, &flag_refs);
 
@@ -358,7 +521,11 @@ pub fn run_embedded_nsis_silent_passthrough(passthrough_args: &[String]) -> Resu
         .map_err(|e| format!("설치 엔진을 실행하지 못했습니다: {e}"));
     let _ = fs::remove_file(&tmp_exe);
     let status = status?;
-    Ok(status.code().unwrap_or(1))
+    let code = status.code().unwrap_or(1);
+    if status.success() {
+        let _ = register_modern_uninstaller(&target_dir);
+    }
+    Ok(code)
 }
 
 pub fn run_embedded_nsis<F>(
@@ -438,8 +605,191 @@ where
         }
     }
 
+    if let Err(e) = register_modern_uninstaller(install_dir) {
+        return Err(e);
+    }
+
     progress_cb(1.0, "설치 완료");
     Ok(())
+}
+
+fn stop_pokat_processes() {
+    let _ = Command::new("taskkill")
+        .args(["/IM", "pokat.exe", "/T"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    std::thread::sleep(Duration::from_millis(250));
+    let _ = Command::new("taskkill")
+        .args(["/F", "/IM", "pokat.exe", "/T"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+
+    // Stop ONLY Pokat's managed llama-server.exe (never touch Ollama or unrelated processes).
+    let ps_script = "Get-CimInstance Win32_Process -Filter \"Name='llama-server.exe'\" -ErrorAction SilentlyContinue | Where-Object { ($_.ExecutablePath -like '*PokatAI*engine*') -or ($_.CommandLine -like '*PokatAI*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }";
+    let _ = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            ps_script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+
+    std::thread::sleep(Duration::from_millis(300));
+}
+
+fn delete_registry_cleanup() {
+    unsafe {
+        let run_w = to_wide_null(RUN_KEY);
+        let mut hrun: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, run_w.as_ptr(), 0, KEY_SET_VALUE, &mut hrun) == ERROR_SUCCESS
+            && !hrun.is_null()
+        {
+            let val_w = to_wide_null("Pokat");
+            let _ = RegDeleteValueW(hrun, val_w.as_ptr());
+            RegCloseKey(hrun);
+        }
+
+        let uninst_w = to_wide_null(UNINSTALL_KEY);
+        let rc = RegDeleteTreeW(HKEY_CURRENT_USER, uninst_w.as_ptr());
+        if rc != ERROR_SUCCESS {
+            let _ = RegDeleteKeyW(HKEY_CURRENT_USER, uninst_w.as_ptr());
+        }
+    }
+}
+
+pub fn run_uninstall<F>(
+    install_dir: &str,
+    remove_user_data: bool,
+    progress_cb: F,
+) -> Result<(), String>
+where
+    F: Fn(f32, &str),
+{
+    let clean_dir = install_dir
+        .trim()
+        .trim_matches('"')
+        .trim_end_matches(['\\', '/']);
+    if !is_safe_pokat_install_dir(clean_dir) {
+        return Err("안전하지 않은 설치 경로여서 제거를 중단했습니다.".to_string());
+    }
+
+    progress_cb(0.10, "실행 중인 Pokat 종료 중...");
+    stop_pokat_processes();
+
+    progress_cb(0.24, "프로그램 파일 제거 중...");
+    let dir = Path::new(clean_dir);
+    let nsis_uninst = dir.join("uninstall.exe");
+    if nsis_uninst.exists() {
+        let raw = build_nsis_uninstall_raw_args(clean_dir);
+        let mut cmd = Command::new(&nsis_uninst);
+        cmd.raw_arg(&raw).creation_flags(CREATE_NO_WINDOW);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("제거 엔진 실행 실패: {e}"))?;
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => {
+                    let elapsed = started.elapsed().as_secs_f32();
+                    let p = (0.26 + 0.50 * (1.0 - (-elapsed / 1.4).exp())).clamp(0.26, 0.76);
+                    progress_cb(p, "프로그램 파일 제거 중...");
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                Err(e) => return Err(format!("제거 상태 확인 실패: {e}")),
+            }
+        };
+        if !status.success() {
+            let code = status.code().unwrap_or(-1);
+            return Err(format!("제거 프로그램이 오류 코드 {code}로 종료되었습니다."));
+        }
+    }
+
+    // Remove NSIS uninstaller itself (since `_?=` keeps it on disk) and any leftover executables.
+    for fname in ["uninstall.exe", "pokat.exe", "pokat-uninstall.old.exe"] {
+        let fp = dir.join(fname);
+        if fp.exists() {
+            let _ = fs::remove_file(fp);
+        }
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.starts_with("pokat.prev.") && name.ends_with(".exe") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    progress_cb(0.82, "바로가기 및 앱 등록 정리 중...");
+    for shortcut in desktop_shortcut_paths() {
+        if shortcut.exists() {
+            let _ = fs::remove_file(shortcut);
+        }
+    }
+    let (sm_lnk, sm_dir) = start_menu_paths();
+    if let Some(p) = sm_lnk {
+        if p.exists() {
+            let _ = fs::remove_file(p);
+        }
+    }
+    if let Some(d) = sm_dir {
+        if d.exists() {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+    delete_registry_cleanup();
+
+    if remove_user_data {
+        progress_cb(0.92, "설정 및 대화 기록 정리 중...");
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let pokat_cfg = PathBuf::from(appdata).join("Pokat");
+            if pokat_cfg.exists() {
+                let _ = fs::remove_dir_all(pokat_cfg);
+            }
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let webview_dir = PathBuf::from(local).join("com.pokat.assistant");
+            if webview_dir.exists() {
+                let _ = fs::remove_dir_all(webview_dir);
+            }
+        }
+    }
+
+    progress_cb(1.0, "제거 완료");
+    Ok(())
+}
+
+pub fn schedule_self_cleanup(install_dir: &str) {
+    let clean_dir = install_dir
+        .trim()
+        .trim_matches('"')
+        .trim_end_matches(['\\', '/']);
+    if !is_safe_pokat_install_dir(clean_dir) {
+        return;
+    }
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    let exe_norm = canonical_cmp_str(&exe.to_string_lossy());
+    let dir_norm = canonical_cmp_str(clean_dir);
+    if !exe_norm.starts_with(&format!("{dir_norm}\\")) {
+        return;
+    }
+    let cmd_line = format!(
+        "/C ping 127.0.0.1 -n 2 >NUL & del /F /Q \"{}\" >NUL 2>&1 & rmdir \"{}\" >NUL 2>&1",
+        exe.display(),
+        clean_dir
+    );
+    let _ = Command::new("cmd.exe")
+        .raw_arg(&cmd_line)
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .spawn();
 }
 
 pub fn launch_installed_pokat(install_dir: &str) -> Result<(), String> {

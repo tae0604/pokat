@@ -19,11 +19,14 @@ if (!fs.existsSync(wordmarkSvgPath)) {
 fs.mkdirSync(outDir, { recursive: true });
 
 const rawIconSvg = fs.readFileSync(appIconSvgPath, 'utf8');
-const roundedIconSvg = rawIconSvg.replace(
-  '<rect width="1502" height="1502" fill="url(#paint0_linear_67_99)"/>',
-  '<rect width="1502" height="1502" rx="330" ry="330" fill="url(#paint0_linear_67_99)"/>',
-);
-const iconPng = new Resvg(roundedIconSvg, {
+const pathMatch = rawIconSvg.match(/<path\b[^>]*\/>/);
+if (!pathMatch) {
+  throw new Error(`Could not extract mascot <path> from ${appIconSvgPath}`);
+}
+const blueMascotPath = pathMatch[0].replace(/fill="[^"]*"/, 'fill="#0077FF"');
+const transparentBlueSvg = `<svg width="1024" height="1024" viewBox="80 72 1366 1366" fill="none" xmlns="http://www.w3.org/2000/svg">\n${blueMascotPath}\n</svg>\n`;
+
+const iconPng = new Resvg(transparentBlueSvg, {
   fitTo: { mode: 'width', value: 256 },
   background: 'rgba(0,0,0,0)',
 })

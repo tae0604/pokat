@@ -556,6 +556,118 @@ async fn download_file_resumable(
     Ok(())
 }
 
+fn assemble_chunk_files(chunks: &[PathBuf], dest: &Path) -> Result<(), String> {
+    if chunks.is_empty() {
+        return Err("조립할 분할 파일이 없습니다.".to_string());
+    }
+    let tmp_path = PathBuf::from(format!("{}.part", dest.to_string_lossy()));
+    let mut out = File::create(&tmp_path).map_err(|e| format!("모델 파일 생성 실패: {e}"))?;
+    let mut buf = vec![0u8; 64 * 1024];
+    for chunk in chunks {
+        let mut inp =
+            File::open(chunk).map_err(|e| format!("분할 파일 열기 실패 ({}): {e}", chunk.display()))?;
+        loop {
+            let n = std::io::Read::read(&mut inp, &mut buf)
+                .map_err(|e| format!("분할 파일 읽기 실패: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n])
+                .map_err(|e| format!("모델 파일 쓰기 실패: {e}"))?;
+        }
+    }
+    out.flush().map_err(|e| e.to_string())?;
+    drop(out);
+
+    let mut magic = [0u8; 4];
+    let ok_magic = File::open(&tmp_path)
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic))
+        .map(|_| &magic == b"GGUF")
+        .unwrap_or(false);
+    if !ok_magic {
+        let _ = fs::remove_file(&tmp_path);
+        return Err("모델 무결성 검증에 실패했습니다.".to_string());
+    }
+
+    if dest.exists() {
+        let _ = fs::remove_file(dest);
+    }
+    fs::rename(&tmp_path, dest).map_err(|e| format!("모델 파일 저장 실패: {e}"))?;
+    for chunk in chunks {
+        let _ = fs::remove_file(chunk);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_multipart_resumable(
+    app: Option<&AppHandle>,
+    urls: &[&str],
+    dest: &Path,
+    phase: &str,
+    model_id: &str,
+    display_label: &str,
+    is_mmproj: bool,
+    pct_start: f64,
+    pct_end: f64,
+) -> Result<(), String> {
+    if urls.len() == 1 {
+        return download_file_resumable(
+            app,
+            urls[0],
+            dest,
+            phase,
+            model_id,
+            display_label,
+            is_mmproj,
+            pct_start,
+            pct_end,
+            None,
+        )
+        .await;
+    }
+
+    let count = urls.len() as f64;
+    let span = (pct_end - pct_start).max(1.0);
+    let mut chunks = Vec::with_capacity(urls.len());
+    for (idx, url) in urls.iter().enumerate() {
+        let chunk_path = PathBuf::from(format!("{}.chunk{idx}", dest.to_string_lossy()));
+        let c_start = pct_start + (idx as f64 / count) * span;
+        let c_end = pct_start + ((idx + 1) as f64 / count) * span;
+        if !chunk_path.exists() {
+            download_file_resumable(
+                app,
+                url,
+                &chunk_path,
+                phase,
+                model_id,
+                display_label,
+                is_mmproj,
+                c_start,
+                c_end,
+                None,
+            )
+            .await?;
+        }
+        chunks.push(chunk_path);
+    }
+
+    emit_local_progress(
+        app,
+        OllamaProgressEvent {
+            engine: "local".to_string(),
+            phase: phase.to_string(),
+            model: model_id.to_string(),
+            percent: (pct_end * 10.0).round() / 10.0,
+            downloaded_mb: 0.0,
+            total_mb: 0.0,
+            speed_mbps: 0.0,
+            message: format!("{display_label} 조립 및 무결성 확인 중..."),
+        },
+    );
+    assemble_chunk_files(&chunks, dest)
+}
+
 async fn download_and_extract_engine(
     app: Option<&AppHandle>,
     storage_root: &Path,
@@ -1079,9 +1191,9 @@ async fn bootstrap_local_inner(
         let model_path = gguf_dir.join(spec.gguf_filename);
         let mmproj_path = gguf_dir.join(spec.mmproj_filename);
         if resolve_model_files(&storage_root, spec.id).is_none() && !model_path.exists() {
-            download_file_resumable(
+            download_multipart_resumable(
                 app,
-                spec.gguf_url,
+                spec.gguf_urls,
                 &model_path,
                 "pulling_model",
                 spec.id,
@@ -1089,7 +1201,6 @@ async fn bootstrap_local_inner(
                 false,
                 16.0,
                 84.0,
-                None,
             )
             .await?;
         }
@@ -1255,6 +1366,15 @@ pub fn delete_local_model(storage_root: &Path, model_id: &str) -> Result<(), Str
         let _ = fs::remove_file(&mm_file);
         let _ = fs::remove_file(&part_main);
         let _ = fs::remove_file(&part_mm);
+        if let Ok(entries) = fs::read_dir(&dir) {
+            let prefix = format!("{slug}.gguf.chunk");
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with(&prefix) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
     }
     if !removed {
         return Err(format!("삭제할 모델 파일({slug})을 찾을 수 없습니다."));
@@ -1499,5 +1619,28 @@ mod tests {
         assert_eq!(normalize_model_slug("Pebble-Pro:latest"), "pebble-pro");
         assert_eq!(normalize_model_slug("My Model.gguf"), "my-model");
         assert_eq!(normalize_model_slug("org/repo:test"), "org-repo-test");
+    }
+
+    #[test]
+    fn assembles_multipart_gguf_and_verifies_magic() {
+        let tmp = std::env::temp_dir().join(format!("pokat-chunk-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let c0 = tmp.join("model.gguf.chunk0");
+        let c1 = tmp.join("model.gguf.chunk1");
+        let dest = tmp.join("model.gguf");
+        fs::write(&c0, b"GGUF\x03\x00").unwrap();
+        fs::write(&c1, b"\x00\x00hello").unwrap();
+
+        assemble_chunk_files(&[c0.clone(), c1.clone()], &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"GGUF\x03\x00\x00\x00hello");
+        assert!(!c0.exists());
+        assert!(!c1.exists());
+
+        let bad = tmp.join("bad.gguf.chunk0");
+        let bad_dest = tmp.join("bad.gguf");
+        fs::write(&bad, b"NOPE1234").unwrap();
+        assert!(assemble_chunk_files(&[bad], &bad_dest).is_err());
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -739,13 +739,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             }))
                           }
                         >
-                          <option value="pebble-lite">Pebble 1.0 Lite (노트북 경량)</option>
+                          <option value="pebble-mini">Pebble 1.0 Mini (초경량 공통)</option>
+                          <option value="pebble-lite">Pebble 1.0 Lite (노트북 경량 공통)</option>
                           <option value="pebble-pro">Pebble 1.0 Pro (기본 올라운더 추천)</option>
                           <option value="pebble-ultra">Pebble 1.0 Ultra (고성능 PC)</option>
                           {installedLocal
                             .filter(
                               (m) =>
-                                !['pebble-lite', 'pebble-pro', 'pebble-ultra'].includes(
+                                !['pebble-mini', 'pebble-lite', 'pebble-pro', 'pebble-ultra'].includes(
                                   normalizeModelId(m),
                                 ),
                             )
@@ -1025,13 +1026,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         }))
                       }
                     >
-                      <option value="pebble-lite">Pebble 1.0 Lite (노트북 경량)</option>
+                      <option value="pebble-mini">Pebble 1.0 Mini (초경량 공통)</option>
+                      <option value="pebble-lite">Pebble 1.0 Lite (노트북 경량 공통)</option>
                       <option value="pebble-pro">Pebble 1.0 Pro (기본 올라운더 추천)</option>
                       <option value="pebble-ultra">Pebble 1.0 Ultra (고성능 PC)</option>
                       {visibleInstalled
                         .filter((m) => {
                           const n = normalizeModelId(m);
                           return (
+                            n !== 'pebble-mini' &&
                             n !== 'pebble-lite' &&
                             n !== 'pebble-pro' &&
                             n !== 'pebble-ultra'
@@ -1042,7 +1045,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             {formatModelDisplayName(m)}
                           </option>
                         ))}
-                      {!['pebble-lite', 'pebble-pro', 'pebble-ultra'].includes(
+                      {!['pebble-mini', 'pebble-lite', 'pebble-pro', 'pebble-ultra'].includes(
                         normalizeModelId(selectedLocalModel),
                       ) &&
                         !matchesInstalled(visibleInstalled, selectedLocalModel) && (

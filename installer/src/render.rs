@@ -14,7 +14,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 
 pub const LOGICAL_W: i32 = 440;
 pub const LOGICAL_H: i32 = 364;
-pub const APP_VERSION: &str = "1.1.0";
+pub const APP_VERSION: &str = "1.1.1";
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app-icon-256.png");
 const WORDMARK_PNG: &[u8] = include_bytes!("../assets/wordmark-dark-2x.png");
@@ -45,6 +45,12 @@ fn decode_png_sprite(bytes: &[u8]) -> Sprite {
         h,
         rgba: img.into_raw(),
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppKind {
+    Installer,
+    Uninstaller,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,10 +102,12 @@ pub enum HoverTarget {
 
 #[derive(Debug, Clone)]
 pub struct UiState {
+    pub kind: AppKind,
     pub mode: InstallMode,
     pub installed_version: Option<String>,
     pub install_dir: String,
     pub create_desktop_shortcut: bool,
+    pub remove_user_data: bool,
     pub phase: UiPhase,
     pub hover: HoverTarget,
     pub pressed: HoverTarget,
@@ -809,38 +817,10 @@ pub fn render_frame(buf: &mut [u8], w: i32, h: i32, dpi: u32, state: &UiState) -
         1.0,
     );
 
-    // Center hero (anchored identically across all states)
-    let icon_sz = 64.0 * scale;
+    // Center hero (transparent blue mascot silhouette directly on white card, no box shadow)
+    let icon_sz = 72.0 * scale;
     let icon_x = (w as f32 - icon_sz) * 0.5;
-    let icon_y = 42.0 * scale;
-    draw_soft_shadow(
-        buf,
-        w,
-        h,
-        icon_x + 3.0 * scale,
-        icon_y + 2.0 * scale,
-        icon_x + icon_sz - 3.0 * scale,
-        icon_y + icon_sz - 2.0 * scale,
-        15.0 * scale,
-        13.0 * scale,
-        7.0 * scale,
-        (0, 119, 255),
-        0.22,
-    );
-    draw_soft_shadow(
-        buf,
-        w,
-        h,
-        icon_x + 2.0 * scale,
-        icon_y + 1.0 * scale,
-        icon_x + icon_sz - 2.0 * scale,
-        icon_y + icon_sz - 1.0 * scale,
-        14.0 * scale,
-        5.0 * scale,
-        2.5 * scale,
-        (15, 23, 42),
-        0.09,
-    );
+    let icon_y = 38.0 * scale;
     blit_sprite_scaled(buf, w, h, app_icon_sprite(), icon_x, icon_y, icon_sz, icon_sz);
 
     // Pokat dark wordmark (320x100 => 80x25 logical)
@@ -850,21 +830,28 @@ pub fn render_frame(buf: &mut [u8], w: i32, h: i32, dpi: u32, state: &UiState) -
     let wm_y = 119.0 * scale;
     blit_sprite_scaled(buf, w, h, wordmark_sprite(), wm_x, wm_y, wm_w, wm_h);
 
-    let subtitle = match state.mode {
-        InstallMode::Fresh => "내 PC에서 바로 실행되는 Windows 로컬 AI 비서".to_string(),
-        InstallMode::Update => {
-            if let Some(old) = state.installed_version.as_deref() {
-                let clean = old.trim().trim_start_matches(['v', 'V']);
-                if !clean.is_empty() {
-                    format!("v{clean}에서 v{APP_VERSION}으로 업데이트합니다")
+    let subtitle = match state.kind {
+        AppKind::Installer => match state.mode {
+            InstallMode::Fresh => "내 PC에서 바로 실행되는 Windows 로컬 AI 비서".to_string(),
+            InstallMode::Update => {
+                if let Some(old) = state.installed_version.as_deref() {
+                    let clean = old.trim().trim_start_matches(['v', 'V']);
+                    if !clean.is_empty() {
+                        format!("v{clean}에서 v{APP_VERSION}으로 업데이트합니다")
+                    } else {
+                        format!("Pokat v{APP_VERSION}으로 업데이트할 준비가 되었습니다")
+                    }
                 } else {
                     format!("Pokat v{APP_VERSION}으로 업데이트할 준비가 되었습니다")
                 }
-            } else {
-                format!("Pokat v{APP_VERSION}으로 업데이트할 준비가 되었습니다")
             }
-        }
-        InstallMode::Reinstall => format!("Pokat v{APP_VERSION}이 이미 설치되어 있습니다"),
+            InstallMode::Reinstall => format!("Pokat v{APP_VERSION}이 이미 설치되어 있습니다"),
+        },
+        AppKind::Uninstaller => match &state.phase {
+            UiPhase::Done => "Pokat이 이 PC에서 제거되었습니다".to_string(),
+            UiPhase::Error(_) => "Pokat 제거 중 문제가 발생했습니다".to_string(),
+            _ => "이 PC에서 Pokat을 제거합니다".to_string(),
+        },
     };
     stamp_text_2x(
         buf,
@@ -883,6 +870,21 @@ pub fn render_frame(buf: &mut [u8], w: i32, h: i32, dpi: u32, state: &UiState) -
         false,
     );
 
+    let version_label = match state.kind {
+        AppKind::Installer => format!("버전 {APP_VERSION}"),
+        AppKind::Uninstaller => {
+            if let Some(old) = state.installed_version.as_deref() {
+                let clean = old.trim().trim_start_matches(['v', 'V']);
+                if !clean.is_empty() {
+                    format!("설치된 버전 {clean}")
+                } else {
+                    format!("버전 {APP_VERSION}")
+                }
+            } else {
+                format!("버전 {APP_VERSION}")
+            }
+        }
+    };
     stamp_text_2x(
         buf,
         w,
@@ -891,7 +893,7 @@ pub fn render_frame(buf: &mut [u8], w: i32, h: i32, dpi: u32, state: &UiState) -
         s_px(172.0, scale),
         w - s_px(48.0, scale),
         s_px(16.0, scale),
-        &format!("버전 {APP_VERSION}"),
+        &version_label,
         11.0 * scale,
         FW_NORMAL as i32,
         (148, 163, 184),
@@ -904,8 +906,8 @@ pub fn render_frame(buf: &mut [u8], w: i32, h: i32, dpi: u32, state: &UiState) -
     let card_x0 = 36.0 * scale;
     let card_x1 = w as f32 - 36.0 * scale;
 
-    match &state.phase {
-        UiPhase::Ready => {
+    match (&state.kind, &state.phase) {
+        (AppKind::Installer, UiPhase::Ready) => {
             // Install directory row
             let path_y0 = 200.0 * scale;
             let path_y1 = 236.0 * scale;
@@ -1080,11 +1082,183 @@ pub fn render_frame(buf: &mut [u8], w: i32, h: i32, dpi: u32, state: &UiState) -
                 false,
             );
         }
-        UiPhase::Installing {
-            progress,
-            status,
-            anim_t,
-        } => {
+        (AppKind::Uninstaller, UiPhase::Ready) => {
+            // Read-only installed directory card
+            let path_y0 = 200.0 * scale;
+            let path_y1 = 236.0 * scale;
+            fill_rounded_rect(buf, w, h, card_x0, path_y0, card_x1, path_y1, 10.0 * scale, (255, 255, 255), 0.94);
+            stroke_rounded_rect(buf, w, h, card_x0, path_y0, card_x1, path_y1, 10.0 * scale, 1.0 * scale, (226, 232, 240), 1.0);
+
+            draw_folder_icon(
+                buf,
+                w,
+                h,
+                card_x0 + 12.0 * scale,
+                path_y0 + 11.5 * scale,
+                13.0 * scale,
+                (100, 116, 139),
+            );
+
+            let display_dir = truncate_path_display(&state.install_dir, 44);
+            stamp_text_2x(
+                buf,
+                w,
+                h,
+                (card_x0 + 31.0 * scale).round() as i32,
+                path_y0.round() as i32,
+                (card_x1 - card_x0 - 44.0 * scale).round() as i32,
+                (path_y1 - path_y0).round() as i32,
+                &display_dir,
+                11.5 * scale,
+                FW_NORMAL as i32,
+                (71, 85, 105),
+                1.0,
+                false,
+                false,
+            );
+
+            // Optional user data removal checkbox (default unchecked)
+            let cb_y = 250.5 * scale;
+            let cb_sz = 15.0 * scale;
+            hits.desktop_checkbox = HitRect {
+                x0: card_x0.round() as i32,
+                y0: (cb_y - 4.0 * scale).round() as i32,
+                x1: card_x1.round() as i32,
+                y1: (cb_y + cb_sz + 4.0 * scale).round() as i32,
+            };
+            if state.remove_user_data {
+                let cb_fill = if state.hover == HoverTarget::DesktopCheckbox {
+                    (0, 102, 224)
+                } else {
+                    (0, 119, 255)
+                };
+                fill_rounded_rect(buf, w, h, card_x0, cb_y, card_x0 + cb_sz, cb_y + cb_sz, 4.0 * scale, cb_fill, 1.0);
+                draw_checkmark(
+                    buf,
+                    w,
+                    h,
+                    card_x0 + cb_sz * 0.5,
+                    cb_y + cb_sz * 0.5,
+                    8.5 * scale,
+                    1.8 * scale,
+                    (255, 255, 255),
+                );
+            } else {
+                fill_rounded_rect(buf, w, h, card_x0, cb_y, card_x0 + cb_sz, cb_y + cb_sz, 4.0 * scale, (255, 255, 255), 0.96);
+                let border = if state.hover == HoverTarget::DesktopCheckbox {
+                    (0, 119, 255)
+                } else {
+                    (203, 213, 225)
+                };
+                stroke_rounded_rect(buf, w, h, card_x0, cb_y, card_x0 + cb_sz, cb_y + cb_sz, 4.0 * scale, 1.25 * scale, border, 1.0);
+            }
+            stamp_text_2x(
+                buf,
+                w,
+                h,
+                (card_x0 + 23.0 * scale).round() as i32,
+                (cb_y - 2.0 * scale).round() as i32,
+                (card_x1 - card_x0 - 24.0 * scale).round() as i32,
+                (cb_sz + 4.0 * scale).round() as i32,
+                "앱 설정 및 대화 기록도 삭제 (AI 모델 유지)",
+                11.5 * scale,
+                FW_NORMAL as i32,
+                (71, 85, 105),
+                1.0,
+                false,
+                false,
+            );
+
+            // Two-button footer: 취소 (left) + Pokat 제거 (right crimson)
+            let btn_y0 = 286.0 * scale;
+            let btn_y1 = 330.0 * scale;
+            let sec_x1 = card_x0 + 116.0 * scale;
+            let pri_x0 = sec_x1 + 12.0 * scale;
+
+            hits.secondary_btn = HitRect {
+                x0: card_x0.round() as i32,
+                y0: btn_y0.round() as i32,
+                x1: sec_x1.round() as i32,
+                y1: btn_y1.round() as i32,
+            };
+            hits.primary_btn = HitRect {
+                x0: pri_x0.round() as i32,
+                y0: btn_y0.round() as i32,
+                x1: card_x1.round() as i32,
+                y1: btn_y1.round() as i32,
+            };
+
+            let sec_bg = if state.hover == HoverTarget::SecondaryBtn {
+                (248, 250, 252)
+            } else {
+                (255, 255, 255)
+            };
+            fill_rounded_rect(buf, w, h, card_x0, btn_y0, sec_x1, btn_y1, 12.0 * scale, sec_bg, 0.98);
+            stroke_rounded_rect(buf, w, h, card_x0, btn_y0, sec_x1, btn_y1, 12.0 * scale, 1.0 * scale, (203, 213, 225), 1.0);
+            stamp_text_2x(
+                buf,
+                w,
+                h,
+                card_x0.round() as i32,
+                btn_y0.round() as i32,
+                (sec_x1 - card_x0).round() as i32,
+                (btn_y1 - btn_y0).round() as i32,
+                "취소",
+                13.5 * scale,
+                FW_MEDIUM as i32,
+                (51, 65, 85),
+                1.0,
+                true,
+                false,
+            );
+
+            let pri_col = if state.pressed == HoverTarget::PrimaryBtn {
+                (153, 27, 27)
+            } else if state.hover == HoverTarget::PrimaryBtn {
+                (185, 28, 28)
+            } else {
+                (220, 38, 38)
+            };
+            draw_soft_shadow(
+                buf,
+                w,
+                h,
+                pri_x0 + 4.0 * scale,
+                btn_y0 + 2.0 * scale,
+                card_x1 - 4.0 * scale,
+                btn_y1,
+                12.0 * scale,
+                12.0 * scale,
+                6.0 * scale,
+                (220, 38, 38),
+                0.22,
+            );
+            fill_rounded_rect(buf, w, h, pri_x0, btn_y0, card_x1, btn_y1, 12.0 * scale, pri_col, 1.0);
+            stamp_text_2x(
+                buf,
+                w,
+                h,
+                pri_x0.round() as i32,
+                btn_y0.round() as i32,
+                (card_x1 - pri_x0).round() as i32,
+                (btn_y1 - btn_y0).round() as i32,
+                "Pokat 제거",
+                14.0 * scale,
+                FW_BOLD as i32,
+                (255, 255, 255),
+                1.0,
+                true,
+                false,
+            );
+        }
+        (
+            _,
+            UiPhase::Installing {
+                progress,
+                status,
+                anim_t,
+            },
+        ) => {
             stamp_text_2x(
                 buf,
                 w,
@@ -1142,6 +1316,10 @@ pub fn render_frame(buf: &mut [u8], w: i32, h: i32, dpi: u32, state: &UiState) -
             }
 
             let pct = (progress.clamp(0.0, 1.0) * 100.0).round() as i32;
+            let progress_caption = match state.kind {
+                AppKind::Installer => format!("{pct}%  설치가 끝나면 Pokat이 자동으로 열립니다"),
+                AppKind::Uninstaller => format!("{pct}%  잠시만 기다려 주세요"),
+            };
             stamp_text_2x(
                 buf,
                 w,
@@ -1150,7 +1328,7 @@ pub fn render_frame(buf: &mut [u8], w: i32, h: i32, dpi: u32, state: &UiState) -
                 s_px(278.0, scale),
                 w - s_px(64.0, scale),
                 s_px(20.0, scale),
-                &format!("{pct}%  설치가 끝나면 Pokat이 자동으로 열립니다"),
+                &progress_caption,
                 11.5 * scale,
                 FW_NORMAL as i32,
                 (100, 116, 139),
@@ -1159,7 +1337,7 @@ pub fn render_frame(buf: &mut [u8], w: i32, h: i32, dpi: u32, state: &UiState) -
                 false,
             );
         }
-        UiPhase::Done => {
+        (_, UiPhase::Done) => {
             let circ_sz = 34.0 * scale;
             let cx = w as f32 * 0.5;
             let cy = 224.0 * scale;
@@ -1191,6 +1369,23 @@ pub fn render_frame(buf: &mut [u8], w: i32, h: i32, dpi: u32, state: &UiState) -
             );
             draw_checkmark(buf, w, h, cx, cy, 15.0 * scale, 2.5 * scale, (255, 255, 255));
 
+            let (done_title, done_desc, done_btn) = match state.kind {
+                AppKind::Installer => (
+                    "설치가 완료되었습니다",
+                    "잠시 후 Pokat이 자동으로 열립니다",
+                    "바로 실행",
+                ),
+                AppKind::Uninstaller => (
+                    "제거가 완료되었습니다",
+                    if state.remove_user_data {
+                        "앱 파일과 설정 및 대화 기록이 모두 정리되었습니다"
+                    } else {
+                        "앱 설정과 다운로드된 AI 모델은 유지되었습니다"
+                    },
+                    "닫기",
+                ),
+            };
+
             stamp_text_2x(
                 buf,
                 w,
@@ -1199,7 +1394,7 @@ pub fn render_frame(buf: &mut [u8], w: i32, h: i32, dpi: u32, state: &UiState) -
                 s_px(250.0, scale),
                 w - s_px(64.0, scale),
                 s_px(22.0, scale),
-                "설치가 완료되었습니다",
+                done_title,
                 14.0 * scale,
                 FW_BOLD as i32,
                 (15, 23, 42),
@@ -1215,7 +1410,7 @@ pub fn render_frame(buf: &mut [u8], w: i32, h: i32, dpi: u32, state: &UiState) -
                 s_px(273.0, scale),
                 w - s_px(64.0, scale),
                 s_px(18.0, scale),
-                "잠시 후 Pokat이 자동으로 열립니다",
+                done_desc,
                 12.0 * scale,
                 FW_NORMAL as i32,
                 (100, 116, 139),
@@ -1249,7 +1444,7 @@ pub fn render_frame(buf: &mut [u8], w: i32, h: i32, dpi: u32, state: &UiState) -
                 py0.round() as i32,
                 pw.round() as i32,
                 ph.round() as i32,
-                "바로 실행",
+                done_btn,
                 12.0 * scale,
                 FW_MEDIUM as i32,
                 (0, 119, 255),
@@ -1258,7 +1453,7 @@ pub fn render_frame(buf: &mut [u8], w: i32, h: i32, dpi: u32, state: &UiState) -
                 false,
             );
         }
-        UiPhase::Error(msg) => {
+        (_, UiPhase::Error(msg)) => {
             let box_y0 = 204.0 * scale;
             let box_y1 = 264.0 * scale;
             fill_rounded_rect(buf, w, h, card_x0, box_y0, card_x1, box_y1, 10.0 * scale, (254, 242, 242), 1.0);

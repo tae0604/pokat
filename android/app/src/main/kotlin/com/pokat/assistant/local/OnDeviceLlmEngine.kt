@@ -120,9 +120,11 @@ class OnDeviceLlmEngine {
                 ReasoningEffort.MEDIUM -> 768
                 ReasoningEffort.HIGH -> 1024
             }
+            val useThinking = settings.reasoningEffort != ReasoningEffort.INSTANT
             val parser = OnDeviceStreamParser(
                 onThinkingDelta = onThinkingDelta,
                 onContentDelta = onContentDelta,
+                startInThink = useThinking,
             )
             ctx.setTokenCallback { chunk ->
                 if (chunk.isNotEmpty()) {
@@ -131,10 +133,10 @@ class OnDeviceLlmEngine {
             }
             val completionParams = mapOf<String, Any>(
                 "prompt" to prompt,
-                "temperature" to 0.6,
-                "top_p" to 0.95,
+                "temperature" to 0.2,
+                "top_p" to 0.9,
                 "top_k" to 20,
-                "penalty_repeat" to 1.1,
+                "penalty_repeat" to 1.05,
                 "n_predict" to maxTokens,
                 "n_threads" to threads,
                 "stop" to listOf("<|im_end|>", "<|endoftext|>"),
@@ -166,28 +168,19 @@ class OnDeviceLlmEngine {
     ): String {
         val sb = StringBuilder()
         sb.append("<|im_start|>system\n")
-        sb.append(systemPrompt.trim())
         if (toolsSchema.length() > 0) {
-            val compactTools = buildList {
-                for (i in 0 until toolsSchema.length()) {
-                    val item = toolsSchema.optJSONObject(i) ?: continue
-                    val fn = item.optJSONObject("function") ?: item
-                    val name = fn.optString("name").trim()
-                    if (name.isEmpty()) continue
-                    val props = fn.optJSONObject("parameters")?.optJSONObject("properties")
-                    val paramNames = props?.keys()?.asSequence()?.toList().orEmpty()
-                    val sig = if (paramNames.isEmpty()) "$name()" else "$name(${paramNames.joinToString(",")})"
-                    add(sig)
-                }
+            sb.append("# Tools\n\nYou have access to the following functions:\n\n<tools>")
+            for (i in 0 until toolsSchema.length()) {
+                val item = toolsSchema.optJSONObject(i) ?: continue
+                sb.append("\n").append(item.toString())
             }
-            if (compactTools.isNotEmpty()) {
-                sb.append("\nTools: ").append(compactTools.joinToString(", "))
-                sb.append("\nTo call a tool, output only: <tool_call>{\"name\":\"tool\",\"arguments\":{}}</tool_call>")
-            }
+            sb.append("\n</tools>\n\n")
+            sb.append(
+                "If you choose to call a function ONLY reply in the following format with NO suffix:\n\n" +
+                    "<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n</function>\n</tool_call>\n\n"
+            )
         }
-        if (effort == ReasoningEffort.INSTANT) {
-            sb.append("\n/no_think")
-        }
+        sb.append(systemPrompt.trim())
         sb.append("<|im_end|>\n")
 
         val recent = messages.takeLast(6)
@@ -205,25 +198,33 @@ class OnDeviceLlmEngine {
                             sb.append(m.content.take(1200))
                         }
                         for (tc in m.toolCalls) {
-                            sb.append("\n<tool_call>{\"name\":\"")
-                            sb.append(tc.name)
-                            sb.append("\",\"arguments\":")
-                            sb.append(tc.argsJson.ifBlank { "{}" })
-                            sb.append("}</tool_call>")
+                            if (m.content.isNotBlank()) sb.append("\n\n")
+                            sb.append("<tool_call>\n<function=").append(tc.name).append(">\n")
+                            val argsObj = runCatching { JSONObject(tc.argsJson.ifBlank { "{}" }) }.getOrNull()
+                            if (argsObj != null) {
+                                val keys = argsObj.keys()
+                                while (keys.hasNext()) {
+                                    val k = keys.next()
+                                    sb.append("<parameter=").append(k).append(">\n")
+                                    sb.append(argsObj.opt(k)?.toString() ?: "")
+                                    sb.append("\n</parameter>\n")
+                                }
+                            }
+                            sb.append("</function>\n</tool_call>")
                         }
                         sb.append("<|im_end|>\n")
                     }
                 }
                 "tool" -> {
-                    sb.append("<|im_start|>user\n")
+                    sb.append("<|im_start|>user")
                     for (r in m.toolResults) {
-                        sb.append("<tool_response>{\"name\":\"")
-                        sb.append(r.name)
-                        sb.append("\",\"ok\":")
-                        sb.append(r.ok)
-                        sb.append(",\"output\":")
-                        sb.append(JSONObject.quote(r.output.take(900)))
-                        sb.append("}</tool_response>\n")
+                        sb.append("\n<tool_response>\n")
+                        val payload = JSONObject()
+                            .put("name", r.name)
+                            .put("ok", r.ok)
+                            .put("output", r.output.take(900))
+                        sb.append(payload.toString())
+                        sb.append("\n</tool_response>")
                     }
                     sb.append("<|im_end|>\n")
                 }
@@ -232,7 +233,9 @@ class OnDeviceLlmEngine {
 
         sb.append("<|im_start|>assistant\n")
         if (effort == ReasoningEffort.INSTANT) {
-            sb.append("<think>\n\n</think>\n")
+            sb.append("<think>\n\n</think>\n\n")
+        } else {
+            sb.append("<think>\n")
         }
         return sb.toString()
     }
@@ -250,10 +253,11 @@ class OnDeviceLlmEngine {
 class OnDeviceStreamParser(
     private val onThinkingDelta: (String) -> Unit = {},
     private val onContentDelta: (String) -> Unit = {},
+    startInThink: Boolean = false,
 ) {
     private enum class Mode { CONTENT, THINK, TOOL_CALL }
 
-    private var mode = Mode.CONTENT
+    private var mode = if (startInThink) Mode.THINK else Mode.CONTENT
     private val pending = StringBuilder()
     private val contentOut = StringBuilder()
     private val thinkingOut = StringBuilder()
@@ -360,20 +364,75 @@ class OnDeviceStreamParser(
     private fun parseToolCallJson(raw: String) {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return
-        val tc = runCatching {
-            val obj = JSONObject(trimmed)
-            val name = obj.optString("name").trim()
-            if (name.isEmpty()) null
-            else {
-                val argsObj = obj.optJSONObject("arguments") ?: obj.optJSONObject("parameters") ?: JSONObject()
-                ToolCall(
-                    id = UUID.randomUUID().toString(),
-                    name = name,
-                    argsJson = argsObj.toString(),
-                )
-            }
-        }.getOrNull() ?: parseToolCallFallback(trimmed)
+        val tc = parseToolCallXml(trimmed)
+            ?: runCatching {
+                val obj = JSONObject(trimmed)
+                val name = obj.optString("name").trim()
+                if (name.isEmpty()) null
+                else {
+                    val argsObj = obj.optJSONObject("arguments") ?: obj.optJSONObject("parameters") ?: JSONObject()
+                    ToolCall(
+                        id = UUID.randomUUID().toString(),
+                        name = name,
+                        argsJson = argsObj.toString(),
+                    )
+                }
+            }.getOrNull()
+            ?: parseToolCallFallback(trimmed)
         if (tc != null) parsedTools.add(tc)
+    }
+
+    private fun parseToolCallXml(raw: String): ToolCall? {
+        val fnMatch = Regex("<function\\s*=\\s*([^>\\s]+)\\s*>([\\s\\S]*?)</function>").find(raw)
+            ?: return null
+        val fnName = fnMatch.groupValues[1].trim()
+        if (fnName.isEmpty()) return null
+        val body = fnMatch.groupValues[2]
+        val entries = mutableListOf<String>()
+        val paramRegex = Regex("<parameter\\s*=\\s*([^>\\s]+)\\s*>([\\s\\S]*?)</parameter>")
+        for (m in paramRegex.findAll(body)) {
+            val key = m.groupValues[1].trim()
+            if (key.isEmpty()) continue
+            val valueRaw = m.groupValues[2].trim('\n', '\r')
+            entries.add("${encodeJsonString(key)}:${encodeTypedJsonLiteral(valueRaw)}")
+        }
+        return ToolCall(
+            id = UUID.randomUUID().toString(),
+            name = fnName,
+            argsJson = "{${entries.joinToString(",")}}",
+        )
+    }
+
+    private fun encodeTypedJsonLiteral(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.equals("true", ignoreCase = true)) return "true"
+        if (trimmed.equals("false", ignoreCase = true)) return "false"
+        if (trimmed.equals("null", ignoreCase = true)) return "null"
+        if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+            return trimmed
+        }
+        trimmed.toLongOrNull()?.let { return it.toString() }
+        trimmed.toDoubleOrNull()?.let { return it.toString() }
+        return encodeJsonString(trimmed)
+    }
+
+    private fun encodeJsonString(value: String): String {
+        val sb = StringBuilder(value.length + 2)
+        sb.append('"')
+        for (ch in value) {
+            when (ch) {
+                '"' -> sb.append("\\\"")
+                '\\' -> sb.append("\\\\")
+                '\b' -> sb.append("\\b")
+                '\u000C' -> sb.append("\\f")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> if (ch < ' ') sb.append("\\u%04x".format(ch.code)) else sb.append(ch)
+            }
+        }
+        sb.append('"')
+        return sb.toString()
     }
 
     private fun parseToolCallFallback(raw: String): ToolCall? {

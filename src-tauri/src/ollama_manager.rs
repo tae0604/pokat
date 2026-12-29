@@ -810,6 +810,7 @@ mod tests {
 
     #[test]
     fn maps_pebble_display_labels_without_leaking_base_names() {
+        assert_eq!(display_label_for_model("pebble-mini"), "Pebble 1.0 Mini");
         assert_eq!(display_label_for_model("pebble-lite"), "Pebble 1.0 Lite");
         assert_eq!(display_label_for_model("pebble-pro"), "Pebble 1.0 Pro");
         assert_eq!(display_label_for_model("pebble-ultra:latest"), "Pebble 1.0 Ultra");

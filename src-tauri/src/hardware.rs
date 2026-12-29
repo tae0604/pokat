@@ -59,23 +59,23 @@ pub struct HardwareProfile {
 static CACHED_PROFILE: OnceLock<HardwareProfile> = OnceLock::new();
 
 pub fn recommend_model_for_specs(vram_mb: u64, total_ram_gb: f64) -> (&'static str, &'static str, &'static str) {
-    if vram_mb >= 8_000 {
+    if vram_mb >= 5_000 || (vram_mb == 0 && total_ram_gb >= 22.0) {
         (
             "high",
             "pebble-pro",
-            "RTX/고성능 GPU 맞춤 포켓 전용 초고속 비전 및 터미널 모델",
+            "PC와 스마트폰이 동일한 가중치를 공유하는 포켓 기본 비전 및 터미널 모델",
         )
-    } else if vram_mb >= 4_500 || (vram_mb == 0 && total_ram_gb >= 22.0) {
+    } else if vram_mb >= 2_500 || total_ram_gb >= 10.0 {
         (
             "mid",
             "pebble-lite",
-            "중급 사양 맞춤 경량 즉답 비전 및 터미널 모델",
+            "일반 노트북과 중급 스마트폰 맞춤 경량 즉답 비전 및 터미널 모델",
         )
     } else {
         (
             "light",
-            "pebble-lite",
-            "적은 메모리에서도 빠르게 응답하는 포켓 경량 즉답 모델",
+            "pebble-mini",
+            "적은 메모리에서도 빠르게 응답하는 포켓 초경량 즉답 모델",
         )
     }
 }
@@ -554,10 +554,11 @@ mod tests {
     #[test]
     fn model_recommendation_tiers_work() {
         assert_eq!(recommend_model_for_specs(12_227, 16.0).1, "pebble-pro");
-        assert_eq!(recommend_model_for_specs(8_192, 16.0).1, "pebble-pro");
+        assert_eq!(recommend_model_for_specs(6_144, 16.0).1, "pebble-pro");
         assert_eq!(recommend_model_for_specs(4_096, 16.0).1, "pebble-lite");
-        assert_eq!(recommend_model_for_specs(0, 32.0).1, "pebble-lite");
+        assert_eq!(recommend_model_for_specs(0, 32.0).1, "pebble-pro");
         assert_eq!(recommend_model_for_specs(0, 12.0).1, "pebble-lite");
+        assert_eq!(recommend_model_for_specs(0, 6.0).1, "pebble-mini");
     }
 
     #[test]

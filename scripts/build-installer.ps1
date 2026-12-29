@@ -40,7 +40,9 @@ $env:RC = Join-Path $rcBin 'rc.exe'
 Push-Location $root
 try {
   if (-not $SkipAssetGen) {
-    Write-Host '==> Generating installer brand assets...'
+    Write-Host '==> Generating Pokat icons and installer brand assets...'
+    & node scripts/generate-icons.mjs
+    if ($LASTEXITCODE -ne 0) { throw 'generate-icons.mjs failed' }
     & node scripts/generate-installer-assets.mjs
     if ($LASTEXITCODE -ne 0) { throw 'generate-installer-assets.mjs failed' }
   }
@@ -83,10 +85,28 @@ try {
     Copy-Item -Path $setupExe -Destination $coreExe -Force
   }
 
+  $cargoExe = Join-Path $cargoBin 'cargo.exe'
+  $uninstBuilt = Join-Path $root 'installer\target\release\pokat-uninstall.exe'
+  $uninstPayload = Join-Path $root 'installer\target\release\pokat-uninstall-payload.exe'
+
+  Write-Host '==> Building modern native Windows 11 uninstaller (pokat-uninstall)...'
+  $env:POKAT_BIN_ROLE = 'uninstaller'
+  Remove-Item Env:POKAT_NSIS_PAYLOAD -ErrorAction SilentlyContinue
+  Remove-Item Env:POKAT_UNINSTALLER_PATH -ErrorAction SilentlyContinue
+  & $cargoExe build --release --manifest-path installer/Cargo.toml --bin pokat-uninstall
+  if ($LASTEXITCODE -ne 0) { throw 'cargo build for pokat-uninstall failed' }
+  if (-not (Test-Path $uninstBuilt)) {
+    throw "Expected uninstaller output not found: $uninstBuilt"
+  }
+  Copy-Item -Path $uninstBuilt -Destination $uninstPayload -Force
+  $uninstItem = Get-Item $uninstPayload
+
   Write-Host '==> Building modern native Windows 11 installer (pokat-setup)...'
+  $env:POKAT_BIN_ROLE = 'installer'
   $env:POKAT_NSIS_PAYLOAD = $coreExe
-  & (Join-Path $cargoBin 'cargo.exe') build --release --manifest-path installer/Cargo.toml
-  if ($LASTEXITCODE -ne 0) { throw 'cargo build for installer failed' }
+  $env:POKAT_UNINSTALLER_PATH = $uninstPayload
+  & $cargoExe build --release --manifest-path installer/Cargo.toml --bin pokat-setup
+  if ($LASTEXITCODE -ne 0) { throw 'cargo build for pokat-setup failed' }
 
   $builtWrapper = Join-Path $root 'installer\target\release\pokat-setup.exe'
   if (-not (Test-Path $builtWrapper)) {
@@ -99,10 +119,13 @@ try {
   $coreHash = (Get-FileHash -Path $coreExe -Algorithm SHA256).Hash.ToLower()
   Write-Host ''
   Write-Host 'SUCCESS: Built modern Pokat Windows installer'
-  Write-Host "  Path      : $setupExe"
-  Write-Host "  Size      : $($finalItem.Length) bytes ($([Math]::Round($finalItem.Length / 1MB, 2)) MiB)"
-  Write-Host "  SHA-256   : $finalHash"
-  Write-Host "  Core Hash : $coreHash"
+  Write-Host "  Path        : $setupExe"
+  Write-Host "  Size        : $($finalItem.Length) bytes ($([Math]::Round($finalItem.Length / 1MB, 2)) MiB)"
+  Write-Host "  Uninstaller : $($uninstItem.Length) bytes ($([Math]::Round($uninstItem.Length / 1MB, 2)) MiB)"
+  Write-Host "  SHA-256     : $finalHash"
+  Write-Host "  Core Hash   : $coreHash"
 } finally {
+  Remove-Item Env:POKAT_BIN_ROLE -ErrorAction SilentlyContinue
+  Remove-Item Env:POKAT_UNINSTALLER_PATH -ErrorAction SilentlyContinue
   Pop-Location
 }

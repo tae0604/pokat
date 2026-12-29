@@ -35,7 +35,7 @@ interface TopBarProps {
   onOpenSettings: () => void;
 }
 
-const PRESET_LOCAL_MODELS = ['pebble-lite', 'pebble-pro', 'pebble-ultra'];
+const PRESET_LOCAL_MODELS = ['pebble-mini', 'pebble-lite', 'pebble-pro', 'pebble-ultra'];
 const OTHER_PROVIDERS: ProviderId[] = ['lmstudio', 'gemini', 'openai'];
 
 function matchesInstalled(installed: string[], id: string): boolean {

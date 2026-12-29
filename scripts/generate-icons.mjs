@@ -16,10 +16,12 @@ if (!fs.existsSync(svgPath)) {
 fs.mkdirSync(tauriIconsDir, { recursive: true });
 
 const rawSvg = fs.readFileSync(svgPath, 'utf8');
-const roundedSvg = rawSvg.replace(
-  '<rect width="1502" height="1502" fill="url(#paint0_linear_67_99)"/>',
-  '<rect width="1502" height="1502" rx="330" ry="330" fill="url(#paint0_linear_67_99)"/>',
-);
+const pathMatch = rawSvg.match(/<path\b[^>]*\/>/);
+if (!pathMatch) {
+  throw new Error(`Could not extract mascot <path> from ${svgPath}`);
+}
+const blueMascotPath = pathMatch[0].replace(/fill="[^"]*"/, 'fill="#0077FF"');
+const transparentBlueSvg = `<svg width="1024" height="1024" viewBox="80 72 1366 1366" fill="none" xmlns="http://www.w3.org/2000/svg">\n${blueMascotPath}\n</svg>\n`;
 
 function renderPng(svg, size) {
   const resvg = new Resvg(svg, {
@@ -56,13 +58,19 @@ function buildIcoFromPngs(entries) {
   return Buffer.concat([header, ...dirEntries, ...entries.map((e) => e.data)]);
 }
 
-const png256 = renderPng(roundedSvg, 256);
-const png128 = renderPng(roundedSvg, 128);
-const png64 = renderPng(roundedSvg, 64);
-const png32 = renderPng(roundedSvg, 32);
+const png16 = renderPng(transparentBlueSvg, 16);
+const png24 = renderPng(transparentBlueSvg, 24);
+const png32 = renderPng(transparentBlueSvg, 32);
+const png48 = renderPng(transparentBlueSvg, 48);
+const png64 = renderPng(transparentBlueSvg, 64);
+const png128 = renderPng(transparentBlueSvg, 128);
+const png256 = renderPng(transparentBlueSvg, 256);
 
 const ico = buildIcoFromPngs([
+  { size: 16, data: png16 },
+  { size: 24, data: png24 },
   { size: 32, data: png32 },
+  { size: 48, data: png48 },
   { size: 64, data: png64 },
   { size: 128, data: png128 },
   { size: 256, data: png256 },
@@ -79,4 +87,4 @@ fs.writeFileSync(path.join(tauriIconsDir, '128x128@2x.png'), png256);
 fs.writeFileSync(path.join(tauriIconsDir, 'icon.png'), png256);
 fs.writeFileSync(path.join(tauriIconsDir, 'icon.ico'), ico);
 
-console.log('Generated Pokat Tauri icons cleanly.');
+console.log('Generated background-free blue Pokat Tauri icons cleanly.');

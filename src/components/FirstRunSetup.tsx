@@ -247,19 +247,22 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
     const sizes: Record<string, number> =
       localEngine === 'local'
         ? {
-            'pebble-lite': 1.9,
-            'pebble-pro': 6.2,
-            'pebble-ultra': 6.9,
+            'pebble-mini': 0.7,
+            'pebble-lite': 1.8,
+            'pebble-pro': 3.2,
+            'pebble-ultra': 6.2,
           }
         : {
-            'pebble-lite': 2.5,
-            'pebble-pro': 6.1,
-            'pebble-ultra': 7.5,
+            'pebble-mini': 0.9,
+            'pebble-lite': 2.0,
+            'pebble-pro': 3.4,
+            'pebble-ultra': 6.1,
           };
     const minVram: Record<string, number> = {
-      'pebble-lite': 2.5,
-      'pebble-pro': 8.0,
-      'pebble-ultra': 10.0,
+      'pebble-mini': 1.5,
+      'pebble-lite': 3.0,
+      'pebble-pro': 5.0,
+      'pebble-ultra': 9.0,
     };
     return PEBBLE_PRESETS.map((p) => ({
       id: p.id,
