@@ -1,0 +1,10 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.log
+*.bak
+latest.json
+.env
+.DS_Store
+pokat.prev.*.exe

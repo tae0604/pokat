@@ -1,0 +1,943 @@
+mod files;
+mod hardware;
+mod llm;
+mod ollama_manager;
+mod overlay;
+mod pebble;
+mod routines;
+mod storage;
+mod terminal;
+mod updater;
+mod web;
+mod win32;
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::fs;
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::time::Duration;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+static INSTANCE_MUTEX: AtomicIsize = AtomicIsize::new(0);
+
+fn is_smoke_arg() -> bool {
+    std::env::args().any(|a| a == "--smoke-screenshot")
+}
+
+fn acquire_single_instance_or_focus_existing() -> bool {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+    };
+
+    let name: Vec<u16> = "Local\\PokatDesktopSingleInstanceMutex"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if handle.is_null() {
+            return true;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let title: Vec<u16> = "Pokat"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+            if !hwnd.is_null() {
+                ShowWindow(hwnd, SW_SHOW);
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+            }
+            return false;
+        }
+        INSTANCE_MUTEX.store(handle as isize, Ordering::SeqCst);
+        true
+    }
+}
+
+fn sync_launch_at_login(enabled: bool) {
+    if is_smoke_arg() {
+        return;
+    }
+    if enabled {
+        if let Ok(exe) = std::env::current_exe() {
+            let val = format!("\"{}\"", exe.to_string_lossy());
+            let _ = std::process::Command::new("reg.exe")
+                .args([
+                    "add",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    "Pokat",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &val,
+                    "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
+    } else {
+        let _ = std::process::Command::new("reg.exe")
+            .args([
+                "delete",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "Pokat",
+                "/f",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+}
+
+fn install_panic_cleanup_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        overlay::shutdown();
+        terminal::kill_all_terminal_runs();
+        prev(info);
+    }));
+}
+
+#[tauri::command]
+fn get_app_version_cmd() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+async fn update_check_cmd(feed_url: Option<String>) -> Result<updater::UpdateCheckResult, String> {
+    updater::check_for_updates(feed_url).await
+}
+
+#[tauri::command]
+async fn update_download_and_install_cmd(
+    app: AppHandle,
+    download_url: String,
+    asset_name: String,
+    sha256: Option<String>,
+) -> Result<(), String> {
+    updater::download_and_install_update(app, download_url, asset_name, sha256).await
+}
+
+#[tauri::command]
+fn update_cancel_cmd() {
+    updater::cancel_update();
+}
+
+fn log_action(app: &AppHandle, action: &str, detail: &str) {
+    let _ = app.emit(
+        "pokat:action-log",
+        json!({
+            "time": chrono::Utc::now().timestamp_millis(),
+            "action": action,
+            "detail": detail,
+        }),
+    );
+}
+
+fn toggle_main_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let visible = w.is_visible().unwrap_or(false);
+        let focused = w.is_focused().unwrap_or(false);
+        if visible && focused {
+            let _ = w.hide();
+        } else {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    }
+}
+
+fn trigger_stop_all(app: &AppHandle) {
+    llm::cancel_active_llm();
+    win32::trigger_emergency_stop();
+    overlay::hide();
+    terminal::kill_all_terminal_runs();
+    let _ = app.emit("pokat:emergency-stop", json!({}));
+    log_action(app, "긴급 정지", "모든 터미널 및 마우스/키보드 조작이 중단되었습니다.");
+}
+
+fn register_shortcuts(app: &AppHandle, settings: &Value) {
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+
+    let toggle_key = settings["hotkeyToggleDot"].as_str().unwrap_or("Alt+Space");
+    for candidate in [toggle_key, "Alt+Space", "Ctrl+Shift+P"] {
+        if candidate.trim().is_empty() {
+            continue;
+        }
+        let app_h = app.clone();
+        if gs
+            .on_shortcut(candidate, move |_app, _sc, ev| {
+                if ev.state() == ShortcutState::Pressed {
+                    toggle_main_window(&app_h);
+                }
+            })
+            .is_ok()
+        {
+            break;
+        }
+    }
+
+    let stop_key = settings["hotkeyEmergencyStop"].as_str().unwrap_or("Ctrl+Alt+X");
+    for candidate in [stop_key, "Ctrl+Alt+X", "Ctrl+Shift+X"] {
+        if candidate.trim().is_empty() {
+            continue;
+        }
+        let app_h = app.clone();
+        if gs
+            .on_shortcut(candidate, move |_app, _sc, ev| {
+                if ev.state() == ShortcutState::Pressed {
+                    trigger_stop_all(&app_h);
+                }
+            })
+            .is_ok()
+        {
+            break;
+        }
+    }
+}
+
+// --- Window Commands ---
+
+#[tauri::command]
+fn win_minimize(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.minimize();
+    }
+}
+
+#[tauri::command]
+fn win_maximize_toggle(app: AppHandle) -> bool {
+    if let Some(w) = app.get_webview_window("main") {
+        if w.is_maximized().unwrap_or(false) {
+            let _ = w.unmaximize();
+            return false;
+        } else {
+            let _ = w.maximize();
+            return true;
+        }
+    }
+    false
+}
+
+#[tauri::command]
+fn win_is_maximized(app: AppHandle) -> bool {
+    app.get_webview_window("main")
+        .and_then(|w| w.is_maximized().ok())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn win_close_tray(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
+    }
+}
+
+#[tauri::command]
+fn win_quit(app: AppHandle) {
+    overlay::shutdown();
+    terminal::kill_all_terminal_runs();
+    app.exit(0);
+}
+
+#[tauri::command]
+fn win_show_main(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+// --- Storage Commands ---
+
+#[tauri::command]
+fn get_settings() -> Value {
+    storage::load_settings()
+}
+
+#[tauri::command]
+fn get_initial_theme() -> String {
+    storage::load_settings()["theme"]
+        .as_str()
+        .unwrap_or("light")
+        .to_string()
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, settings: Value) -> Result<Value, String> {
+    let saved = storage::save_settings(settings)?;
+    if let Some(enabled) = saved.get("launchAtLogin").and_then(|v| v.as_bool()) {
+        sync_launch_at_login(enabled);
+    }
+    register_shortcuts(&app, &saved);
+    let theme = saved["theme"].as_str().unwrap_or("light");
+    let _ = app.emit("pokat:theme-change", theme);
+    Ok(saved)
+}
+
+#[tauri::command]
+fn get_threads() -> Value {
+    storage::load_threads()
+}
+
+#[tauri::command]
+fn save_threads(threads: Value) -> Result<(), String> {
+    storage::save_threads(threads)
+}
+
+#[tauri::command]
+fn get_routines() -> Value {
+    storage::load_routines()
+}
+
+#[tauri::command]
+fn save_routines(routines: Value) -> Result<(), String> {
+    storage::save_routines(routines)
+}
+
+#[tauri::command]
+async fn pick_folder(app: AppHandle) -> Option<String> {
+    let folder = app.dialog().file().blocking_pick_folder()?;
+    folder.into_path().ok().map(|p| p.to_string_lossy().to_string())
+}
+
+// --- Hardware & Local AI (Ollama) Commands ---
+
+#[tauri::command]
+async fn get_hardware_profile_cmd() -> Result<hardware::HardwareProfile, String> {
+    tokio::task::spawn_blocking(hardware::detect_hardware_profile)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ollama_get_status_cmd(base_url: Option<String>) -> ollama_manager::OllamaStatus {
+    ollama_manager::get_ollama_status(base_url).await
+}
+
+#[tauri::command]
+async fn ollama_bootstrap_cmd(
+    app: AppHandle,
+    target_model: Option<String>,
+    storage_dir: Option<String>,
+    base_url: Option<String>,
+) -> Result<ollama_manager::OllamaStatus, String> {
+    ollama_manager::bootstrap_local_ai(app, target_model, storage_dir, base_url).await
+}
+
+#[tauri::command]
+fn ollama_cancel_bootstrap_cmd() {
+    ollama_manager::cancel_bootstrap();
+}
+
+#[tauri::command]
+async fn ollama_delete_model_cmd(base_url: String, model: String) -> Result<(), String> {
+    ollama_manager::delete_ollama_model(&base_url, &model).await
+}
+
+// --- LLM Commands ---
+
+#[tauri::command]
+async fn llm_chat_cmd(app: AppHandle, req: llm::LLMChatRequest) -> Result<llm::LLMChatResponse, String> {
+    llm::llm_chat(Some(&app), req).await
+}
+
+#[tauri::command]
+async fn llm_test_cmd(provider: String, config: llm::ProviderConfig) -> llm::ConnectionTestResult {
+    llm::test_connection(provider, config).await
+}
+
+#[tauri::command]
+async fn llm_list_models_cmd(
+    provider: String,
+    base_url: String,
+    api_key: Option<String>,
+) -> Result<Vec<String>, String> {
+    llm::list_models(&provider, &base_url, api_key.as_deref()).await
+}
+
+// --- Terminal Commands ---
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminalRunArgs {
+    run_id: String,
+    command: String,
+    cwd: Option<String>,
+    timeout_sec: Option<u64>,
+}
+
+#[tauri::command]
+async fn term_run(app: AppHandle, args: TerminalRunArgs) -> terminal::TerminalRunResult {
+    log_action(&app, "터미널", &args.command);
+    terminal::run_terminal_command(Some(&app), args.run_id, args.command, args.cwd, args.timeout_sec).await
+}
+
+#[tauri::command]
+fn term_kill(run_id: String) -> bool {
+    terminal::kill_terminal_run(&run_id)
+}
+
+#[tauri::command]
+fn term_kill_all() {
+    terminal::kill_all_terminal_runs();
+}
+
+#[tauri::command]
+fn term_classify(command: String) -> String {
+    terminal::classify_command_risk(&command).to_string()
+}
+
+// --- Screen & Win32 Commands ---
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct CaptureOpts {
+    hide_pokat: Option<bool>,
+    restore_after: Option<bool>,
+    max_width: Option<u32>,
+    draw_grid: Option<bool>,
+}
+
+#[tauri::command]
+async fn capture_screen_cmd(
+    app: AppHandle,
+    opts: Option<CaptureOpts>,
+) -> Result<win32::ScreenCaptureResult, String> {
+    let settings = storage::load_settings();
+    let opts = opts.unwrap_or_default();
+    let should_hide = opts
+        .hide_pokat
+        .unwrap_or_else(|| settings["hideMainOnCapture"].as_bool().unwrap_or(true));
+    let restore_after = opts.restore_after.unwrap_or(true);
+    let max_w = opts.max_width.unwrap_or(960);
+    let draw_grid = opts
+        .draw_grid
+        .unwrap_or_else(|| settings["sendCoordGrid"].as_bool().unwrap_or(true));
+
+    let main_win = app.get_webview_window("main");
+    let was_main = main_win.as_ref().and_then(|w| w.is_visible().ok()).unwrap_or(false);
+
+    if should_hide {
+        if was_main {
+            if let Some(w) = &main_win {
+                let _ = w.hide();
+            }
+            overlay::show("화면 확인 중");
+        }
+        tokio::time::sleep(Duration::from_millis(55)).await;
+    }
+
+    let temp_hid = overlay::temporarily_hide_for_capture();
+    let res = tokio::task::spawn_blocking(move || win32::capture_screen_jpeg(max_w, draw_grid))
+        .await
+        .map_err(|e| e.to_string())?;
+    if temp_hid {
+        overlay::restore_after_capture();
+    }
+
+    if should_hide && was_main && restore_after {
+        overlay::hide();
+        if let Some(w) = &main_win {
+            let _ = w.show();
+        }
+    }
+
+    res
+}
+
+#[tauri::command]
+fn set_computer_control_overlay_cmd(active: bool, detail: Option<String>) {
+    if active {
+        overlay::show(detail.as_deref().unwrap_or("컴퓨터 조작 준비 중"));
+    } else {
+        overlay::hide();
+    }
+}
+
+#[tauri::command]
+fn list_windows_cmd() -> Vec<win32::WindowInfo> {
+    win32::list_visible_windows()
+}
+
+#[tauri::command]
+fn focus_window_cmd(app: AppHandle, title_contains: String) -> Value {
+    let res = win32::focus_window(&title_contains);
+    let detail = if res["ok"].as_bool().unwrap_or(false) {
+        res["title"].as_str().unwrap_or("").to_string()
+    } else {
+        format!("찾지 못함: {title_contains}")
+    };
+    log_action(&app, "창 전환", &detail);
+    res
+}
+
+#[tauri::command]
+fn close_window_cmd(app: AppHandle, title_contains: String) -> Value {
+    let res = win32::close_window(&title_contains);
+    let detail = if res["ok"].as_bool().unwrap_or(false) {
+        res["title"].as_str().unwrap_or("").to_string()
+    } else {
+        format!("찾지 못함: {title_contains}")
+    };
+    log_action(&app, "창 닫기", &detail);
+    res
+}
+
+#[tauri::command]
+fn open_app_cmd(app: AppHandle, target: String, args: Option<String>) -> Result<String, String> {
+    let launched = win32::open_app_or_url(&target, args.as_deref())?;
+    log_action(&app, "앱 실행", &launched);
+    Ok(launched)
+}
+
+#[tauri::command]
+async fn inspect_ui_cmd(
+    window_title: Option<String>,
+    filter: Option<String>,
+    max_items: Option<usize>,
+) -> Result<win32::UiInspectResult, String> {
+    tokio::task::spawn_blocking(move || {
+        win32::inspect_foreground_ui(
+            window_title.as_deref(),
+            filter.as_deref(),
+            max_items.unwrap_or(50),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn clipboard_read_cmd() -> Result<String, String> {
+    tokio::task::spawn_blocking(win32::clipboard_read)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn clipboard_write_cmd(app: AppHandle, text: String) -> Result<(), String> {
+    let preview: String = text.chars().take(36).collect();
+    log_action(&app, "클립보드 복사", &preview);
+    tokio::task::spawn_blocking(move || win32::clipboard_write(&text))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn get_memories_cmd() -> Value {
+    storage::load_memories()
+}
+
+#[tauri::command]
+fn save_memories_cmd(memories: Value) -> Result<(), String> {
+    storage::save_memories(memories)
+}
+
+#[tauri::command]
+fn upsert_memory_cmd(
+    app: AppHandle,
+    category: String,
+    content: String,
+    tags: Option<Vec<String>>,
+) -> Result<Value, String> {
+    let saved = storage::upsert_memory_entry(&category, &content, tags.unwrap_or_default())?;
+    log_action(&app, "기억 저장", &content);
+    Ok(saved)
+}
+
+#[tauri::command]
+fn delete_memory_cmd(id_or_query: String) -> Result<Value, String> {
+    storage::delete_memory_entry(&id_or_query)
+}
+
+#[tauri::command]
+async fn web_search_cmd(
+    query: String,
+    max_results: Option<usize>,
+) -> Result<Vec<web::WebSearchResult>, String> {
+    web::web_search(&query, max_results.unwrap_or(5)).await
+}
+
+#[tauri::command]
+async fn web_fetch_cmd(
+    url: String,
+    max_chars: Option<usize>,
+) -> Result<web::WebFetchResult, String> {
+    web::web_fetch(&url, max_chars.unwrap_or(6000)).await
+}
+
+#[tauri::command]
+async fn system_control_cmd(app: AppHandle, action: String) -> Result<String, String> {
+    let msg = win32::system_control(&action).await?;
+    log_action(&app, "시스템 제어", &action);
+    Ok(msg)
+}
+
+#[tauri::command]
+async fn send_notification_cmd(app: AppHandle, title: String, message: String) -> Result<(), String> {
+    log_action(&app, "알림", &title);
+    tokio::task::spawn_blocking(move || win32::send_notification(&title, &message))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn get_cursor_pos_cmd() -> win32::CursorPosition {
+    win32::get_cursor_position()
+}
+
+#[tauri::command]
+async fn mouse_move_cmd(app: AppHandle, x: f64, y: f64, mode: Option<String>) -> Result<Value, String> {
+    log_action(&app, "커서 이동", &format!("({x}, {y})"));
+    win32::mouse_move(x, y, mode.as_deref().unwrap_or("normalized_1000")).await
+}
+
+#[tauri::command]
+async fn mouse_click_cmd(
+    app: AppHandle,
+    x: f64,
+    y: f64,
+    button: Option<String>,
+    double_click: Option<bool>,
+    mode: Option<String>,
+) -> Result<Value, String> {
+    let btn = button.as_deref().unwrap_or("left");
+    let dbl = double_click.unwrap_or(false);
+    log_action(
+        &app,
+        "클릭",
+        &format!("{}{btn} ({x}, {y})", if dbl { "더블 " } else { "" }),
+    );
+    win32::mouse_click(x, y, btn, dbl, mode.as_deref().unwrap_or("normalized_1000")).await
+}
+
+#[tauri::command]
+async fn mouse_drag_cmd(
+    app: AppHandle,
+    from_x: f64,
+    from_y: f64,
+    to_x: f64,
+    to_y: f64,
+    mode: Option<String>,
+) -> Result<Value, String> {
+    log_action(&app, "드래그", &format!("({from_x}, {from_y}) → ({to_x}, {to_y})"));
+    win32::mouse_drag(from_x, from_y, to_x, to_y, mode.as_deref().unwrap_or("normalized_1000")).await
+}
+
+#[tauri::command]
+async fn mouse_scroll_cmd(
+    app: AppHandle,
+    delta_y: f64,
+    x: Option<f64>,
+    y: Option<f64>,
+    mode: Option<String>,
+) -> Result<Value, String> {
+    log_action(&app, "스크롤", &format!("{delta_y}"));
+    win32::mouse_scroll(delta_y, x, y, mode.as_deref().unwrap_or("normalized_1000")).await
+}
+
+#[tauri::command]
+async fn keyboard_type_cmd(app: AppHandle, text: String, press_enter: Option<bool>) -> Result<Value, String> {
+    let pe = press_enter.unwrap_or(false);
+    let preview: String = text.chars().take(40).collect();
+    log_action(&app, "타이핑", &format!("{preview}{}", if pe { " ↵" } else { "" }));
+    win32::keyboard_type(&text, pe).await
+}
+
+#[tauri::command]
+async fn keyboard_hotkey_cmd(app: AppHandle, keys: Vec<String>) -> Result<Value, String> {
+    log_action(&app, "단축키", &keys.join("+"));
+    win32::keyboard_hotkey(keys).await
+}
+
+#[tauri::command]
+fn emergency_stop_cmd(app: AppHandle) {
+    trigger_stop_all(&app);
+}
+
+#[tauri::command]
+fn clear_emergency_stop_cmd() {
+    win32::clear_emergency_stop();
+}
+
+// --- Files Commands ---
+
+#[tauri::command]
+fn files_list(dir_path: String) -> Result<Vec<files::FileEntry>, String> {
+    files::list_directory(&dir_path)
+}
+
+#[tauri::command]
+fn files_read(
+    file_path: String,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+) -> Result<files::FileReadResult, String> {
+    files::read_text_file(&file_path, start_line, end_line)
+}
+
+#[tauri::command]
+fn files_write(app: AppHandle, file_path: String, content: String) -> Result<files::FileWriteResult, String> {
+    log_action(&app, "파일 저장", &file_path);
+    files::write_text_file(&file_path, &content)
+}
+
+#[tauri::command]
+fn files_search(root_dir: String, query: String) -> Vec<files::SearchMatch> {
+    files::search_files(&root_dir, &query)
+}
+
+#[tauri::command]
+fn is_smoke_mode_cmd() -> bool {
+    std::env::args().any(|a| a == "--smoke-screenshot")
+}
+
+#[tauri::command]
+fn smoke_signal_ready(_kind: String) {}
+
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let toggle_item =
+        MenuItem::with_id(app, "toggle_main", "Pokat 열기 / 숨기기 (Alt+Space)", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let stop_item = MenuItem::with_id(app, "stop", "긴급 정지 (Ctrl+Alt+X)", true, None::<&str>)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "quit", "완전 종료", true, None::<&str>)?;
+
+    let menu = Menu::with_items(app, &[&toggle_item, &sep1, &stop_item, &sep2, &quit_item])?;
+
+    let icon_bytes = include_bytes!("../icons/32x32.png");
+    let icon = tauri::image::Image::from_bytes(icon_bytes)?;
+
+    TrayIconBuilder::new()
+        .icon(icon)
+        .tooltip("Pokat — 내 Windows 로컬 AI 비서")
+        .menu(&menu)
+        .on_menu_event(|app, ev| match ev.id().as_ref() {
+            "toggle_main" => toggle_main_window(app),
+            "stop" => trigger_stop_all(app),
+            "quit" => {
+                overlay::shutdown();
+                terminal::kill_all_terminal_runs();
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, ev| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = ev
+            {
+                toggle_main_window(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+fn capture_window_to_file(win: &WebviewWindow, out_path: &PathBuf) -> Result<(), String> {
+    let pos = win.outer_position().map_err(|e| e.to_string())?;
+    let size = win.outer_size().map_err(|e| e.to_string())?;
+    let png = win32::capture_rect_png(pos.x, pos.y, size.width as i32, size.height as i32)?;
+    fs::write(out_path, png).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn run() {
+    install_panic_cleanup_hook();
+
+    let args: Vec<String> = std::env::args().collect();
+    let smoke_dir = args
+        .windows(2)
+        .find(|w| w[0] == "--smoke-screenshot")
+        .map(|w| PathBuf::from(&w[1]));
+
+    if smoke_dir.is_none() && !acquire_single_instance_or_focus_existing() {
+        return;
+    }
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let settings = storage::load_settings();
+
+            if let Some(main_win) = handle.get_webview_window("main") {
+                let mw_emit = main_win.clone();
+                let mw_hide = main_win.clone();
+                let is_smoke = smoke_dir.is_some();
+                main_win.on_window_event(move |ev| match ev {
+                    tauri::WindowEvent::CloseRequested { api, .. } if !is_smoke => {
+                        api.prevent_close();
+                        let _ = mw_hide.hide();
+                    }
+                    tauri::WindowEvent::Resized(_) => {
+                        let max = mw_emit.is_maximized().unwrap_or(false);
+                        let _ = mw_emit.emit("pokat:main-maximized", max);
+                    }
+                    _ => {}
+                });
+            }
+
+            if let Some(out_dir) = smoke_dir.clone() {
+                tauri::async_runtime::spawn(async move {
+                    let _ = fs::create_dir_all(&out_dir);
+                    tokio::time::sleep(Duration::from_millis(2600)).await;
+                    if let Some(main_win) = handle.get_webview_window("main") {
+                        let _ = main_win.show();
+                        let _ = main_win.set_focus();
+                        let _ = main_win.eval("window.__pokatSmokeSetTheme && window.__pokatSmokeSetTheme('light'); window.__pokatSmokePreviewOnboarding && window.__pokatSmokePreviewOnboarding(true);");
+                        tokio::time::sleep(Duration::from_millis(450)).await;
+                        let _ = main_win.eval("window.__pokatSmokeSetOnboardingStep && window.__pokatSmokeSetOnboardingStep(0);");
+                        tokio::time::sleep(Duration::from_millis(450)).await;
+                        if let Err(e) = capture_window_to_file(&main_win, &out_dir.join("main-onboarding-welcome-light.png")) {
+                            eprintln!("onboarding-welcome-light capture failed: {e}");
+                        }
+                        let _ = main_win.eval("window.__pokatSmokeSetOnboardingStep && window.__pokatSmokeSetOnboardingStep(1);");
+                        tokio::time::sleep(Duration::from_millis(450)).await;
+                        if let Err(e) = capture_window_to_file(&main_win, &out_dir.join("main-onboarding-step1-light.png")) {
+                            eprintln!("onboarding-step1-light capture failed: {e}");
+                        }
+                        let _ = main_win.eval("window.__pokatSmokeSetOnboardingStep && window.__pokatSmokeSetOnboardingStep(2);");
+                        tokio::time::sleep(Duration::from_millis(450)).await;
+                        if let Err(e) = capture_window_to_file(&main_win, &out_dir.join("main-onboarding-step2-light.png")) {
+                            eprintln!("onboarding-step2-light capture failed: {e}");
+                        }
+                        let _ = main_win.eval("window.__pokatSmokeSetTheme && window.__pokatSmokeSetTheme('dark');");
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        if let Err(e) = capture_window_to_file(&main_win, &out_dir.join("main-onboarding-step2-dark.png")) {
+                            eprintln!("onboarding-step2-dark capture failed: {e}");
+                        }
+                        let _ = main_win.eval("window.__pokatSmokePreviewOnboarding && window.__pokatSmokePreviewOnboarding(false); window.__pokatSmokeSetTheme && window.__pokatSmokeSetTheme('light');");
+                        tokio::time::sleep(Duration::from_millis(450)).await;
+                        if let Err(e) = capture_window_to_file(&main_win, &out_dir.join("main-home-light.png")) {
+                            eprintln!("home-light capture failed: {e}");
+                        }
+                        let _ = main_win.eval("window.__pokatSmokeSetTheme && window.__pokatSmokeSetTheme('dark');");
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        if let Err(e) = capture_window_to_file(&main_win, &out_dir.join("main-home-dark.png")) {
+                            eprintln!("home-dark capture failed: {e}");
+                        }
+                        let _ = main_win.eval("window.__pokatSmokeSetTheme && window.__pokatSmokeSetTheme('light'); window.__pokatSmokePreviewChat && window.__pokatSmokePreviewChat();");
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        if let Err(e) = capture_window_to_file(&main_win, &out_dir.join("main-chat-light.png")) {
+                            eprintln!("chat-light capture failed: {e}");
+                        }
+                        let _ = main_win.eval("window.__pokatSmokePreviewSettings && window.__pokatSmokePreviewSettings();");
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        if let Err(e) = capture_window_to_file(&main_win, &out_dir.join("main-settings-light.png")) {
+                            eprintln!("settings-light capture failed: {e}");
+                        }
+                        let _ = main_win.eval("window.__pokatSmokeCloseSettings && window.__pokatSmokeCloseSettings(); window.__pokatSmokePreviewHome && window.__pokatSmokePreviewHome(); window.__pokatSmokeSetTheme && window.__pokatSmokeSetTheme('light');");
+                        let _ = main_win.maximize();
+                        tokio::time::sleep(Duration::from_millis(600)).await;
+                        if let Err(e) = capture_window_to_file(&main_win, &out_dir.join("main-home-maximized-light.png")) {
+                            eprintln!("home-max-light capture failed: {e}");
+                        }
+                        let _ = main_win.eval("window.__pokatSmokeSetTheme && window.__pokatSmokeSetTheme('dark');");
+                        tokio::time::sleep(Duration::from_millis(450)).await;
+                        if let Err(e) = capture_window_to_file(&main_win, &out_dir.join("main-home-maximized-dark.png")) {
+                            eprintln!("home-max-dark capture failed: {e}");
+                        }
+                        let _ = main_win.unmaximize();
+                    }
+                    handle.exit(0);
+                });
+            } else {
+                let _ = setup_tray(&handle);
+                register_shortcuts(&handle, &settings);
+                routines::spawn_routine_scheduler(handle);
+            }
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            win_minimize,
+            win_maximize_toggle,
+            win_is_maximized,
+            win_close_tray,
+            win_quit,
+            win_show_main,
+            get_settings,
+            get_initial_theme,
+            save_settings,
+            get_threads,
+            save_threads,
+            get_routines,
+            save_routines,
+            pick_folder,
+            get_hardware_profile_cmd,
+            ollama_get_status_cmd,
+            ollama_bootstrap_cmd,
+            ollama_cancel_bootstrap_cmd,
+            ollama_delete_model_cmd,
+            llm_chat_cmd,
+            llm_test_cmd,
+            llm_list_models_cmd,
+            term_run,
+            term_kill,
+            term_kill_all,
+            term_classify,
+            capture_screen_cmd,
+            set_computer_control_overlay_cmd,
+            list_windows_cmd,
+            focus_window_cmd,
+            close_window_cmd,
+            open_app_cmd,
+            inspect_ui_cmd,
+            clipboard_read_cmd,
+            clipboard_write_cmd,
+            get_memories_cmd,
+            save_memories_cmd,
+            upsert_memory_cmd,
+            delete_memory_cmd,
+            web_search_cmd,
+            web_fetch_cmd,
+            system_control_cmd,
+            send_notification_cmd,
+            get_cursor_pos_cmd,
+            mouse_move_cmd,
+            mouse_click_cmd,
+            mouse_drag_cmd,
+            mouse_scroll_cmd,
+            keyboard_type_cmd,
+            keyboard_hotkey_cmd,
+            emergency_stop_cmd,
+            clear_emergency_stop_cmd,
+            files_list,
+            files_read,
+            files_write,
+            files_search,
+            is_smoke_mode_cmd,
+            get_app_version_cmd,
+            update_check_cmd,
+            update_download_and_install_cmd,
+            update_cancel_cmd,
+            smoke_signal_ready,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building Pokat")
+        .run(|_app, ev| {
+            if let tauri::RunEvent::Exit = ev {
+                overlay::shutdown();
+            }
+        });
+}

@@ -1,0 +1,1220 @@
+import {
+  normalizeEffort,
+  type AgentStatusPayload,
+  type ApprovalRequest,
+  type ChatMessage,
+  type MemoryCategory,
+  type MemoryEntry,
+  type PokatSettings,
+  type ReasoningEffort,
+  type RiskLevel,
+  type ToolCall,
+  type ToolResult,
+} from '../../shared/types';
+import { buildSystemPrompt } from './systemPrompt';
+import { filterTools, getToolSchema } from './tools';
+
+export interface RunAgentCallbacks {
+  onMessagesChange: (messages: ChatMessage[]) => void;
+  onStatusChange: (status: AgentStatusPayload) => void;
+  requestApproval: (req: ApprovalRequest) => Promise<'approve' | 'approve_session' | 'deny'>;
+  shouldAbort: () => boolean;
+  onScreenCaptured?: (imageBase64: string, mimeType: string) => void;
+}
+
+const COMPUTER_CONTROL_TOOLS = new Set([
+  'capture_screen',
+  'batch_actions',
+  'mouse_move',
+  'mouse_click',
+  'mouse_drag',
+  'mouse_scroll',
+  'keyboard_type',
+  'keyboard_hotkey',
+  'inspect_ui',
+]);
+
+function makeId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function workingStatusText(title: string): string {
+  return title.endsWith('실행') ? `${title} 중…` : `${title} 실행 중…`;
+}
+
+function describeToolAction(call: ToolCall): { title: string; detail: string } {
+  const a = call.args ?? {};
+  switch (call.name) {
+    case 'open_app': {
+      const target = String(a.target ?? '');
+      const appArgs = typeof a.args === 'string' && a.args.trim() ? a.args.trim() : '';
+      return { title: '앱 실행', detail: appArgs ? `${target} (${appArgs})` : target };
+    }
+    case 'run_terminal':
+      return { title: 'PowerShell 명령 실행', detail: String(a.command ?? '') };
+    case 'write_file':
+      return { title: '파일 저장', detail: `${String(a.filePath ?? '')} (${String(a.content ?? '').length}자)` };
+    case 'focus_window':
+      return { title: '창 전환', detail: `"${String(a.titleContains ?? '')}"` };
+    case 'close_window':
+      return { title: '창 닫기', detail: `"${String(a.titleContains ?? '')}"` };
+    case 'mouse_click':
+      return {
+        title: a.doubleClick ? '마우스 더블클릭' : `마우스 클릭 (${String(a.button ?? 'left')})`,
+        detail: `좌표 (${a.x}, ${a.y})`,
+      };
+    case 'mouse_move':
+      return { title: '마우스 이동', detail: `좌표 (${a.x}, ${a.y})` };
+    case 'mouse_drag':
+      return { title: '마우스 드래그', detail: `(${a.fromX}, ${a.fromY}) → (${a.toX}, ${a.toY})` };
+    case 'mouse_scroll':
+      return { title: '마우스 스크롤', detail: `${a.deltaY}` };
+    case 'keyboard_type':
+      return {
+        title: '키보드 입력',
+        detail: `"${String(a.text ?? '')}"${a.pressEnter ? ' + Enter' : ''}`,
+      };
+    case 'keyboard_hotkey':
+      return { title: '단축키 입력', detail: Array.isArray(a.keys) ? a.keys.join(' + ') : '' };
+    case 'capture_screen':
+      return { title: '화면 확인', detail: '현재 Windows 화면 캡처' };
+    case 'list_windows':
+      return { title: '창 목록 확인', detail: '열린 창 조회' };
+    case 'list_files':
+      return { title: '폴더 조회', detail: String(a.dirPath ?? '작업 폴더') };
+    case 'read_file':
+      return { title: '파일 읽기', detail: String(a.filePath ?? '') };
+    case 'search_files':
+      return { title: '파일 검색', detail: String(a.query ?? '') };
+    case 'wait_ms':
+      return { title: '대기', detail: `${a.ms ?? 500}ms` };
+    case 'inspect_ui':
+      return {
+        title: 'UI 요소 분석',
+        detail: String(a.filter ?? a.windowTitle ?? '활성 창 인터랙션 요소'),
+      };
+    case 'clipboard_read':
+      return { title: '클립보드 읽기', detail: '현재 복사된 텍스트 확인' };
+    case 'clipboard_write':
+      return { title: '클립보드 복사', detail: String(a.text ?? '').slice(0, 60) };
+    case 'save_memory':
+      return { title: '기억 저장', detail: String(a.content ?? '') };
+    case 'search_memory':
+      return { title: '기억 검색', detail: String(a.query ?? '전체') };
+    case 'delete_memory':
+      return { title: '기억 삭제', detail: String(a.idOrQuery ?? '') };
+    case 'web_search':
+      return { title: '웹 검색', detail: String(a.query ?? '') };
+    case 'web_fetch':
+      return { title: '웹 페이지 읽기', detail: String(a.url ?? '') };
+    case 'system_control':
+      return { title: '시스템 제어', detail: String(a.action ?? '') };
+    case 'send_notification':
+      return { title: '알림 전송', detail: String(a.title ?? '') };
+    case 'batch_actions': {
+      const list = Array.isArray(a.actions) ? a.actions : [];
+      const summary = list
+        .slice(0, 4)
+        .map((x) => String((x as Record<string, unknown>)?.type ?? ''))
+        .filter(Boolean)
+        .join(' → ');
+      return {
+        title: `연속 작업 (${list.length}단계)`,
+        detail: list.length > 4 ? `${summary} …` : summary || '동작 묶음',
+      };
+    }
+    default:
+      return { title: call.name, detail: JSON.stringify(a) };
+  }
+}
+
+export async function runAgentTurn(params: {
+  threadId: string;
+  initialMessages: ChatMessage[];
+  settings: PokatSettings;
+  enableTerminal: boolean;
+  enableComputerUse: boolean;
+  enableWebSearch?: boolean;
+  autoApproveSession: boolean;
+  callbacks: RunAgentCallbacks;
+}): Promise<{ messages: ChatMessage[]; autoApproveSession: boolean }> {
+  const { threadId, settings, enableTerminal, enableComputerUse, enableWebSearch = true, callbacks } = params;
+  let messages = [...params.initialMessages];
+  let autoApproveSession = params.autoApproveSession;
+  const tools = filterTools({ enableTerminal, enableComputerUse, enableWebSearch });
+  let memories: MemoryEntry[] = [];
+  try {
+    memories = await window.pokat.getMemories();
+  } catch {
+    memories = [];
+  }
+  const systemPrompt = buildSystemPrompt(settings, {
+    enableTerminal,
+    enableComputerUse,
+    enableWebSearch,
+    memories,
+  });
+  const providerConfig = settings.providers[settings.provider];
+
+  const lastScreenshotRef: { current: { base64: string; mimeType: string } | null } = { current: null };
+  let didHideForComputerUse = false;
+  let controlOverlayActive = false;
+  let lastActionSig = '';
+  let repeatActionCount = 0;
+  let lastClickPoint: { x: number; y: number } | null = null;
+  let inspectedSinceClick = false;
+  let consecutiveFailures = 0;
+
+  await window.pokat.clearEmergencyStop();
+
+  const maxSteps = Math.max(1, Math.min(40, settings.maxAgentSteps || 15));
+
+  try {
+    for (let step = 1; step <= maxSteps; step++) {
+      if (callbacks.shouldAbort()) {
+        callbacks.onStatusChange({ state: 'idle', text: '중단됨', threadId });
+        break;
+      }
+
+      if (step > 1 && controlOverlayActive) {
+        void window.pokat.setComputerControlOverlay({
+          active: true,
+          detail: '다음 동작 판단 중',
+        });
+      }
+
+      callbacks.onStatusChange({
+        state: 'thinking',
+        text: step === 1 ? '답변을 준비하고 있습니다…' : `다음 단계를 판단하고 있습니다 (${step}/${maxSteps})…`,
+        threadId,
+        step,
+        maxSteps,
+      });
+
+      const streamMsgId = makeId('asst');
+      const turnStart = Date.now();
+      let firstThinkingAt: number | null = null;
+      let thinkingEndedAt: number | null = null;
+      let streamedText = '';
+      let streamedThinking = '';
+      let streamInserted = false;
+
+      const upsertStreamingMsg = () => {
+        const thinkingMs =
+          firstThinkingAt !== null
+            ? (thinkingEndedAt ?? Date.now()) - firstThinkingAt
+            : undefined;
+        if (!streamInserted) {
+          streamInserted = true;
+          messages = [
+            ...messages,
+            {
+              id: streamMsgId,
+              role: 'assistant',
+              content: streamedText,
+              thinking: streamedThinking || undefined,
+              thinkingMs,
+              createdAt: Date.now(),
+              status: 'streaming',
+            },
+          ];
+        } else {
+          messages = messages.map((m) =>
+            m.id === streamMsgId
+              ? {
+                  ...m,
+                  content: streamedText,
+                  thinking: streamedThinking || undefined,
+                  thinkingMs,
+                  status: 'streaming',
+                }
+              : m,
+          );
+        }
+        callbacks.onMessagesChange(messages);
+      };
+
+      const effectiveEffort: ReasoningEffort = normalizeEffort(settings.reasoningEffort);
+      const runLLMOnce = async (effort: ReasoningEffort) => {
+        const requestId = makeId('req');
+        const unlistenDelta = window.pokat.onLLMDelta((ev) => {
+          if (ev.requestId !== requestId || callbacks.shouldAbort()) return;
+          if (firstThinkingAt !== null && thinkingEndedAt === null) {
+            thinkingEndedAt = Date.now();
+          }
+          streamedText += ev.delta;
+          upsertStreamingMsg();
+        });
+
+        const unlistenThinking = window.pokat.onLLMThinking((ev) => {
+          if (ev.requestId !== requestId || callbacks.shouldAbort()) return;
+          if (firstThinkingAt === null) firstThinkingAt = Date.now();
+          streamedThinking += ev.delta;
+          upsertStreamingMsg();
+        });
+
+        try {
+          return await window.pokat.llmChat({
+            requestId,
+            provider: settings.provider,
+            config: providerConfig,
+            systemPrompt,
+            messages: streamInserted ? messages.filter((m) => m.id !== streamMsgId) : messages,
+            tools,
+            temperature: 0.25,
+            reasoningEffort: effort,
+          });
+        } finally {
+          unlistenDelta();
+          unlistenThinking();
+        }
+      };
+
+      let resp = await runLLMOnce(effectiveEffort);
+
+      if (
+        !callbacks.shouldAbort() &&
+        resp.rawFinishReason !== 'cancelled' &&
+        resp.toolCalls.length === 0 &&
+        !resp.content.trim() &&
+        effectiveEffort !== 'instant'
+      ) {
+        callbacks.onStatusChange({
+          state: 'thinking',
+          text: '응답이 길어져 Instant 모드로 다시 시도 중…',
+          threadId,
+          step,
+          maxSteps,
+        });
+        streamedText = '';
+        streamedThinking = '';
+        firstThinkingAt = null;
+        thinkingEndedAt = null;
+        resp = await runLLMOnce('instant');
+      }
+
+      if (callbacks.shouldAbort() || resp.rawFinishReason === 'cancelled') {
+        const stoppedAfterSec = Math.max(1, Math.round((Date.now() - turnStart) / 1000));
+        const finalThinking = (resp.thinking ?? streamedThinking) || undefined;
+        const stoppedMsg: ChatMessage = {
+          id: streamMsgId,
+          role: 'assistant',
+          content: resp.content || streamedText,
+          thinking: finalThinking,
+          thinkingMs:
+            firstThinkingAt !== null
+              ? (thinkingEndedAt ?? Date.now()) - firstThinkingAt
+              : undefined,
+          stoppedAfterSec,
+          createdAt: Date.now(),
+          status: 'stopped',
+        };
+        if (streamInserted) {
+          messages = messages.map((m) => (m.id === streamMsgId ? stoppedMsg : m));
+        } else {
+          messages = [...messages, stoppedMsg];
+        }
+        callbacks.onMessagesChange(messages);
+        callbacks.onStatusChange({ state: 'idle', text: '중단됨', threadId });
+        break;
+      }
+
+      if (resp.toolCalls.length === 0 && !resp.content.trim()) {
+        const emptyErrMsg: ChatMessage = {
+          id: streamMsgId,
+          role: 'assistant',
+          content: '',
+          thinking: (resp.thinking ?? streamedThinking) || undefined,
+          thinkingMs:
+            firstThinkingAt !== null
+              ? (thinkingEndedAt ?? Date.now()) - firstThinkingAt
+              : undefined,
+          createdAt: Date.now(),
+          status: 'error',
+          errorText:
+            '모델이 응답을 끝까지 생성하지 못했습니다. 추론 강도를 "Instant"로 바꾸거나 다시 시도해 주세요.',
+        };
+        if (streamInserted) {
+          messages = messages.map((m) => (m.id === streamMsgId ? emptyErrMsg : m));
+        } else {
+          messages = [...messages, emptyErrMsg];
+        }
+        callbacks.onMessagesChange(messages);
+        callbacks.onStatusChange({ state: 'error', text: '응답 생성 실패', threadId });
+        break;
+      }
+
+      const finalAssistantMsg: ChatMessage = {
+        id: streamMsgId,
+        role: 'assistant',
+        content: resp.content,
+        thinking: (resp.thinking ?? streamedThinking) || undefined,
+        thinkingMs:
+          firstThinkingAt !== null
+            ? (thinkingEndedAt ?? Date.now()) - firstThinkingAt
+            : undefined,
+        createdAt: Date.now(),
+        toolCalls: resp.toolCalls.length > 0 ? resp.toolCalls : undefined,
+        status: 'done',
+      };
+
+      if (streamInserted) {
+        messages = messages.map((m) => (m.id === streamMsgId ? finalAssistantMsg : m));
+      } else {
+        messages = [...messages, finalAssistantMsg];
+      }
+      callbacks.onMessagesChange(messages);
+
+      if (resp.toolCalls.length === 0) {
+        callbacks.onStatusChange({ state: 'idle', text: '완료', threadId });
+        break;
+      }
+
+      const toolMsgId = makeId('tool');
+      let toolMsgInserted = false;
+      const toolResults: ToolResult[] = [];
+      let abortedDuringTools = false;
+
+      const upsertToolMessage = () => {
+        if (toolResults.length === 0) return;
+        const snapshot = toolResults.map((r) => ({ ...r }));
+        if (!toolMsgInserted) {
+          toolMsgInserted = true;
+          messages = [
+            ...messages,
+            {
+              id: toolMsgId,
+              role: 'tool',
+              content: '',
+              createdAt: Date.now(),
+              toolResults: snapshot,
+            },
+          ];
+        } else {
+          messages = messages.map((m) =>
+            m.id === toolMsgId ? { ...m, toolResults: snapshot } : m,
+          );
+        }
+        callbacks.onMessagesChange(messages);
+      };
+
+      for (const tc of resp.toolCalls) {
+        if (callbacks.shouldAbort()) {
+          abortedDuringTools = true;
+          break;
+        }
+
+        const schema = getToolSchema(tc.name);
+        const { title, detail } = describeToolAction(tc);
+        let risk: RiskLevel = 'safe_read';
+
+        if (tc.name === 'run_terminal') {
+          risk = await window.pokat.terminalClassify(String(tc.args?.command ?? ''));
+        } else if (schema?.mutating) {
+          risk = 'normal_write';
+        }
+
+        const needsAskApproval =
+          settings.approvalMode === 'ask' &&
+          !autoApproveSession &&
+          (schema?.mutating === true || tc.name === 'run_terminal' || tc.name === 'capture_screen');
+
+        const needsSmartApproval =
+          settings.approvalMode === 'smart' &&
+          !autoApproveSession &&
+          schema?.mutating === true &&
+          risk !== 'safe_read';
+
+        const forceHighRiskConfirm = settings.approvalMode === 'smart' && risk === 'high_risk';
+
+        if (needsAskApproval || needsSmartApproval || forceHighRiskConfirm) {
+          if (controlOverlayActive) {
+            await window.pokat.setComputerControlOverlay({ active: false });
+            controlOverlayActive = false;
+          }
+          const isCoordTool =
+            tc.name === 'mouse_click' || tc.name === 'mouse_move' || tc.name === 'mouse_drag';
+          const targetPoint = isCoordTool
+            ? {
+                x: Number(tc.args?.x ?? tc.args?.toX ?? 0),
+                y: Number(tc.args?.y ?? tc.args?.toY ?? 0),
+              }
+            : undefined;
+
+          callbacks.onStatusChange({
+            state: 'approval',
+            text: `승인 대기 중: ${title}`,
+            threadId,
+            step,
+            maxSteps,
+          });
+
+          const decision = await callbacks.requestApproval({
+            id: makeId('appr'),
+            threadId,
+            toolCall: tc,
+            risk,
+            title,
+            detail,
+            previewImage: isCoordTool && lastScreenshotRef.current ? lastScreenshotRef.current.base64 : undefined,
+            previewMimeType: isCoordTool && lastScreenshotRef.current ? lastScreenshotRef.current.mimeType : undefined,
+            targetPoint,
+          });
+
+          if (decision === 'approve_session') {
+            autoApproveSession = true;
+          } else if (decision === 'deny') {
+            toolResults.push({
+              callId: tc.id,
+              name: tc.name,
+              ok: false,
+              summary: `사용자가 [${title}] 작업을 취소했습니다`,
+              error: 'USER_DENIED',
+              risk,
+              command: tc.name === 'run_terminal' ? String(tc.args?.command ?? '') : undefined,
+            });
+            upsertToolMessage();
+            continue;
+          }
+        }
+
+        if (callbacks.shouldAbort()) {
+          abortedDuringTools = true;
+          break;
+        }
+
+        const statusLabel = workingStatusText(title);
+        callbacks.onStatusChange({
+          state: 'working',
+          text: statusLabel,
+          threadId,
+          step,
+          maxSteps,
+        });
+
+        if (COMPUTER_CONTROL_TOOLS.has(tc.name)) {
+          const overlayDetail = (detail ? `${title} ${detail}` : title).slice(0, 32);
+          await window.pokat.setComputerControlOverlay({
+            active: true,
+            detail: overlayDetail,
+          });
+          controlOverlayActive = true;
+        }
+
+        const runningEntry: ToolResult = {
+          callId: tc.id,
+          name: tc.name,
+          ok: true,
+          running: true,
+          summary: statusLabel,
+          command: tc.name === 'run_terminal' ? String(tc.args?.command ?? '') : undefined,
+          stdout: tc.name === 'run_terminal' ? '' : undefined,
+          stderr: tc.name === 'run_terminal' ? '' : undefined,
+          risk,
+        };
+        const resultIdx = toolResults.length;
+        toolResults.push(runningEntry);
+        upsertToolMessage();
+
+        try {
+          const result = await executeToolCall(tc, settings, {
+            lastScreenshot: lastScreenshotRef.current,
+            shouldAbort: callbacks.shouldAbort,
+            onScreenCaptured: (b64, mime) => {
+              lastScreenshotRef.current = { base64: b64, mimeType: mime };
+              didHideForComputerUse = true;
+              callbacks.onScreenCaptured?.(b64, mime);
+            },
+            onLiveOutput: (stdout, stderr) => {
+              if (!toolResults[resultIdx]?.running) return;
+              toolResults[resultIdx] = {
+                ...toolResults[resultIdx],
+                stdout,
+                stderr,
+              };
+              upsertToolMessage();
+            },
+          });
+          result.risk = risk;
+          result.running = false;
+
+          const sig = `${tc.name}:${JSON.stringify(tc.args ?? {})}`;
+          if (sig === lastActionSig) {
+            repeatActionCount += 1;
+          } else {
+            lastActionSig = sig;
+            repeatActionCount = 1;
+          }
+
+          let recoveryHint: string | undefined;
+          if (tc.name === 'inspect_ui' || tc.name === 'capture_screen') {
+            inspectedSinceClick = true;
+          } else if (tc.name === 'mouse_click') {
+            const cx = Number(tc.args?.x ?? 0);
+            const cy = Number(tc.args?.y ?? 0);
+            if (
+              lastClickPoint &&
+              !inspectedSinceClick &&
+              Math.hypot(cx - lastClickPoint.x, cy - lastClickPoint.y) <= 25
+            ) {
+              recoveryHint =
+                '직전과 거의 같은 좌표를 확인 없이 반복 클릭했습니다. 먼저 inspect_ui로 정확한 요소 좌표와 광고 여부(isAd)를 확인하거나 capture_screen으로 화면 변화를 확인하세요.';
+            }
+            lastClickPoint = { x: cx, y: cy };
+            inspectedSinceClick = false;
+          }
+
+          if (!result.ok) {
+            consecutiveFailures += 1;
+            if (consecutiveFailures >= 2 && !recoveryHint) {
+              recoveryHint =
+                '도구 실행이 연속으로 실패했습니다. 같은 방식을 반복하지 말고 inspect_ui, list_windows 또는 run_terminal로 상태를 먼저 진단하세요.';
+            }
+          } else {
+            consecutiveFailures = 0;
+          }
+
+          if (repeatActionCount >= 2 && !recoveryHint) {
+            recoveryHint =
+              '동일한 도구 호출이 반복되고 있습니다. 화면을 다시 확인(inspect_ui / capture_screen)하거나 다른 전략으로 전환하세요.';
+          }
+
+          if (recoveryHint) {
+            result.data = { ...(result.data ?? {}), recoveryHint };
+          }
+
+          toolResults[resultIdx] = result;
+          upsertToolMessage();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          toolResults[resultIdx] = {
+            callId: tc.id,
+            name: tc.name,
+            ok: false,
+            running: false,
+            summary: `${title} 실패: ${msg}`,
+            error: msg,
+            risk,
+          };
+          upsertToolMessage();
+          if (msg.includes('EMERGENCY_STOP')) {
+            abortedDuringTools = true;
+            break;
+          }
+        }
+      }
+
+      if (abortedDuringTools) {
+        callbacks.onStatusChange({ state: 'idle', text: '긴급 정지됨', threadId });
+        break;
+      }
+
+      if (step === maxSteps) {
+        callbacks.onStatusChange({ state: 'idle', text: `최대 단계(${maxSteps}) 도달`, threadId });
+      }
+    }
+  } catch (err) {
+    const errText = err instanceof Error ? err.message : String(err);
+    messages = [
+      ...messages,
+      {
+        id: makeId('err'),
+        role: 'assistant',
+        content: '',
+        createdAt: Date.now(),
+        status: 'error',
+        errorText: errText,
+      },
+    ];
+    callbacks.onMessagesChange(messages);
+    callbacks.onStatusChange({ state: 'error', text: errText.slice(0, 60), threadId });
+  } finally {
+    if (controlOverlayActive || didHideForComputerUse) {
+      await window.pokat.setComputerControlOverlay({ active: false });
+    }
+    if (didHideForComputerUse && settings.hideMainOnCapture) {
+      await window.pokat.windowShowMain();
+    }
+  }
+
+  return { messages, autoApproveSession };
+}
+
+async function executeToolCall(
+  tc: ToolCall,
+  settings: PokatSettings,
+  ctx: {
+    lastScreenshot: { base64: string; mimeType: string } | null;
+    shouldAbort: () => boolean;
+    onScreenCaptured: (base64: string, mimeType: string) => void;
+    onLiveOutput?: (stdout: string, stderr: string) => void;
+  },
+): Promise<ToolResult> {
+  const a = tc.args ?? {};
+  const callId = tc.id;
+
+  switch (tc.name) {
+    case 'open_app': {
+      const target = String(a.target ?? '');
+      const appArgs = typeof a.args === 'string' && a.args.trim() ? a.args.trim() : undefined;
+      const launched = await window.pokat.openApp(target, appArgs);
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `${launched} 실행했습니다`,
+        data: { target, args: appArgs, launched },
+      };
+    }
+
+    case 'run_terminal': {
+      const command = String(a.command ?? '');
+      const cwd = typeof a.cwd === 'string' && a.cwd.trim() ? a.cwd : settings.workspaceDir;
+      const runId = makeId('term');
+      let liveOut = '';
+      let liveErr = '';
+      let lastEmit = 0;
+      const unlistenTerm = window.pokat.onTerminalChunk((ev) => {
+        if (ev.runId !== runId) return;
+        if (ev.stream === 'stderr') liveErr += ev.chunk;
+        else liveOut += ev.chunk;
+        const now = Date.now();
+        if (now - lastEmit >= 100) {
+          lastEmit = now;
+          ctx.onLiveOutput?.(liveOut, liveErr);
+        }
+      });
+      let res;
+      try {
+        res = await window.pokat.terminalRun({
+          runId,
+          command,
+          cwd,
+          timeoutSec: typeof a.timeoutSec === 'number' ? a.timeoutSec : 60,
+        });
+      } finally {
+        unlistenTerm();
+      }
+      const ok = !res.killed && (res.exitCode === 0 || res.exitCode === null);
+      return {
+        callId,
+        name: tc.name,
+        ok,
+        summary: res.killed
+          ? `시간 초과로 중단됨 (${command.slice(0, 40)})`
+          : `종료 코드 ${res.exitCode} (${res.durationMs}\u00A0ms)`,
+        command: res.command,
+        stdout: res.stdout,
+        stderr: res.stderr,
+        exitCode: res.exitCode,
+        risk: res.risk,
+      };
+    }
+
+    case 'list_files': {
+      const dirPath = typeof a.dirPath === 'string' && a.dirPath.trim() ? a.dirPath : settings.workspaceDir;
+      const entries = await window.pokat.filesList(dirPath);
+      const compact = entries
+        .slice(0, 120)
+        .map((e) => `${e.isDirectory ? '[D]' : '[F]'} ${e.name}${e.isDirectory ? '' : ` (${e.size}\u00A0B)`}`);
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `${dirPath} 항목 ${entries.length}개 확인함`,
+        data: { dirPath, count: entries.length, entries: compact },
+      };
+    }
+
+    case 'read_file': {
+      const filePath = String(a.filePath ?? '');
+      const res = await window.pokat.filesRead({
+        filePath,
+        startLine: typeof a.startLine === 'number' ? a.startLine : undefined,
+        endLine: typeof a.endLine === 'number' ? a.endLine : undefined,
+      });
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `${filePath} (${res.totalLines}줄 읽음)`,
+        data: { filePath, ...res },
+      };
+    }
+
+    case 'write_file': {
+      const filePath = String(a.filePath ?? '');
+      const content = String(a.content ?? '');
+      const res = await window.pokat.filesWrite({ filePath, content });
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `${res.created ? '파일 생성' : '파일 수정'}: ${filePath} (+${res.addedLines} / -${res.removedLines})`,
+        diff: res.diff,
+        data: { path: res.path, created: res.created, addedLines: res.addedLines, removedLines: res.removedLines },
+      };
+    }
+
+    case 'search_files': {
+      const rootDir = typeof a.rootDir === 'string' && a.rootDir.trim() ? a.rootDir : settings.workspaceDir;
+      const query = String(a.query ?? '');
+      const matches = await window.pokat.filesSearch({ rootDir, query });
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `“${query}” 검색 결과 ${matches.length}건`,
+        data: { rootDir, query, matches },
+      };
+    }
+
+    case 'capture_screen': {
+      const cap = await window.pokat.captureScreen({
+        hidePokat: settings.hideMainOnCapture,
+        restoreAfter: false,
+        maxWidth: 960,
+        drawGrid: settings.sendCoordGrid,
+      });
+      ctx.onScreenCaptured(cap.imageBase64, cap.mimeType);
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `화면 확인 (${cap.screenWidth}×${cap.screenHeight})`,
+        imageBase64: cap.imageBase64,
+        imageMimeType: cap.mimeType,
+        data: {
+          screenWidth: cap.screenWidth,
+          screenHeight: cap.screenHeight,
+          activeWindow: cap.activeWindow,
+          cursorNorm: { x: cap.cursor.normX, y: cap.cursor.normY },
+        },
+      };
+    }
+
+    case 'list_windows': {
+      const wins = await window.pokat.listWindows();
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `열린 창 ${wins.length}개 확인함`,
+        data: {
+          windows: wins.slice(0, 30).map((w) => ({
+            title: w.title,
+            isForeground: w.isForeground,
+            normRect: w.normalizedRect,
+          })),
+        },
+      };
+    }
+
+    case 'focus_window': {
+      const titleContains = String(a.titleContains ?? '');
+      const res = await window.pokat.focusWindow(titleContains);
+      return {
+        callId,
+        name: tc.name,
+        ok: res.ok,
+        summary: res.ok ? `${res.title} 창을 앞으로 가져왔습니다` : `“${titleContains}” 창을 찾지 못했습니다`,
+        data: res,
+      };
+    }
+
+    case 'close_window': {
+      const titleContains = String(a.titleContains ?? '');
+      const res = await window.pokat.closeWindow(titleContains);
+      return {
+        callId,
+        name: tc.name,
+        ok: res.ok,
+        summary: res.ok ? `${res.title} 창을 닫았습니다` : `“${titleContains}” 창을 찾지 못했습니다`,
+        data: res,
+      };
+    }
+
+    case 'mouse_move': {
+      const x = Number(a.x ?? 0);
+      const y = Number(a.y ?? 0);
+      const res = await window.pokat.mouseMove({ x, y, mode: 'normalized_1000' });
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `커서 이동 (${x}, ${y})`,
+        targetPoint: { x, y },
+        imageBase64: ctx.lastScreenshot?.base64,
+        imageMimeType: ctx.lastScreenshot?.mimeType,
+        data: res,
+      };
+    }
+
+    case 'mouse_click': {
+      const x = Number(a.x ?? 0);
+      const y = Number(a.y ?? 0);
+      const button = (a.button === 'right' || a.button === 'middle' ? a.button : 'left') as
+        | 'left'
+        | 'right'
+        | 'middle';
+      const doubleClick = Boolean(a.doubleClick);
+      const res = await window.pokat.mouseClick({ x, y, button, doubleClick, mode: 'normalized_1000' });
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `${doubleClick ? '더블클릭' : `${button} 클릭`} (${x}, ${y})`,
+        targetPoint: { x, y },
+        imageBase64: ctx.lastScreenshot?.base64,
+        imageMimeType: ctx.lastScreenshot?.mimeType,
+        data: res,
+      };
+    }
+
+    case 'mouse_drag': {
+      const fromX = Number(a.fromX ?? 0);
+      const fromY = Number(a.fromY ?? 0);
+      const toX = Number(a.toX ?? 0);
+      const toY = Number(a.toY ?? 0);
+      const res = await window.pokat.mouseDrag({ fromX, fromY, toX, toY, mode: 'normalized_1000' });
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `드래그 (${fromX}, ${fromY}) → (${toX}, ${toY})`,
+        targetPoint: { x: toX, y: toY },
+        imageBase64: ctx.lastScreenshot?.base64,
+        imageMimeType: ctx.lastScreenshot?.mimeType,
+        data: res,
+      };
+    }
+
+    case 'mouse_scroll': {
+      const deltaY = Number(a.deltaY ?? -3);
+      const x = typeof a.x === 'number' ? a.x : undefined;
+      const y = typeof a.y === 'number' ? a.y : undefined;
+      await window.pokat.mouseScroll({ deltaY, x, y, mode: 'normalized_1000' });
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `스크롤 ${deltaY > 0 ? '위' : '아래'} (${deltaY})`,
+        data: { deltaY, x, y },
+      };
+    }
+
+    case 'keyboard_type': {
+      const text = String(a.text ?? '');
+      const pressEnter = Boolean(a.pressEnter);
+      await window.pokat.keyboardType({ text, pressEnter });
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `“${text.slice(0, 36)}” 입력함${pressEnter ? ' (+ Enter)' : ''}`,
+        data: { length: text.length, pressEnter },
+      };
+    }
+
+    case 'keyboard_hotkey': {
+      const keys = Array.isArray(a.keys) ? a.keys.map(String) : [];
+      await window.pokat.keyboardHotkey({ keys });
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `단축키 ${keys.join(' + ')} 입력함`,
+        data: { keys },
+      };
+    }
+
+    case 'wait_ms': {
+      const ms = Math.max(100, Math.min(5000, Number(a.ms ?? 500)));
+      await new Promise((r) => setTimeout(r, ms));
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `${ms}\u00A0ms 대기 완료`,
+        data: { ms },
+      };
+    }
+
+    case 'inspect_ui': {
+      const res = await window.pokat.inspectUi({
+        windowTitle: typeof a.windowTitle === 'string' && a.windowTitle.trim() ? a.windowTitle : undefined,
+        filter: typeof a.filter === 'string' && a.filter.trim() ? a.filter : undefined,
+        maxItems: typeof a.maxItems === 'number' ? a.maxItems : 50,
+      });
+      const adCount = res.elements.filter((el) => el.isAd).length;
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `${res.windowTitle} 요소 ${res.elements.length}개 확인${adCount > 0 ? ` (광고 ${adCount}건 표시)` : ''}`,
+        data: {
+          windowTitle: res.windowTitle,
+          elements: res.elements,
+          note: 'isAd: true 항목은 광고이므로 클릭하지 마세요.',
+        },
+      };
+    }
+
+    case 'clipboard_read': {
+      const text = await window.pokat.clipboardRead();
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `클립보드 ${text.length}자 읽음`,
+        data: { text },
+      };
+    }
+
+    case 'clipboard_write': {
+      const text = String(a.text ?? '');
+      await window.pokat.clipboardWrite(text);
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `클립보드에 ${text.length}자 복사했습니다`,
+        data: { length: text.length },
+      };
+    }
+
+    case 'save_memory': {
+      const category = (a.category === 'preference' ||
+      a.category === 'fact' ||
+      a.category === 'skill' ||
+      a.category === 'correction'
+        ? a.category
+        : 'fact') as MemoryCategory;
+      const content = String(a.content ?? '');
+      const tags = Array.isArray(a.tags) ? a.tags.map(String) : [];
+      const saved = await window.pokat.upsertMemory({ category, content, tags });
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `기억에 저장했습니다: ${saved.content.slice(0, 36)}`,
+        data: { entry: saved },
+      };
+    }
+
+    case 'search_memory': {
+      const q = String(a.query ?? '').trim().toLowerCase();
+      const all = await window.pokat.getMemories();
+      const matches = q
+        ? all.filter(
+            (m) =>
+              m.content.toLowerCase().includes(q) ||
+              m.category.toLowerCase().includes(q) ||
+              m.tags.some((t) => t.toLowerCase().includes(q)),
+          )
+        : all;
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `기억 ${matches.length}건 찾음`,
+        data: { memories: matches.slice(0, 30) },
+      };
+    }
+
+    case 'delete_memory': {
+      const idOrQuery = String(a.idOrQuery ?? '');
+      const res = await window.pokat.deleteMemory(idOrQuery);
+      return {
+        callId,
+        name: tc.name,
+        ok: res.ok,
+        summary: res.ok ? `기억을 삭제했습니다: ${res.deleted ?? ''}` : '일치하는 기억을 찾지 못했습니다',
+        data: res,
+      };
+    }
+
+    case 'web_search': {
+      const query = String(a.query ?? '');
+      const maxResults = typeof a.maxResults === 'number' ? a.maxResults : 5;
+      const results = await window.pokat.webSearch({ query, maxResults });
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `“${query.slice(0, 28)}” 검색 결과 ${results.length}건`,
+        data: { query, results },
+      };
+    }
+
+    case 'web_fetch': {
+      const url = String(a.url ?? '');
+      const maxChars = typeof a.maxChars === 'number' ? a.maxChars : 6000;
+      const page = await window.pokat.webFetch({ url, maxChars });
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `${page.title || url} 본문 확인 (${page.content.length}자)`,
+        data: { ...page },
+      };
+    }
+
+    case 'system_control': {
+      const action = String(a.action ?? '');
+      const msg = await window.pokat.systemControl(action);
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: msg,
+        data: { action, message: msg },
+      };
+    }
+
+    case 'send_notification': {
+      const title = String(a.title ?? 'Pokat');
+      const message = String(a.message ?? '');
+      await window.pokat.sendNotification({ title, message });
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `알림 전송됨: ${title}`,
+        data: { title, message },
+      };
+    }
+
+    case 'batch_actions': {
+      const rawActions = Array.isArray(a.actions) ? a.actions : [];
+      const captureAfter = a.captureAfter !== false;
+      const doneSteps: string[] = [];
+      let lastPoint: { x: number; y: number } | undefined;
+
+      for (const rawItem of rawActions) {
+        if (ctx.shouldAbort()) {
+          throw new Error('EMERGENCY_STOP: 사용자가 긴급 정지를 요청했습니다.');
+        }
+        const item = (rawItem ?? {}) as Record<string, unknown>;
+        const kind = String(item.type ?? '');
+        switch (kind) {
+          case 'click':
+          case 'double_click':
+          case 'right_click': {
+            const x = Number(item.x ?? 0);
+            const y = Number(item.y ?? 0);
+            const button = kind === 'right_click' ? 'right' : 'left';
+            const doubleClick = kind === 'double_click';
+            await window.pokat.mouseClick({ x, y, button, doubleClick, mode: 'normalized_1000' });
+            lastPoint = { x, y };
+            doneSteps.push(`${kind}(${x},${y})`);
+            break;
+          }
+          case 'move': {
+            const x = Number(item.x ?? 0);
+            const y = Number(item.y ?? 0);
+            await window.pokat.mouseMove({ x, y, mode: 'normalized_1000' });
+            lastPoint = { x, y };
+            doneSteps.push(`move(${x},${y})`);
+            break;
+          }
+          case 'drag': {
+            const fromX = Number(item.fromX ?? 0);
+            const fromY = Number(item.fromY ?? 0);
+            const toX = Number(item.toX ?? 0);
+            const toY = Number(item.toY ?? 0);
+            await window.pokat.mouseDrag({ fromX, fromY, toX, toY, mode: 'normalized_1000' });
+            lastPoint = { x: toX, y: toY };
+            doneSteps.push(`drag(${fromX},${fromY}→${toX},${toY})`);
+            break;
+          }
+          case 'scroll': {
+            const deltaY = Number(item.deltaY ?? -3);
+            const x = typeof item.x === 'number' ? item.x : undefined;
+            const y = typeof item.y === 'number' ? item.y : undefined;
+            await window.pokat.mouseScroll({ deltaY, x, y, mode: 'normalized_1000' });
+            doneSteps.push(`scroll(${deltaY})`);
+            break;
+          }
+          case 'type': {
+            const text = String(item.text ?? '');
+            const pressEnter = Boolean(item.pressEnter);
+            await window.pokat.keyboardType({ text, pressEnter });
+            doneSteps.push(`type("${text.slice(0, 18)}")`);
+            break;
+          }
+          case 'hotkey': {
+            const keys = Array.isArray(item.keys) ? item.keys.map(String) : [];
+            await window.pokat.keyboardHotkey({ keys });
+            doneSteps.push(`hotkey(${keys.join('+')})`);
+            break;
+          }
+          case 'wait': {
+            const ms = Math.max(50, Math.min(3000, Number(item.ms ?? 250)));
+            await new Promise((r) => setTimeout(r, ms));
+            doneSteps.push(`wait(${ms}ms)`);
+            break;
+          }
+          case 'open_app': {
+            const target = String(item.target ?? '');
+            const appArgs = typeof item.args === 'string' && item.args.trim() ? item.args.trim() : undefined;
+            const launched = await window.pokat.openApp(target, appArgs);
+            doneSteps.push(`open(${launched})`);
+            break;
+          }
+          case 'focus_window': {
+            const titleContains = String(item.titleContains ?? '');
+            await window.pokat.focusWindow(titleContains);
+            doneSteps.push(`focus(${titleContains})`);
+            break;
+          }
+          case 'close_window': {
+            const titleContains = String(item.titleContains ?? '');
+            await window.pokat.closeWindow(titleContains);
+            doneSteps.push(`close(${titleContains})`);
+            break;
+          }
+          default:
+            break;
+        }
+      }
+
+      let capImg: string | undefined;
+      let capMime: string | undefined;
+      let activeWindow: string | undefined;
+      if (captureAfter && !ctx.shouldAbort()) {
+        await new Promise((r) => setTimeout(r, 80));
+        const cap = await window.pokat.captureScreen({
+          hidePokat: settings.hideMainOnCapture,
+          restoreAfter: false,
+          maxWidth: 960,
+          drawGrid: settings.sendCoordGrid,
+        });
+        ctx.onScreenCaptured(cap.imageBase64, cap.mimeType);
+        capImg = cap.imageBase64;
+        capMime = cap.mimeType;
+        activeWindow = cap.activeWindow;
+      }
+
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `연속 작업 ${doneSteps.length}단계 완료`,
+        imageBase64: capImg,
+        imageMimeType: capMime,
+        targetPoint: lastPoint,
+        data: { steps: doneSteps, activeWindow },
+      };
+    }
+
+    default:
+      return {
+        callId,
+        name: tc.name,
+        ok: false,
+        summary: `지원하지 않는 도구: ${tc.name}`,
+        error: `UNKNOWN_TOOL: ${tc.name}`,
+      };
+  }
+}

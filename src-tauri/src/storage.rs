@@ -1,0 +1,365 @@
+use serde_json::{json, Value};
+use std::fs;
+use std::path::PathBuf;
+
+use crate::hardware::detect_hardware_profile;
+
+fn data_dir() -> PathBuf {
+    let dir = dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Pokat");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+fn read_json(filename: &str, fallback: Value) -> Value {
+    let fp = data_dir().join(filename);
+    if !fp.exists() {
+        return fallback;
+    }
+    fs::read_to_string(&fp)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(fallback)
+}
+
+fn write_json(filename: &str, value: &Value) -> Result<(), String> {
+    let fp = data_dir().join(filename);
+    let tmp = data_dir().join(format!("{filename}.tmp"));
+    let data = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, &fp).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn default_workspace() -> String {
+    dirs::home_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| "C:\\".to_string())
+}
+
+pub fn default_settings() -> Value {
+    let hw = detect_hardware_profile();
+    json!({
+        "provider": "ollama",
+        "providers": {
+            "ollama": {
+                "apiKey": "",
+                "baseUrl": "http://127.0.0.1:11434",
+                "model": hw.recommended_model
+            },
+            "lmstudio": {
+                "apiKey": "lm-studio",
+                "baseUrl": "http://127.0.0.1:1234/v1",
+                "model": "local-model"
+            },
+            "gemini": {
+                "apiKey": "",
+                "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+                "model": "gemini-2.5-flash"
+            },
+            "openai": {
+                "apiKey": "",
+                "baseUrl": "https://api.openai.com/v1",
+                "model": "gpt-4.1"
+            }
+        },
+        "autoBootstrapOllama": true,
+        "onboardingCompleted": false,
+        "launchAtLogin": false,
+        "autoCheckUpdates": true,
+        "updateFeedUrl": "",
+        "ollamaStorageDir": hw.recommended_storage_dir,
+        "approvalMode": "smart",
+        "reasoningEffort": "medium",
+        "theme": "light",
+        "persona": "당신은 Pokat, 사용자의 친절하고 감각적인 Windows 로컬 AI 비서입니다.\n- 간결하고 자연스러운 한국어로 답하세요.\n- 앱 실행은 open_app, 파일 및 시스템 조회는 터미널이나 파일 도구를 우선 사용하세요.\n- GUI 앱 조작이 필요할 때는 먼저 capture_screen으로 현재 화면을 확인한 뒤 0~1000 정규화 좌표로 마우스를 조작하고, 다시 capture_screen으로 결과를 확인하세요.\n- 위험한 작업은 반드시 사용자에게 먼저 안내하세요.",
+        "workspaceDir": default_workspace(),
+        "hideMainOnCapture": true,
+        "sendCoordGrid": true,
+        "maxAgentSteps": 15,
+        "hotkeyToggleDot": "Alt+Space",
+        "hotkeyEmergencyStop": "Ctrl+Alt+X"
+    })
+}
+
+pub fn load_settings() -> Value {
+    let hw = detect_hardware_profile();
+    let mut base = default_settings();
+    let stored = read_json("settings.json", json!({}));
+    if let (Some(base_obj), Some(st_obj)) = (base.as_object_mut(), stored.as_object()) {
+        for (k, v) in st_obj {
+            if k == "providers" {
+                if let (Some(bp), Some(sp)) = (
+                    base_obj.get_mut("providers").and_then(|x| x.as_object_mut()),
+                    v.as_object(),
+                ) {
+                    for (pk, pv) in sp {
+                        if let (Some(bentry), Some(sentry)) = (
+                            bp.get_mut(pk).and_then(|x| x.as_object_mut()),
+                            pv.as_object(),
+                        ) {
+                            for (fk, fv) in sentry {
+                                bentry.insert(fk.clone(), fv.clone());
+                            }
+                        }
+                    }
+                }
+            } else {
+                base_obj.insert(k.clone(), v.clone());
+            }
+        }
+
+        // Migrate unconfigured old Gemini default to hardware-matched Local Ollama automatically
+        let cur_prov = base_obj.get("provider").and_then(|v| v.as_str()).unwrap_or("ollama");
+        let gemini_key = base_obj
+            .get("providers")
+            .and_then(|p| p.get("gemini"))
+            .and_then(|g| g.get("apiKey"))
+            .and_then(|k| k.as_str())
+            .unwrap_or("");
+        if cur_prov == "gemini" && gemini_key.trim().is_empty() {
+            base_obj.insert("provider".to_string(), json!("ollama"));
+        }
+
+        // Upgrade legacy unpulled qwen2.5vl:7b placeholder to hardware-matched qwen3-vl recommendation
+        if let Some(ol) = base_obj
+            .get_mut("providers")
+            .and_then(|p| p.get_mut("ollama"))
+            .and_then(|o| o.as_object_mut())
+        {
+            let cur_m = ol.get("model").and_then(|m| m.as_str()).unwrap_or("");
+            if cur_m.is_empty() || cur_m == "qwen2.5vl:7b" {
+                ol.insert("model".to_string(), json!(hw.recommended_model));
+            }
+        }
+
+        let storage_dir = base_obj
+            .get("ollamaStorageDir")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if storage_dir.is_empty() {
+            base_obj.insert("ollamaStorageDir".to_string(), json!(hw.recommended_storage_dir));
+        }
+
+        let ws = base_obj
+            .get("workspaceDir")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if ws.is_empty() || !std::path::Path::new(ws).exists() {
+            base_obj.insert("workspaceDir".to_string(), json!(default_workspace()));
+        }
+    }
+    base
+}
+
+pub fn save_settings(settings: Value) -> Result<Value, String> {
+    write_json("settings.json", &settings)?;
+    Ok(settings)
+}
+
+pub fn load_threads() -> Value {
+    read_json("threads.json", json!([]))
+}
+
+pub fn save_threads(mut threads: Value) -> Result<(), String> {
+    let mut img_count = 0usize;
+    if let Some(arr) = threads.as_array_mut() {
+        for thread in arr {
+            if let Some(msgs) = thread.get_mut("messages").and_then(|m| m.as_array_mut()) {
+                for msg in msgs {
+                    if let Some(obj) = msg.as_object_mut() {
+                        if obj.contains_key("imageBase64") {
+                            img_count += 1;
+                            if img_count > 25 {
+                                obj.remove("imageBase64");
+                            }
+                        }
+                        if let Some(trs) = obj.get_mut("toolResults").and_then(|t| t.as_array_mut()) {
+                            for tr in trs {
+                                if let Some(tobj) = tr.as_object_mut() {
+                                    if tobj.contains_key("imageBase64") {
+                                        img_count += 1;
+                                        if img_count > 25 {
+                                            tobj.remove("imageBase64");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    write_json("threads.json", &threads)
+}
+
+pub fn load_routines() -> Value {
+    read_json("routines.json", json!([]))
+}
+
+pub fn save_routines(routines: Value) -> Result<(), String> {
+    write_json("routines.json", &routines)
+}
+
+pub fn load_memories() -> Value {
+    read_json("memory.json", json!([]))
+}
+
+pub fn save_memories(memories: Value) -> Result<(), String> {
+    write_json("memory.json", &memories)
+}
+
+fn normalize_memory_category(category: &str) -> &'static str {
+    match category.trim().to_lowercase().as_str() {
+        "preference" | "pref" | "선호" => "preference",
+        "skill" | "workflow" | "학습" | "습관" => "skill",
+        "correction" | "fix" | "교정" => "correction",
+        _ => "fact",
+    }
+}
+
+pub fn upsert_memory_in_list(
+    list: &mut Vec<Value>,
+    category: &str,
+    content: &str,
+    tags: Vec<String>,
+) -> Result<Value, String> {
+    let clean_content = content.trim();
+    if clean_content.is_empty() {
+        return Err("기억할 내용이 비어 있습니다.".to_string());
+    }
+    let cat = normalize_memory_category(category);
+    let now = chrono::Utc::now().timestamp_millis();
+    let norm_content = clean_content.to_lowercase();
+    let clean_tags: Vec<String> = tags
+        .into_iter()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    if let Some(pos) = list.iter().position(|entry| {
+        entry["content"]
+            .as_str()
+            .map(|s| s.trim().to_lowercase() == norm_content)
+            .unwrap_or(false)
+    }) {
+        let mut existing = list.remove(pos);
+        if let Some(obj) = existing.as_object_mut() {
+            obj.insert("category".to_string(), json!(cat));
+            obj.insert("updatedAt".to_string(), json!(now));
+            let hits = obj.get("hits").and_then(|v| v.as_u64()).unwrap_or(1) + 1;
+            obj.insert("hits".to_string(), json!(hits));
+            let mut merged_tags: Vec<String> = obj
+                .get("tags")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|t| t.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            for t in clean_tags {
+                if !merged_tags.iter().any(|x| x.eq_ignore_ascii_case(&t)) {
+                    merged_tags.push(t);
+                }
+            }
+            obj.insert("tags".to_string(), json!(merged_tags));
+        }
+        list.insert(0, existing.clone());
+        return Ok(existing);
+    }
+
+    let entry = json!({
+        "id": format!("mem_{now}"),
+        "category": cat,
+        "content": clean_content,
+        "tags": clean_tags,
+        "createdAt": now,
+        "updatedAt": now,
+        "hits": 1,
+    });
+    list.insert(0, entry.clone());
+
+    if list.len() > 200 {
+        list.sort_by(|a, b| {
+            let ha = a["hits"].as_u64().unwrap_or(1);
+            let hb = b["hits"].as_u64().unwrap_or(1);
+            let ua = a["updatedAt"].as_i64().unwrap_or(0);
+            let ub = b["updatedAt"].as_i64().unwrap_or(0);
+            hb.cmp(&ha).then_with(|| ub.cmp(&ua))
+        });
+        list.truncate(200);
+    }
+
+    Ok(entry)
+}
+
+pub fn delete_memory_from_list(list: &mut Vec<Value>, id_or_query: &str) -> Value {
+    let needle = id_or_query.trim();
+    if needle.is_empty() {
+        return json!({ "ok": false, "remaining": list.len() });
+    }
+    let idx = list
+        .iter()
+        .position(|e| e["id"].as_str() == Some(needle))
+        .or_else(|| {
+            let lower = needle.to_lowercase();
+            list.iter().position(|e| {
+                e["content"]
+                    .as_str()
+                    .map(|c| c.to_lowercase().contains(&lower))
+                    .unwrap_or(false)
+            })
+        });
+    if let Some(pos) = idx {
+        let removed = list.remove(pos);
+        let label = removed["content"].as_str().unwrap_or("").to_string();
+        json!({ "ok": true, "deleted": label, "remaining": list.len() })
+    } else {
+        json!({ "ok": false, "remaining": list.len() })
+    }
+}
+
+pub fn upsert_memory_entry(
+    category: &str,
+    content: &str,
+    tags: Vec<String>,
+) -> Result<Value, String> {
+    let mut list = load_memories().as_array().cloned().unwrap_or_default();
+    let saved = upsert_memory_in_list(&mut list, category, content, tags)?;
+    save_memories(Value::Array(list))?;
+    Ok(saved)
+}
+
+pub fn delete_memory_entry(id_or_query: &str) -> Result<Value, String> {
+    let mut list = load_memories().as_array().cloned().unwrap_or_default();
+    let res = delete_memory_from_list(&mut list, id_or_query);
+    if res["ok"].as_bool() == Some(true) {
+        save_memories(Value::Array(list))?;
+    }
+    Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_upsert_dedupes_and_deletes() {
+        let mut list = Vec::new();
+        let m1 = upsert_memory_in_list(&mut list, "preference", "유튜브는 크롬으로 열기", vec!["browser".into()]).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(m1["hits"].as_u64(), Some(1));
+
+        let m2 = upsert_memory_in_list(&mut list, "선호", "유튜브는 크롬으로 열기", vec!["youtube".into()]).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(m2["hits"].as_u64(), Some(2));
+        assert_eq!(m2["tags"].as_array().unwrap().len(), 2);
+
+        let del = delete_memory_from_list(&mut list, "유튜브");
+        assert_eq!(del["ok"].as_bool(), Some(true));
+        assert_eq!(del["remaining"].as_u64(), Some(0));
+    }
+}

@@ -1,0 +1,357 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AppWindow,
+  Bell,
+  Brain,
+  ChevronRight,
+  ClipboardCopy,
+  FileCode2,
+  FolderOpen,
+  Globe,
+  Image as ImageIcon,
+  MousePointerClick,
+  ScanSearch,
+  Terminal,
+  Volume2,
+  XCircle,
+} from 'lucide-react';
+import type { ToolResult } from '../../shared/types';
+
+export type ActivityStep =
+  | { kind: 'thinking'; id: string; text: string; streaming?: boolean }
+  | { kind: 'tool'; id: string; result: ToolResult };
+
+interface TurnActivityProps {
+  steps: ActivityStep[];
+  isRunning: boolean;
+  activeTool?: ToolResult | null;
+  totalThinkingMs?: number;
+  defaultOpen?: boolean;
+}
+
+function activeToolLabel(name: string): string {
+  if (name === 'batch_actions') return '연속 작업 실행 중…';
+  if (name === 'inspect_ui') return 'UI 요소 분석 중…';
+  if (name === 'clipboard_read') return '클립보드 확인 중…';
+  if (name === 'clipboard_write') return '클립보드 복사 중…';
+  if (name === 'save_memory') return '기억 저장 중…';
+  if (name === 'search_memory') return '기억 검색 중…';
+  if (name === 'delete_memory') return '기억 삭제 중…';
+  if (name === 'web_search') return '웹 검색 중…';
+  if (name === 'web_fetch') return '웹 페이지 읽는 중…';
+  if (name === 'system_control') return '시스템 제어 중…';
+  if (name === 'send_notification') return '알림 보내는 중…';
+  if (name === 'run_terminal') return '터미널 실행 중…';
+  if (name === 'capture_screen') return '화면 확인 중…';
+  if (name === 'list_windows') return '창 목록 확인 중…';
+  if (name === 'open_app') return '앱 실행 중…';
+  if (name === 'close_window') return '창 닫는 중…';
+  if (name === 'focus_window') return '창 전환 중…';
+  if (name === 'list_files' || name === 'read_file' || name === 'search_files') {
+    return '파일 확인 중…';
+  }
+  if (name === 'write_file') return '파일 저장 중…';
+  if (name.startsWith('mouse_') || name.startsWith('keyboard_')) return '화면 조작 중…';
+  return '작업 실행 중…';
+}
+
+function getTriggerLabel(
+  steps: ActivityStep[],
+  isRunning: boolean,
+  activeTool?: ToolResult | null,
+  totalThinkingMs?: number,
+): string {
+  if (isRunning) {
+    if (activeTool) return activeToolLabel(activeTool.name);
+    return '생각 중…';
+  }
+
+  let hasThinking = false;
+  let toolCount = 0;
+  let allTerminal = true;
+  for (const s of steps) {
+    if (s.kind === 'thinking') {
+      hasThinking = true;
+    } else {
+      toolCount += 1;
+      if (s.result.name !== 'run_terminal') allTerminal = false;
+    }
+  }
+
+  const secs = totalThinkingMs ? Math.max(1, Math.round(totalThinkingMs / 1000)) : 0;
+
+  if (hasThinking && toolCount > 0) {
+    const toolText = allTerminal ? `명령 ${toolCount}건` : `작업 ${toolCount}건`;
+    return secs > 0 ? `${secs}초 동안 생각함, ${toolText}` : `생각 과정 및 ${toolText}`;
+  }
+  if (toolCount > 0) {
+    return allTerminal ? `명령 ${toolCount}건 실행함` : `작업 ${toolCount}건 완료`;
+  }
+  return secs > 0 ? `${secs}초 동안 생각함` : '생각 과정';
+}
+
+function stepIcon(result: ToolResult) {
+  if (result.running) return <span className="thread-spinner" aria-hidden="true" />;
+  const cls = result.ok ? 'shrink-0 text-base-400' : 'shrink-0 text-red-500';
+  if (result.name === 'open_app') return <AppWindow size={12.5} className={cls} aria-hidden="true" />;
+  if (result.name === 'inspect_ui') return <ScanSearch size={12.5} className={cls} aria-hidden="true" />;
+  if (result.name === 'clipboard_read' || result.name === 'clipboard_write') {
+    return <ClipboardCopy size={12.5} className={cls} aria-hidden="true" />;
+  }
+  if (
+    result.name === 'save_memory' ||
+    result.name === 'search_memory' ||
+    result.name === 'delete_memory'
+  ) {
+    return <Brain size={12.5} className={cls} aria-hidden="true" />;
+  }
+  if (result.name === 'web_search' || result.name === 'web_fetch') {
+    return <Globe size={12.5} className={cls} aria-hidden="true" />;
+  }
+  if (result.name === 'system_control') return <Volume2 size={12.5} className={cls} aria-hidden="true" />;
+  if (result.name === 'send_notification') return <Bell size={12.5} className={cls} aria-hidden="true" />;
+  if (result.name === 'close_window') return <XCircle size={12.5} className={cls} aria-hidden="true" />;
+  if (result.name === 'run_terminal') return <Terminal size={12.5} className={cls} aria-hidden="true" />;
+  if (result.name === 'capture_screen') return <ImageIcon size={12.5} className={cls} aria-hidden="true" />;
+  if (
+    result.name === 'batch_actions' ||
+    result.name.startsWith('mouse_') ||
+    result.name.startsWith('keyboard_') ||
+    result.name.includes('window')
+  ) {
+    return <MousePointerClick size={12.5} className={cls} aria-hidden="true" />;
+  }
+  if (result.name === 'write_file' || result.name === 'read_file') {
+    return <FileCode2 size={12.5} className={cls} aria-hidden="true" />;
+  }
+  return <FolderOpen size={12.5} className={cls} aria-hidden="true" />;
+}
+
+export const TurnActivity: React.FC<TurnActivityProps> = ({
+  steps,
+  isRunning,
+  activeTool,
+  totalThinkingMs,
+  defaultOpen = false,
+}) => {
+  const [open, setOpen] = useState(defaultOpen);
+  const [expandedImageId, setExpandedImageId] = useState<string | null>(null);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+  const isDraggingRef = useRef(false);
+  const isProgrammaticRef = useRef(false);
+  const prevOpenRef = useRef(open);
+
+  useEffect(() => {
+    setOpen(defaultOpen);
+  }, [defaultOpen]);
+
+  useEffect(() => {
+    const onPointerRelease = () => {
+      if (!isDraggingRef.current) return;
+      isDraggingRef.current = false;
+      const el = scrollRef.current;
+      if (el) {
+        const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+        stickToBottomRef.current = dist <= 18;
+      }
+    };
+    window.addEventListener('pointerup', onPointerRelease);
+    window.addEventListener('pointercancel', onPointerRelease);
+    return () => {
+      window.removeEventListener('pointerup', onPointerRelease);
+      window.removeEventListener('pointercancel', onPointerRelease);
+    };
+  }, []);
+
+  const streamSignature = useMemo(() => {
+    let sig = `${steps.length}`;
+    for (const s of steps) {
+      if (s.kind === 'thinking') {
+        sig += `:t${s.text.length}`;
+      } else {
+        sig += `:r${s.result.running ? 1 : 0}_${s.result.stdout?.length ?? 0}_${s.result.stderr?.length ?? 0}`;
+      }
+    }
+    return sig;
+  }, [steps]);
+
+  useEffect(() => {
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!open || !scrollRef.current) return;
+
+    if (justOpened) {
+      stickToBottomRef.current = true;
+      if (!isRunning) return;
+    }
+
+    if (!stickToBottomRef.current || isDraggingRef.current) return;
+    const el = scrollRef.current;
+    isProgrammaticRef.current = true;
+    el.scrollTop = el.scrollHeight;
+    requestAnimationFrame(() => {
+      isProgrammaticRef.current = false;
+    });
+  }, [open, streamSignature, isRunning]);
+
+  const canExpand = steps.length > 0 || isRunning;
+  const label = getTriggerLabel(steps, isRunning, activeTool, totalThinkingMs);
+
+  return (
+    <div className="mb-1.5">
+      <button
+        type="button"
+        onClick={() => canExpand && setOpen((v) => !v)}
+        aria-expanded={open}
+        disabled={!canExpand}
+        className="inline-flex items-center gap-1 py-0.5 text-[13px] font-medium text-left select-none transition-colors hover:opacity-85 disabled:cursor-default"
+      >
+        <span
+          aria-live={isRunning ? 'polite' : undefined}
+          className={
+            isRunning
+              ? 'thinking-shimmer'
+              : 'text-base-500 dark:text-base-400 hover:text-base-700 dark:hover:text-base-200 transition-colors'
+          }
+        >
+          {label}
+        </span>
+        {canExpand && (
+          <ChevronRight
+            size={13}
+            className={`shrink-0 text-base-400 transition-transform duration-150 ${open ? 'rotate-90' : ''}`}
+            aria-hidden="true"
+          />
+        )}
+      </button>
+
+      {open && (
+        <div
+          ref={scrollRef}
+          onWheel={(e) => {
+            if (e.deltaY < 0) stickToBottomRef.current = false;
+          }}
+          onPointerDown={() => {
+            isDraggingRef.current = true;
+          }}
+          onScroll={() => {
+            if (isProgrammaticRef.current) return;
+            const el = scrollRef.current;
+            if (!el) return;
+            const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+            stickToBottomRef.current = dist <= 18;
+          }}
+          className="anim-tab mt-2 max-h-60 overflow-y-auto border-s-2 border-base-200 dark:border-base-800 ps-3 pe-1 space-y-2.5"
+        >
+          {steps.length === 0 && isRunning && (
+            <div className="text-xs text-base-400">추론을 시작하는 중…</div>
+          )}
+
+          {steps.map((s) => {
+            if (s.kind === 'thinking') {
+              return (
+                <div
+                  key={s.id}
+                  className="text-xs leading-relaxed text-base-500 dark:text-base-400 whitespace-pre-wrap break-words"
+                >
+                  {s.text}
+                </div>
+              );
+            }
+
+            const tr = s.result;
+            const isTerminal = tr.name === 'run_terminal';
+            const headerText = isTerminal
+              ? tr.command || tr.summary
+              : tr.summary || tr.name;
+            const isImgExpanded = expandedImageId === s.id;
+
+            return (
+              <div key={s.id} className="space-y-1">
+                <div className="flex items-center gap-1.5 text-xs min-w-0">
+                  {stepIcon(tr)}
+                  <span
+                    className={`truncate ${
+                      !tr.ok
+                        ? 'text-red-600 dark:text-red-400'
+                        : isTerminal
+                          ? 'font-mono text-[11.5px] text-base-700 dark:text-base-200'
+                          : 'text-base-600 dark:text-base-300'
+                    }`}
+                  >
+                    {headerText}
+                  </span>
+                  {isTerminal && !tr.running && tr.summary && (
+                    <span className="shrink-0 text-[11px] text-base-400 dark:text-base-500 tabular">
+                      {tr.summary}
+                    </span>
+                  )}
+                </div>
+
+                {(tr.stdout || tr.stderr || (isTerminal && tr.running)) && (
+                  <pre className="p-2 rounded-lg bg-base-50 dark:bg-base-850/70 font-mono text-[11px] leading-relaxed text-base-700 dark:text-base-300 whitespace-pre-wrap break-words max-h-36 overflow-y-auto">
+                    {tr.stdout || (tr.running ? '출력을 기다리는 중…' : '')}
+                    {tr.stderr ? `\n${tr.stderr}` : ''}
+                  </pre>
+                )}
+
+                {tr.diff && (
+                  <div className="diff-well">
+                    {tr.diff.split('\n').map((line, i) => {
+                      const cls =
+                        line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')
+                          ? 'is-hdr'
+                          : line.startsWith('+')
+                            ? 'is-add'
+                            : line.startsWith('-')
+                              ? 'is-del'
+                              : '';
+                      return (
+                        <div key={i} className={`diff-line ${cls}`}>
+                          {line}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {tr.imageBase64 && (
+                  <button
+                    type="button"
+                    onClick={() => setExpandedImageId((prev) => (prev === s.id ? null : s.id))}
+                    aria-label="캡처된 화면 확대/축소"
+                    className="relative inline-block rounded-lg overflow-hidden border border-base-200 dark:border-base-800 max-w-full"
+                  >
+                    <img
+                      src={`data:${tr.imageMimeType ?? 'image/jpeg'};base64,${tr.imageBase64}`}
+                      alt="캡처된 Windows 화면"
+                      className={`block w-auto h-auto ${isImgExpanded ? 'max-h-72' : 'max-h-40'}`}
+                      loading="lazy"
+                    />
+                    {tr.targetPoint && (
+                      <span
+                        className="click-reticle"
+                        style={{
+                          left: `${tr.targetPoint.x / 10}%`,
+                          top: `${tr.targetPoint.y / 10}%`,
+                        }}
+                      />
+                    )}
+                  </button>
+                )}
+
+                {tr.error && !tr.stderr && (
+                  <div className="text-[11.5px] text-red-600 dark:text-red-400 break-words">
+                    {tr.error}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
