@@ -33,6 +33,7 @@ EXPECT_LABELS = {
     "mini": ("Pebble 1.0 Mini", "0.8B"),
     "lite": ("Pebble 1.0 Lite", "2B"),
     "pro": ("Pebble 1.0 Pro", "4B"),
+    "ultra": ("Pebble 1.0 Ultra", "9B"),
 }
 
 TEST_TOOLS = [
@@ -258,7 +259,7 @@ def verify_tier(tier: str) -> dict[str, Any]:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tiers", nargs="+", required=True, choices=["mini", "lite", "pro"])
+    ap.add_argument("--tiers", nargs="+", required=True, choices=["mini", "lite", "pro", "ultra"])
     ap.add_argument("--out", default="D:/PokatTrain/output/verification_report.json")
     args = ap.parse_args()
 
