@@ -9,7 +9,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import type { OllamaStatus, PokatSettings, ProviderId } from '../../shared/types';
+import type { LocalEngineStatus, OllamaStatus, PokatSettings, ProviderId } from '../../shared/types';
 import {
   dedupeOllamaModels,
   formatModelDisplayName,
@@ -19,6 +19,7 @@ import {
 
 interface TopBarProps {
   settings: PokatSettings;
+  localEngineStatus: LocalEngineStatus | null;
   ollamaStatus: OllamaStatus | null;
   sidebarOpen: boolean;
   inspectorOpen: boolean;
@@ -26,13 +27,15 @@ interface TopBarProps {
   isHomeView?: boolean;
   onExpandSidebar: () => void;
   onToggleInspector: () => void;
+  onSelectLocalModel: (model: string) => void;
+  onStartLocalBootstrap: (model?: string) => void;
   onSelectOllamaModel: (model: string) => void;
   onSelectProvider: (provider: ProviderId) => void;
   onStartBootstrap: (model?: string) => void;
   onOpenSettings: () => void;
 }
 
-const PRESET_OLLAMA = ['pebble-lite', 'pebble-pro', 'pebble-ultra'];
+const PRESET_LOCAL_MODELS = ['pebble-lite', 'pebble-pro', 'pebble-ultra'];
 const OTHER_PROVIDERS: ProviderId[] = ['lmstudio', 'gemini', 'openai'];
 
 function matchesInstalled(installed: string[], id: string): boolean {
@@ -45,6 +48,7 @@ function matchesInstalled(installed: string[], id: string): boolean {
 
 export const TopBar: React.FC<TopBarProps> = ({
   settings,
+  localEngineStatus,
   ollamaStatus,
   sidebarOpen,
   inspectorOpen,
@@ -52,6 +56,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   isHomeView = false,
   onExpandSidebar,
   onToggleInspector,
+  onSelectLocalModel,
+  onStartLocalBootstrap,
   onSelectOllamaModel,
   onSelectProvider,
   onStartBootstrap,
@@ -62,9 +68,19 @@ export const TopBar: React.FC<TopBarProps> = ({
   const menuRef = useRef<HTMLDivElement>(null);
 
   const currentModel = settings.providers[settings.provider].model;
-  const installed = ollamaStatus?.installedModels ?? [];
-  const ollamaList = dedupeOllamaModels(PRESET_OLLAMA, installed);
+  const installedLocal = localEngineStatus?.installedModels ?? [];
+  const localList = dedupeOllamaModels(PRESET_LOCAL_MODELS, installedLocal);
+  const installedOllama = ollamaStatus?.installedModels ?? [];
+  const showOllamaSection = Boolean(ollamaStatus?.running || settings.provider === 'ollama');
+  const ollamaList = showOllamaSection ? dedupeOllamaModels([], installedOllama) : [];
   const q = search.trim().toLowerCase();
+  const filteredLocal = q
+    ? localList.filter(
+        (m) =>
+          m.toLowerCase().includes(q) ||
+          formatModelDisplayName(m).toLowerCase().includes(q),
+      )
+    : localList;
   const filteredOllama = q
     ? ollamaList.filter(
         (m) =>
@@ -151,20 +167,80 @@ export const TopBar: React.FC<TopBarProps> = ({
                 />
               </div>
 
-              <div className="max-h-64 overflow-y-auto space-y-0.5">
-                {filteredOllama.length > 0 && (
+              <div className="max-h-[min(300px,calc(100vh-140px))] overflow-y-auto space-y-0.5">
+                {filteredLocal.length > 0 && (
                   <>
                     <div className="px-2.5 pt-1.5 pb-1 text-[11px] font-medium text-base-500">
-                      로컬 (Ollama)
+                      Pokat 내장 AI
+                    </div>
+                    {filteredLocal.map((m) => {
+                      const isSelected =
+                        settings.provider === 'local' &&
+                        normalizeModelId(currentModel) === normalizeModelId(m);
+                      const isReady = matchesInstalled(installedLocal, m);
+                      return (
+                        <div
+                          key={`local_${m}`}
+                          className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-[13px] transition-colors ${
+                            isSelected
+                              ? 'bg-base-100 dark:bg-base-800 text-base-900 dark:text-base-0 font-medium'
+                              : 'text-base-700 dark:text-base-300 hover:bg-base-50 dark:hover:bg-base-800/70'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            className="flex-1 min-w-0 text-left flex items-center gap-2"
+                            onClick={() => {
+                              onSelectLocalModel(m);
+                              setOpen(false);
+                              setSearch('');
+                            }}
+                          >
+                            <span
+                              className={`size-1.5 rounded-full shrink-0 ${
+                                isReady ? 'bg-emerald-500' : 'bg-base-300 dark:bg-base-600'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{formatModelDisplayName(m)}</span>
+                          </button>
+
+                          {!isReady ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectLocalModel(m);
+                                onStartLocalBootstrap(m);
+                                setOpen(false);
+                                setSearch('');
+                              }}
+                              className="px-2 py-0.5 rounded-md text-[11px] font-medium text-brand hover:bg-brand/10 shrink-0"
+                            >
+                              설치
+                            </button>
+                          ) : isSelected ? (
+                            <Check size={13} className="text-brand shrink-0" aria-hidden="true" />
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </>
+                )}
+
+                {filteredOllama.length > 0 && (
+                  <>
+                    <div className="my-1 border-t border-base-100 dark:border-base-800" />
+                    <div className="px-2.5 pt-1 pb-1 text-[11px] font-medium text-base-500">
+                      Ollama (기존 연동)
                     </div>
                     {filteredOllama.map((m) => {
                       const isSelected =
                         settings.provider === 'ollama' &&
                         normalizeModelId(currentModel) === normalizeModelId(m);
-                      const isReady = Boolean(ollamaStatus?.running && matchesInstalled(installed, m));
+                      const isReady = Boolean(ollamaStatus?.running && matchesInstalled(installedOllama, m));
                       return (
                         <div
-                          key={m}
+                          key={`ollama_${m}`}
                           className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-[13px] transition-colors ${
                             isSelected
                               ? 'bg-base-100 dark:bg-base-800 text-base-900 dark:text-base-0 font-medium'

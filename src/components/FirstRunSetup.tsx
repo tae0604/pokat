@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -21,6 +21,7 @@ import {
 import type {
   ApprovalMode,
   HardwareProfile,
+  LocalEngineStatus,
   OllamaProgressEvent,
   OllamaStatus,
   PokatSettings,
@@ -60,13 +61,14 @@ export interface FirstRunSetupCompleteOpts {
 interface FirstRunSetupProps {
   settings: PokatSettings;
   hardware: HardwareProfile | null;
+  localEngineStatus: LocalEngineStatus | null;
   ollamaStatus: OllamaStatus | null;
   ollamaProgress: OllamaProgressEvent | null;
   isMaximized: boolean;
   isReopen?: boolean;
   onThemeChange: (theme: ThemeMode) => void;
   onComplete: (opts: FirstRunSetupCompleteOpts) => void;
-  onStartBootstrap: (model: string, storageDir: string) => void;
+  onStartBootstrap: (engine: 'local' | 'ollama', model: string, storageDir: string) => void;
   onCancelBootstrap: () => void;
   onFinishAfterBootstrap: () => void;
   onSkip: () => void;
@@ -165,6 +167,7 @@ const WindowControls: React.FC<{
 export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
   settings,
   hardware,
+  localEngineStatus,
   ollamaStatus,
   ollamaProgress,
   isMaximized,
@@ -176,18 +179,16 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
   onFinishAfterBootstrap,
   onSkip,
 }) => {
-  const initialProvider: ProviderId =
-    settings.provider === 'ollama' ? 'ollama' : settings.provider;
+  const modelManuallyPickedRef = useRef(false);
   const [step, setStep] = useState<SetupStep>(0);
-  const [modelTab, setModelTab] = useState<ModelTab>(
-    initialProvider === 'ollama' ? 'pebble' : 'cloud',
-  );
+  const [localEngine, setLocalEngine] = useState<'local' | 'ollama'>('local');
+  const [modelTab, setModelTab] = useState<ModelTab>('pebble');
   const [storageDir, setStorageDir] = useState(
-    settings.ollamaStorageDir || hardware?.recommendedStorageDir || '',
+    settings.localStorageDir || settings.ollamaStorageDir || hardware?.recommendedStorageDir || '',
   );
   const [workspaceDir, setWorkspaceDir] = useState(settings.workspaceDir || '');
   const [selectedLocalModel, setSelectedLocalModel] = useState(
-    settings.providers.ollama.model || hardware?.recommendedModel || 'pebble-pro',
+    hardware?.recommendedModel || 'pebble-pro',
   );
   const [customOllamaTag, setCustomOllamaTag] = useState('');
   const [cloudProvider, setCloudProvider] = useState<ProviderId>(
@@ -211,10 +212,10 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
   }, [hardware?.recommendedStorageDir, storageDir]);
 
   useEffect(() => {
-    if (!settings.providers.ollama.model && hardware?.recommendedModel) {
+    if (hardware?.recommendedModel && !modelManuallyPickedRef.current) {
       setSelectedLocalModel(hardware.recommendedModel);
     }
-  }, [hardware?.recommendedModel, settings.providers.ollama.model]);
+  }, [hardware?.recommendedModel]);
 
   // Smoke preview hook
   useEffect(() => {
@@ -235,16 +236,26 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
     return () => window.clearTimeout(t);
   }, [step, ollamaProgress?.phase, onFinishAfterBootstrap]);
 
-  const installed = ollamaStatus?.installedModels ?? [];
+  const installed =
+    localEngine === 'local'
+      ? localEngineStatus?.installedModels ?? []
+      : ollamaStatus?.installedModels ?? [];
   const drives = hardware?.drives ?? [];
 
   const pebbleCards: RecommendedModelCard[] = useMemo(() => {
     const recId = hardware?.recommendedModel || 'pebble-pro';
-    const sizes: Record<string, number> = {
-      'pebble-lite': 2.5,
-      'pebble-pro': 6.1,
-      'pebble-ultra': 7.5,
-    };
+    const sizes: Record<string, number> =
+      localEngine === 'local'
+        ? {
+            'pebble-lite': 1.9,
+            'pebble-pro': 6.2,
+            'pebble-ultra': 6.9,
+          }
+        : {
+            'pebble-lite': 2.5,
+            'pebble-pro': 6.1,
+            'pebble-ultra': 7.5,
+          };
     const minVram: Record<string, number> = {
       'pebble-lite': 2.5,
       'pebble-pro': 8.0,
@@ -260,7 +271,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
       tools: true,
       recommended: p.id === recId,
     }));
-  }, [hardware]);
+  }, [hardware, localEngine]);
 
   const alternativeCards: RecommendedModelCard[] = useMemo(() => {
     const base: RecommendedModelCard[] =
@@ -305,7 +316,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
     return [...base, ...extras];
   }, [hardware, installed]);
 
-  const activeProvider: ProviderId = modelTab === 'cloud' ? cloudProvider : 'ollama';
+  const activeProvider: ProviderId = modelTab === 'cloud' ? cloudProvider : localEngine;
   const activeCloudCfg = draftProviders[cloudProvider];
   const activeCloudMeta = PROVIDER_META[cloudProvider];
   const isCloudMissingKey =
@@ -317,14 +328,30 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
       : selectedLocalModel;
 
   const isChosenLocalReady =
-    activeProvider !== 'ollama' ||
-    Boolean(ollamaStatus?.running && matchesInstalled(installed, effectiveLocalModel));
+    activeProvider === 'local'
+      ? matchesInstalled(localEngineStatus?.installedModels ?? [], effectiveLocalModel)
+      : activeProvider === 'ollama'
+        ? Boolean(
+            ollamaStatus?.running &&
+              matchesInstalled(ollamaStatus?.installedModels ?? [], effectiveLocalModel),
+          )
+        : true;
 
-  const engineStatusText = ollamaStatus?.running
-    ? `Ollama 실행 중 (${installed.length}개 모델 감지됨)`
-    : ollamaStatus?.installed
-      ? 'Ollama 설치 감지됨 (시작 시 자동 실행)'
-      : 'Ollama 엔진 자동 설치 예정';
+  const ollamaCount = ollamaStatus?.installedModels?.length ?? 0;
+  const engineStatusText =
+    localEngine === 'local'
+      ? ollamaStatus?.running
+        ? ollamaCount > 0
+          ? `Pokat 내장 AI 엔진 (기존 Ollama ${ollamaCount}개 모델과 분리 실행)`
+          : 'Pokat 내장 AI 엔진 (기존 Ollama와 분리 실행)'
+        : 'Pokat 내장 AI 엔진 (Ollama 별도 설치 불필요)'
+      : ollamaStatus?.running
+        ? ollamaCount > 0
+          ? `Ollama 실행 중 (${ollamaCount}개 모델 감지됨)`
+          : 'Ollama 실행 중'
+        : ollamaStatus?.installed
+          ? 'Ollama 설치 감지됨 (시작 시 자동 실행)'
+          : 'Ollama 엔진 자동 설치 예정';
 
   const handleCloseWindow = () => {
     if (isReopen) {
@@ -361,13 +388,26 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
     }
   };
 
-  const buildNextProviders = (): PokatSettings['providers'] => ({
-    ...draftProviders,
-    ollama: {
-      ...draftProviders.ollama,
-      model: effectiveLocalModel,
-    },
-  });
+  const buildNextProviders = (): PokatSettings['providers'] =>
+    localEngine === 'local'
+      ? {
+          ...draftProviders,
+          local: {
+            ...(draftProviders.local ?? {
+              apiKey: '',
+              baseUrl: 'http://127.0.0.1:11435',
+              model: effectiveLocalModel,
+            }),
+            model: effectiveLocalModel,
+          },
+        }
+      : {
+          ...draftProviders,
+          ollama: {
+            ...draftProviders.ollama,
+            model: effectiveLocalModel,
+          },
+        };
 
   const handleFinalAction = () => {
     const providers = buildNextProviders();
@@ -385,7 +425,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
       });
     } else {
       onComplete({
-        provider: 'ollama',
+        provider: localEngine,
         providers,
         storageDir,
         workspaceDir,
@@ -411,6 +451,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
         key={card.id}
         type="button"
         onClick={() => {
+          modelManuallyPickedRef.current = true;
           setCustomOllamaTag('');
           setSelectedLocalModel(card.id);
         }}
@@ -510,7 +551,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
         {/* Centered welcome content */}
         <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 pb-14 text-center">
           <div className="anim-msg flex flex-col items-center">
-            <PokatMascot size={68} float className="mb-5" />
+            <PokatMascot size={68} float animateIdle className="mb-5" />
             <PokatWordmark
               height={26}
               className="text-base-950 dark:text-base-0 mb-5"
@@ -575,7 +616,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
           <div className="w-full max-w-[440px] flex flex-col items-center text-center">
             <PokatMascot
               size={52}
-              state={isError || isReady ? 'idle' : 'working'}
+              state={isError ? 'error' : isReady ? 'done' : 'working'}
               className="mb-5"
             />
             <h1 className="text-xl font-semibold text-base-900 dark:text-base-100">
@@ -629,7 +670,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onStartBootstrap(effectiveLocalModel, storageDir)}
+                    onClick={() => onStartBootstrap(localEngine, effectiveLocalModel, storageDir)}
                     className="h-9 px-5 rounded-full bg-brand text-white text-xs font-medium hover:opacity-90"
                   >
                     다시 시도
@@ -947,17 +988,59 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                 </div>
 
                 {modelTab === 'pebble' && (
-                  <div className="space-y-2.5">
-                    {pebbleCards.map((card) =>
-                      renderModelRow(
-                        card,
-                        card.id === 'pebble-ultra' && (hardware?.vramGb ?? 0) >= 10
-                          ? '고성능 PC 최적'
-                          : card.recommended
-                            ? '내 PC 추천'
-                            : undefined,
-                      ),
-                    )}
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setLocalEngine('local')}
+                        className={`px-3 py-2 rounded-xl border text-left transition-colors ${
+                          localEngine === 'local'
+                            ? 'border-brand bg-brand/[0.06] dark:bg-brand/15'
+                            : 'border-base-200 dark:border-base-800 hover:bg-base-50 dark:hover:bg-base-850/60'
+                        }`}
+                      >
+                        <span className="block text-xs font-semibold text-base-900 dark:text-base-100">
+                          Pokat 내장 엔진 (추천)
+                        </span>
+                        <span className="block text-[11px] text-base-500 dark:text-base-400 mt-0.5">
+                          Ollama 별도 설치 불필요
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLocalEngine('ollama')}
+                        className={`px-3 py-2 rounded-xl border text-left transition-colors ${
+                          localEngine === 'ollama'
+                            ? 'border-brand bg-brand/[0.06] dark:bg-brand/15'
+                            : 'border-base-200 dark:border-base-800 hover:bg-base-50 dark:hover:bg-base-850/60'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 text-xs font-semibold text-base-900 dark:text-base-100">
+                          <span>기존 Ollama 사용</span>
+                          {ollamaStatus?.running && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-medium">
+                              실행 중
+                            </span>
+                          )}
+                        </span>
+                        <span className="block text-[11px] text-base-500 dark:text-base-400 mt-0.5">
+                          11434 포트와 충돌 없이 연동
+                        </span>
+                      </button>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {pebbleCards.map((card) =>
+                        renderModelRow(
+                          card,
+                          card.id === 'pebble-ultra' && (hardware?.vramGb ?? 0) >= 10
+                            ? '고성능 PC 최적'
+                            : card.recommended
+                              ? '내 PC 추천'
+                              : undefined,
+                        ),
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -983,7 +1066,10 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                         spellCheck={false}
                         placeholder="예: qwen3.5:4b"
                         value={customOllamaTag}
-                        onChange={(e) => setCustomOllamaTag(e.target.value)}
+                        onChange={(e) => {
+                          modelManuallyPickedRef.current = true;
+                          setCustomOllamaTag(e.target.value);
+                        }}
                         className="w-full h-9 px-3 rounded-xl border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-850 text-xs text-base-900 dark:text-base-100 placeholder:text-base-400"
                       />
                     </div>

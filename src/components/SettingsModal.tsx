@@ -4,6 +4,7 @@ import {
   Brain,
   CheckCircle2,
   ChevronDown,
+  Copy,
   Cpu,
   Eye,
   EyeOff,
@@ -11,6 +12,7 @@ import {
   Plug,
   RefreshCw,
   SlidersHorizontal,
+  Smartphone,
   Trash2,
   X,
   XCircle,
@@ -18,6 +20,7 @@ import {
 import type {
   ApprovalMode,
   HardwareProfile,
+  LocalEngineStatus,
   MemoryCategory,
   MemoryEntry,
   OllamaProgressEvent,
@@ -25,6 +28,7 @@ import type {
   PokatSettings,
   ProviderId,
   ReasoningEffort,
+  RemoteServerStatus,
   UpdateCheckResult,
   UpdateProgressEvent,
 } from '../../shared/types';
@@ -39,9 +43,15 @@ import {
 interface SettingsModalProps {
   settings: PokatSettings;
   hardware: HardwareProfile | null;
+  localEngineStatus: LocalEngineStatus | null;
   ollamaStatus: OllamaStatus | null;
   ollamaProgress: OllamaProgressEvent | null;
   onSave: (next: PokatSettings) => void;
+  onStartLocalBootstrap: (model?: string, storageDir?: string) => void;
+  onCancelLocalBootstrap: () => void;
+  onDeleteLocalModel: (model: string) => Promise<void>;
+  onImportLocalGguf: (storageDir?: string) => Promise<string | null>;
+  onRefreshLocalEngine: () => Promise<void>;
   onStartBootstrap: (model?: string, storageDir?: string, baseUrl?: string) => void;
   onCancelBootstrap: () => void;
   onDeleteOllamaModel: (model: string) => Promise<void>;
@@ -56,7 +66,7 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
-type SettingsTab = 'general' | 'local' | 'connections' | 'assistant' | 'memory';
+type SettingsTab = 'general' | 'local' | 'connections' | 'assistant' | 'remote' | 'memory';
 
 const ALL_PROVIDERS: ProviderId[] = ['ollama', 'lmstudio', 'gemini', 'openai'];
 
@@ -155,6 +165,7 @@ const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
   { id: 'local', label: '로컬 AI', icon: <Cpu size={14} aria-hidden="true" /> },
   { id: 'connections', label: '외부 연결', icon: <Plug size={14} aria-hidden="true" /> },
   { id: 'assistant', label: '비서 및 도구', icon: <Bot size={14} aria-hidden="true" /> },
+  { id: 'remote', label: '모바일 리모트', icon: <Smartphone size={14} aria-hidden="true" /> },
   { id: 'memory', label: '기억 및 학습', icon: <Brain size={14} aria-hidden="true" /> },
 ];
 
@@ -168,9 +179,15 @@ const MEMORY_CATEGORY_LABEL: Record<MemoryCategory, string> = {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   hardware,
+  localEngineStatus,
   ollamaStatus,
   ollamaProgress,
   onSave,
+  onStartLocalBootstrap,
+  onCancelLocalBootstrap,
+  onDeleteLocalModel,
+  onImportLocalGguf,
+  onRefreshLocalEngine,
   onStartBootstrap,
   onCancelBootstrap,
   onDeleteOllamaModel,
@@ -186,7 +203,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [draft, setDraft] = useState<PokatSettings>(() => JSON.parse(JSON.stringify(settings)));
   const [tab, setTab] = useState<SettingsTab>(initialTab);
-  const [connProvider, setConnProvider] = useState<ProviderId>(draft.provider);
+  const [localEngineTab, setLocalEngineTab] = useState<'local' | 'ollama'>(
+    settings.provider === 'ollama' ? 'ollama' : 'local',
+  );
+  const [connProvider, setConnProvider] = useState<ProviderId>(
+    ALL_PROVIDERS.includes(draft.provider) ? draft.provider : 'ollama',
+  );
+  const [customGgufSpec, setCustomGgufSpec] = useState('');
+  const [confirmDeleteLocal, setConfirmDeleteLocal] = useState<string | null>(null);
+  const [importMsg, setImportMsg] = useState<string | null>(null);
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
@@ -196,10 +221,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
   const [newMemCategory, setNewMemCategory] = useState<MemoryCategory>('preference');
   const [newMemContent, setNewMemContent] = useState('');
-  const [appVersion, setAppVersion] = useState('1.0.0');
+  const [appVersion, setAppVersion] = useState('1.1.0');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [checkedOnce, setCheckedOnce] = useState(false);
+  const [remoteStatus, setRemoteStatus] = useState<RemoteServerStatus | null>(null);
+  const [remoteCopied, setRemoteCopied] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
 
   useEffect(() => {
     void window.pokat
@@ -209,6 +240,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     void window.pokat
       .getAppVersion()
       .then((v) => v && setAppVersion(v))
+      .catch(() => {});
+    void window.pokat
+      .remoteGetStatus()
+      .then((st) => setRemoteStatus(st))
       .catch(() => {});
   }, []);
 
@@ -226,9 +261,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [settings.theme]);
 
+  const localCfg = draft.providers.local ?? {
+    apiKey: '',
+    baseUrl: 'http://127.0.0.1:11435',
+    model: hardware?.recommendedModel || 'pebble-pro',
+  };
   const ollamaCfg = draft.providers.ollama;
   const connCfg = draft.providers[connProvider];
   const connMeta = PROVIDER_META[connProvider];
+  const installedLocal = localEngineStatus?.installedModels ?? [];
+  const selectedBuiltInModel = localCfg.model || hardware?.recommendedModel || 'pebble-pro';
+  const builtInModelReady = matchesInstalled(installedLocal, selectedBuiltInModel);
+  const currentLocalStorage =
+    draft.localStorageDir || draft.ollamaStorageDir || hardware?.recommendedStorageDir || '';
   const installedModels = ollamaStatus?.installedModels ?? [];
   const visibleInstalled = dedupeOllamaModels([], installedModels);
   const selectedLocalModel = ollamaCfg.model || hardware?.recommendedModel || 'pebble-pro';
@@ -247,6 +292,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         ollamaProgress.phase === 'starting_server' ||
         ollamaProgress.phase === 'pulling_model'),
   );
+  const isLocalBusy = isBusy && ollamaProgress?.engine === 'local';
+  const isOllamaBusy = isBusy && ollamaProgress?.engine !== 'local';
 
   const handleThemeSelect = (theme: 'light' | 'dark') => {
     setDraft((prev) => ({ ...prev, theme }));
@@ -596,7 +643,363 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {tab === 'local' && (
               <>
-                <Section title="내 PC 사양 및 기본 모델" first>
+                <div
+                  role="tablist"
+                  className="grid grid-cols-2 p-1 mb-5 rounded-xl bg-base-100 dark:bg-base-850 gap-1"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={localEngineTab === 'local'}
+                    onClick={() => setLocalEngineTab('local')}
+                    className={`h-8 rounded-lg text-xs font-medium transition-colors ${
+                      localEngineTab === 'local'
+                        ? 'bg-base-0 dark:bg-base-900 text-base-950 dark:text-base-0 shadow-xs'
+                        : 'text-base-500 dark:text-base-400 hover:text-base-800 dark:hover:text-base-200'
+                    }`}
+                  >
+                    Pokat 내장 엔진 (설치 불필요)
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={localEngineTab === 'ollama'}
+                    onClick={() => setLocalEngineTab('ollama')}
+                    className={`h-8 rounded-lg text-xs font-medium transition-colors inline-flex items-center justify-center gap-1.5 ${
+                      localEngineTab === 'ollama'
+                        ? 'bg-base-0 dark:bg-base-900 text-base-950 dark:text-base-0 shadow-xs'
+                        : 'text-base-500 dark:text-base-400 hover:text-base-800 dark:hover:text-base-200'
+                    }`}
+                  >
+                    <span>Ollama 연동</span>
+                    {ollamaStatus?.running && (
+                      <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+
+                {localEngineTab === 'local' ? (
+                  <>
+                    <Section title="Pokat 내장 엔진 (포트 11435)" first>
+                      {ollamaStatus?.running && (
+                        <div className="rounded-xl border border-base-200 dark:border-base-700 bg-base-50/70 dark:bg-base-850/60 px-3 py-2 flex items-center justify-between gap-2 text-[11.5px] text-base-600 dark:text-base-300">
+                          <span>
+                            {visibleInstalled.length > 0
+                              ? `기존 Ollama(11434, 모델 ${visibleInstalled.length}개)가 감지되었습니다. 폴더와 포트가 분리되어 충돌하지 않습니다.`
+                              : '기존 Ollama(11434)가 감지되었습니다. 폴더와 포트가 분리되어 충돌하지 않습니다.'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLocalEngineTab('ollama');
+                              setDraft((prev) => ({ ...prev, provider: 'ollama' }));
+                            }}
+                            className="shrink-0 font-medium text-brand hover:underline"
+                          >
+                            전환
+                          </button>
+                        </div>
+                      )}
+
+                      {hardware && (
+                        <SettingRow label="감지된 하드웨어">
+                          <span className="text-xs text-base-600 dark:text-base-400 tabular">
+                            {gpuShort}
+                            {hardware.vramGb > 0 ? ` (${hardware.vramGb}\u00A0GB)` : ''} / RAM{' '}
+                            {Math.round(hardware.totalRamGb)}{'\u00A0'}GB
+                          </span>
+                        </SettingRow>
+                      )}
+
+                      <SettingRow label="내장 가속 백엔드">
+                        <span className="text-xs text-base-600 dark:text-base-400">
+                          {localEngineStatus?.backend === 'vulkan'
+                            ? 'Vulkan GPU 가속'
+                            : localEngineStatus?.backend === 'cpu'
+                              ? 'CPU 모드'
+                              : '설치 시 자동 감지'}
+                        </span>
+                      </SettingRow>
+
+                      <SettingRow label="기본 모델">
+                        <StyledSelect
+                          aria-label="기본 내장 모델"
+                          value={normalizeModelId(selectedBuiltInModel)}
+                          onChange={(e) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              provider: 'local',
+                              providers: {
+                                ...prev.providers,
+                                local: {
+                                  ...(prev.providers.local ?? { apiKey: '', baseUrl: 'http://127.0.0.1:11435', model: 'pebble-pro' }),
+                                  model: e.target.value,
+                                },
+                              },
+                            }))
+                          }
+                        >
+                          <option value="pebble-lite">Pebble 1.0 Lite (노트북 경량)</option>
+                          <option value="pebble-pro">Pebble 1.0 Pro (기본 올라운더 추천)</option>
+                          <option value="pebble-ultra">Pebble 1.0 Ultra (고성능 PC)</option>
+                          {installedLocal
+                            .filter(
+                              (m) =>
+                                !['pebble-lite', 'pebble-pro', 'pebble-ultra'].includes(
+                                  normalizeModelId(m),
+                                ),
+                            )
+                            .map((m) => (
+                              <option key={m} value={normalizeModelId(m)}>
+                                {formatModelDisplayName(m)}
+                              </option>
+                            ))}
+                        </StyledSelect>
+                      </SettingRow>
+
+                      {isLocalBusy && ollamaProgress ? (
+                        <div
+                          aria-live="polite"
+                          className="rounded-xl border border-base-200 dark:border-base-800 bg-base-50 dark:bg-base-850/60 p-3 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-medium text-base-800 dark:text-base-200 truncate">
+                              {ollamaProgress.message}
+                            </span>
+                            <span className="flex items-center gap-2 shrink-0 text-base-500 tabular">
+                              {ollamaProgress.speedMbps > 0 && (
+                                <span>{ollamaProgress.speedMbps.toFixed(1)}{'\u00A0'}MB/s</span>
+                              )}
+                              <span>{Math.round(ollamaProgress.percent)}%</span>
+                              <button
+                                type="button"
+                                onClick={onCancelLocalBootstrap}
+                                className="text-base-600 hover:text-base-900 dark:hover:text-base-100"
+                              >
+                                중지
+                              </button>
+                            </span>
+                          </div>
+                          <div className="w-full h-1 rounded-full bg-base-200 dark:bg-base-800 overflow-hidden">
+                            <div
+                              className="progress-fill"
+                              style={
+                                {
+                                  '--progress': Math.max(
+                                    0.03,
+                                    Math.min(1, ollamaProgress.percent / 100),
+                                  ),
+                                } as React.CSSProperties
+                              }
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <SettingRow label="준비 상태">
+                          <div className="flex items-center gap-2.5">
+                            <span className="inline-flex items-center gap-1.5 text-xs text-base-600 dark:text-base-400">
+                              <span
+                                className={`size-2 rounded-full ${
+                                  builtInModelReady ? 'bg-emerald-500' : 'bg-base-300 dark:bg-base-600'
+                                }`}
+                                aria-hidden="true"
+                              />
+                              <span>
+                                {builtInModelReady
+                                  ? localEngineStatus?.running
+                                    ? '실행 중'
+                                    : '준비됨'
+                                  : '설치 필요'}
+                              </span>
+                            </span>
+                            {!builtInModelReady && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onStartLocalBootstrap(selectedBuiltInModel, currentLocalStorage)
+                                }
+                                className="px-3 py-1 rounded-full bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-950 text-xs font-medium hover:opacity-90"
+                              >
+                                설치
+                              </button>
+                            )}
+                          </div>
+                        </SettingRow>
+                      )}
+
+                      <SettingRow
+                        label="모델 저장 드라이브"
+                        description="Ollama 모델 폴더와 분리된 gguf 전용 폴더에 저장됩니다."
+                      >
+                        <div className="flex items-center gap-1.5">
+                          {drives.length > 0 && (
+                            <StyledSelect
+                              aria-label="내장 모델 저장 드라이브"
+                              className="tabular"
+                              value={
+                                drives.find(
+                                  (d) =>
+                                    d.letter.toUpperCase() ===
+                                    currentLocalStorage.slice(0, 1).toUpperCase(),
+                                )?.path ?? currentLocalStorage
+                              }
+                              onChange={(e) =>
+                                setDraft((prev) => ({ ...prev, localStorageDir: e.target.value }))
+                              }
+                            >
+                              {drives.map((d) => (
+                                <option key={d.letter} value={d.path}>
+                                  {d.letter}: {d.mediaType} ({Math.round(d.freeGb)}{'\u00A0'}GB)
+                                </option>
+                              ))}
+                            </StyledSelect>
+                          )}
+                          <button
+                            type="button"
+                            aria-label="다른 폴더 직접 선택"
+                            onClick={async () => {
+                              const picked = await window.pokat.pickFolder();
+                              if (picked) {
+                                setDraft((prev) => ({ ...prev, localStorageDir: picked }));
+                              }
+                            }}
+                            className="size-8 rounded-lg border border-base-200 dark:border-base-700 flex items-center justify-center text-base-500 hover:bg-base-100 dark:hover:bg-base-850"
+                          >
+                            <FolderOpen size={14} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </SettingRow>
+                    </Section>
+
+                    <Section title="내장 모델 관리">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setImportMsg(null);
+                            try {
+                              const slug = await onImportLocalGguf(currentLocalStorage);
+                              if (slug) {
+                                setImportMsg(`불러오기 완료: ${slug}`);
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  provider: 'local',
+                                  providers: {
+                                    ...prev.providers,
+                                    local: {
+                                      ...(prev.providers.local ?? { apiKey: '', baseUrl: 'http://127.0.0.1:11435', model: slug }),
+                                      model: slug,
+                                    },
+                                  },
+                                }));
+                              }
+                            } catch (err) {
+                              setImportMsg(String(err));
+                            }
+                          }}
+                          className="h-8 px-3 rounded-lg border border-base-200 dark:border-base-700 text-xs font-medium text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-850"
+                        >
+                          GGUF 파일 불러오기
+                        </button>
+                        {importMsg && (
+                          <span className="text-[11px] text-base-500 dark:text-base-400">
+                            {importMsg}
+                          </span>
+                        )}
+                      </div>
+
+                      <form
+                        className="flex gap-2"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const spec = customGgufSpec.trim();
+                          if (!spec || isBusy) return;
+                          onStartLocalBootstrap(spec, currentLocalStorage);
+                          setCustomGgufSpec('');
+                        }}
+                      >
+                        <input
+                          name="customGgufSpec"
+                          autoComplete="off"
+                          spellCheck={false}
+                          placeholder="owner/repo:model.gguf 또는 HTTPS .gguf 주소"
+                          value={customGgufSpec}
+                          onChange={(e) => setCustomGgufSpec(e.target.value)}
+                          className={`${INPUT_CLS} flex-1 min-w-0`}
+                        />
+                        <button
+                          type="submit"
+                          disabled={!customGgufSpec.trim() || isBusy}
+                          className="h-8 px-3 rounded-lg border border-base-200 dark:border-base-700 text-xs font-medium text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-850 disabled:opacity-50"
+                        >
+                          설치
+                        </button>
+                      </form>
+
+                      <div className="flex items-center justify-between pt-1">
+                        <span className="text-[11px] font-medium text-base-500">
+                          설치된 내장 모델 ({installedLocal.length})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void onRefreshLocalEngine()}
+                          className="text-[11px] text-base-500 hover:text-base-900 dark:hover:text-base-100"
+                        >
+                          새로고침
+                        </button>
+                      </div>
+
+                      {installedLocal.length === 0 ? (
+                        <div className="py-3 text-xs text-base-400">설치된 내장 모델이 없습니다</div>
+                      ) : (
+                        <div className="divide-y divide-base-100 dark:divide-base-850 border-t border-b border-base-100 dark:border-base-850">
+                          {installedLocal.map((tag) => {
+                            const isConfirming = confirmDeleteLocal === tag;
+                            return (
+                              <div key={tag} className="flex items-center justify-between py-2 gap-2">
+                                <span className="text-xs text-base-800 dark:text-base-200 truncate">
+                                  {formatModelDisplayName(tag)}
+                                </span>
+                                {isConfirming ? (
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setConfirmDeleteLocal(null);
+                                        void onDeleteLocalModel(tag);
+                                      }}
+                                      className="px-2 py-0.5 rounded-md bg-red-600 text-white text-[11px] font-medium"
+                                    >
+                                      삭제 확인
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteLocal(null)}
+                                      className="px-2 py-0.5 rounded-md text-[11px] text-base-500 hover:bg-base-100 dark:hover:bg-base-850"
+                                    >
+                                      취소
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    aria-label={`${formatModelDisplayName(tag)} 삭제`}
+                                    onClick={() => setConfirmDeleteLocal(tag)}
+                                    className="size-7 rounded-lg flex items-center justify-center text-base-400 hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400"
+                                  >
+                                    <Trash2 size={13} aria-hidden="true" />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </Section>
+                  </>
+                ) : (
+                  <>
+                <Section title="내 PC 사양 및 기본 모델 (Ollama 11434)" first>
                   {hardware && (
                     <SettingRow label="감지된 하드웨어">
                       <span className="text-xs text-base-600 dark:text-base-400 tabular">
@@ -650,7 +1053,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </StyledSelect>
                   </SettingRow>
 
-                  {isBusy && ollamaProgress ? (
+                  {isOllamaBusy && ollamaProgress ? (
                     <div
                       aria-live="polite"
                       className="rounded-xl border border-base-200 dark:border-base-800 bg-base-50 dark:bg-base-850/60 p-3 space-y-2"
@@ -859,6 +1262,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   )}
                 </Section>
+                  </>
+                )}
               </>
             )}
 
@@ -997,6 +1402,123 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
               </Section>
+            )}
+
+            {tab === 'remote' && (
+              <>
+                <Section title="모바일 리모트 연결" first>
+                  <SettingRow
+                    label="모바일 리모트 허용"
+                    description="같은 Wi-Fi 또는 USB 연결된 휴대폰 Pokat에서 이 PC를 찾고 연결할 수 있습니다."
+                  >
+                    <OpenWebUISwitch
+                      checked={remoteStatus?.enabled ?? Boolean(draft.remoteEnabled ?? true)}
+                      label="모바일 리모트 허용"
+                      onChange={async (v) => {
+                        const allow = remoteStatus?.allowControl ?? Boolean(draft.remoteAllowControl ?? true);
+                        setDraft((p) => ({ ...p, remoteEnabled: v }));
+                        try {
+                          setRemoteStatus(await window.pokat.remoteUpdateConfig(v, allow));
+                        } catch {}
+                      }}
+                    />
+                  </SettingRow>
+
+                  <SettingRow
+                    label="원격 마우스/키보드/터미널 허용"
+                    description="끄면 화면 보기와 PC AI 채팅만 허용되고 제어 명령은 차단됩니다."
+                  >
+                    <OpenWebUISwitch
+                      checked={remoteStatus?.allowControl ?? Boolean(draft.remoteAllowControl ?? true)}
+                      label="원격 마우스/키보드/터미널 허용"
+                      onChange={async (v) => {
+                        const en = remoteStatus?.enabled ?? Boolean(draft.remoteEnabled ?? true);
+                        setDraft((p) => ({ ...p, remoteAllowControl: v }));
+                        try {
+                          setRemoteStatus(await window.pokat.remoteUpdateConfig(en, v));
+                        } catch {}
+                      }}
+                    />
+                  </SettingRow>
+
+                  <SettingRow label="브리지 상태">
+                    <span
+                      className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                        remoteStatus?.running && remoteStatus?.enabled
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-base-500 dark:text-base-400'
+                      }`}
+                    >
+                      <span
+                        className={`size-2 rounded-full ${
+                          remoteStatus?.running && remoteStatus?.enabled ? 'bg-emerald-500' : 'bg-base-400'
+                        }`}
+                      />
+                      {remoteStatus?.running && remoteStatus?.enabled ? '실행 중' : '꺼짐'}
+                    </span>
+                  </SettingRow>
+                </Section>
+
+                <Section title="페어링 PIN">
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-base-200 dark:border-base-700 bg-base-50/70 dark:bg-base-850 px-4 py-3">
+                    <div>
+                      <p className="text-[11px] text-base-500 dark:text-base-400 mb-1">
+                        휴대폰 Pokat의 PC 리모트 화면에 아래 6자리 PIN을 입력하세요.
+                      </p>
+                      <span className="font-mono text-2xl font-bold tracking-[0.28em] text-base-900 dark:text-base-0 tabular">
+                        {remoteStatus?.pin || '------'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const next = await window.pokat.remoteRegeneratePin();
+                          setRemoteStatus(next);
+                        } catch {}
+                      }}
+                      className="h-8 px-3 rounded-lg border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-900 text-xs font-medium text-base-800 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-800 inline-flex items-center gap-1.5 shrink-0"
+                    >
+                      <RefreshCw size={12} aria-hidden="true" />
+                      PIN 재발급
+                    </button>
+                  </div>
+                </Section>
+
+                <Section title="연결 주소">
+                  {(remoteStatus?.urls?.length ?? 0) > 0 ? (
+                    <div className="space-y-2">
+                      {remoteStatus!.urls.map((url) => (
+                        <div
+                          key={url}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-base-200 dark:border-base-700 bg-base-50/60 dark:bg-base-850 px-3 py-2"
+                        >
+                          <span className="font-mono text-xs text-base-800 dark:text-base-200">{url}</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(url);
+                              setRemoteCopied(url);
+                              setTimeout(() => setRemoteCopied(null), 1600);
+                            }}
+                            className="h-7 px-2.5 rounded-md border border-base-200 dark:border-base-700 text-[11px] font-medium text-base-700 dark:text-base-300 hover:bg-base-100 dark:hover:bg-base-800 inline-flex items-center gap-1"
+                          >
+                            <Copy size={11} aria-hidden="true" />
+                            {remoteCopied === url ? '복사됨' : '복사'}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-base-500 dark:text-base-400">
+                      감지된 LAN 주소가 없습니다. USB 연결 시 휴대폰에서 http://127.0.0.1:17890 주소를 사용하세요.
+                    </p>
+                  )}
+                  <p className="text-[11px] text-base-500 dark:text-base-400">
+                    Windows 방화벽에서 포트 {remoteStatus?.port ?? 17890}(TCP) 및 {remoteStatus?.discoveryPort ?? 17891}(UDP)을 허용해야 같은 Wi-Fi에서 자동 검색됩니다.
+                  </p>
+                </Section>
+              </>
             )}
 
             {tab === 'assistant' && (

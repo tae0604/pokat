@@ -355,7 +355,7 @@ fn build_catalog(recommended_id: &str) -> Vec<RecommendedModelCard> {
         (
             "gemma4:12b",
             "Gemma 4 12B",
-            "Pebble 1.0 Ultra 기반 원본 멀티모달, 오디오, 도구 모델",
+            "Google 12B 고성능 멀티모달 및 도구 호출 모델",
             7.5,
             10.0,
             true,
@@ -364,7 +364,7 @@ fn build_catalog(recommended_id: &str) -> Vec<RecommendedModelCard> {
         (
             "qwen3.5:9b",
             "Qwen3.5 9B",
-            "Pebble 1.0 Pro 기반 원본 단일 모델",
+            "Alibaba 9B 균형형 비전 및 추론 모델",
             6.1,
             8.0,
             true,
@@ -382,7 +382,7 @@ fn build_catalog(recommended_id: &str) -> Vec<RecommendedModelCard> {
         (
             "qwen3.5:2b",
             "Qwen3.5 2B",
-            "Pebble 1.0 Lite 기반 원본 경량 멀티모달 모델",
+            "Alibaba 2B 경량 고속 멀티모달 모델",
             2.5,
             2.5,
             true,

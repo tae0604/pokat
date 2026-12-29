@@ -7,6 +7,7 @@ import {
   type ChatMessage,
   type ChatThread,
   type HardwareProfile,
+  type LocalEngineStatus,
   type OllamaProgressEvent,
   type OllamaStatus,
   type PokatRoutine,
@@ -30,7 +31,7 @@ declare global {
   interface Window {
     __pokatSmokePreviewChat?: () => void;
     __pokatSmokePreviewHome?: () => void;
-    __pokatSmokePreviewSettings?: () => void;
+    __pokatSmokePreviewSettings?: (tab?: 'general' | 'local' | 'connections' | 'assistant' | 'remote' | 'memory') => void;
     __pokatSmokeCloseSettings?: () => void;
     __pokatSmokePreviewOnboarding?: (open: boolean) => void;
     __pokatSmokeSetTheme?: (theme: ThemeMode) => void;
@@ -54,6 +55,7 @@ function createEmptyThread(): ChatThread {
 export const App: React.FC = () => {
   const [settings, setSettings] = useState<PokatSettings>(DEFAULT_SETTINGS);
   const [hardware, setHardware] = useState<HardwareProfile | null>(null);
+  const [localEngineStatus, setLocalEngineStatus] = useState<LocalEngineStatus | null>(null);
   const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null);
   const [ollamaProgress, setOllamaProgress] = useState<OllamaProgressEvent | null>(null);
 
@@ -64,7 +66,7 @@ export const App: React.FC = () => {
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<'terminal' | 'screen' | 'files'>('screen');
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<'general' | 'local' | 'connections' | 'assistant' | 'memory'>('general');
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'general' | 'local' | 'connections' | 'assistant' | 'remote' | 'memory'>('general');
   const [bootReady, setBootReady] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [onboardingReopen, setOnboardingReopen] = useState(false);
@@ -109,6 +111,15 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  const refreshLocalEngine = useCallback(async () => {
+    try {
+      const st = await window.pokat.localEngineGetStatus();
+      setLocalEngineStatus(st);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const refreshOllama = useCallback(async (baseUrl?: string) => {
     try {
       const st = await window.pokat.ollamaGetStatus(baseUrl);
@@ -117,6 +128,23 @@ export const App: React.FC = () => {
       // ignore
     }
   }, []);
+
+  const startLocalBootstrap = useCallback(
+    async (targetModel?: string, storageDir?: string) => {
+      try {
+        const st = await window.pokat.localEngineBootstrap({
+          targetModel: targetModel ?? settingsRef.current.providers.local?.model,
+          storageDir: storageDir ?? settingsRef.current.localStorageDir ?? settingsRef.current.ollamaStorageDir,
+        });
+        setLocalEngineStatus(st);
+        const refreshedSettings = await window.pokat.getSettings();
+        setSettings(refreshedSettings);
+      } catch {
+        void refreshLocalEngine();
+      }
+    },
+    [refreshLocalEngine],
+  );
 
   const startBootstrap = useCallback(
     async (targetModel?: string, storageDir?: string, baseUrl?: string) => {
@@ -168,9 +196,13 @@ export const App: React.FC = () => {
         setActiveThreadId(first.id);
       }
 
-      const olStatus = await window.pokat.ollamaGetStatus(loadedSettings.providers.ollama.baseUrl);
+      const [olStatus, lcStatus] = await Promise.all([
+        window.pokat.ollamaGetStatus(loadedSettings.providers.ollama.baseUrl),
+        window.pokat.localEngineGetStatus().catch(() => null),
+      ]);
       if (!mounted) return;
       setOllamaStatus(olStatus);
+      setLocalEngineStatus(lcStatus);
 
       // Silent auto-update check after startup
       if (!smoke && loadedSettings.autoCheckUpdates !== false) {
@@ -188,6 +220,17 @@ export const App: React.FC = () => {
       if (!smoke && !loadedSettings.onboardingCompleted) {
         setOnboardingReopen(false);
         setOnboardingOpen(true);
+      } else if (!smoke && loadedSettings.provider === 'local' && loadedSettings.autoBootstrapOllama) {
+        const curModel = loadedSettings.providers.local?.model || hw.recommendedModel;
+        const alreadyHas = Boolean(
+          lcStatus?.installedModels.some((m) => m.toLowerCase() === curModel.toLowerCase()),
+        );
+        if (!alreadyHas) {
+          void startLocalBootstrap(
+            curModel,
+            loadedSettings.localStorageDir || loadedSettings.ollamaStorageDir || hw.recommendedStorageDir,
+          );
+        }
       } else if (!smoke && loadedSettings.provider === 'ollama' && loadedSettings.autoBootstrapOllama) {
         const curModel = loadedSettings.providers.ollama.model || hw.recommendedModel;
         const alreadyHas =
@@ -290,9 +333,9 @@ export const App: React.FC = () => {
       setInspectorOpen(false);
     };
 
-    window.__pokatSmokePreviewSettings = () => {
+    window.__pokatSmokePreviewSettings = (tab) => {
       setOnboardingOpen(false);
-      setSettingsInitialTab('general');
+      setSettingsInitialTab(tab ?? 'general');
       setSettingsOpen(true);
     };
 
@@ -318,7 +361,11 @@ export const App: React.FC = () => {
     const uProgress = window.pokat.onOllamaProgress((ev) => {
       setOllamaProgress(ev);
       if (ev.phase === 'ready' || ev.phase === 'cancelled' || ev.phase === 'error') {
-        void refreshOllama();
+        if (ev.engine === 'local') {
+          void refreshLocalEngine();
+        } else {
+          void refreshOllama();
+        }
         void window.pokat.getSettings().then(setSettings);
       }
     });
@@ -369,7 +416,7 @@ export const App: React.FC = () => {
       uLog();
       uRoutine();
     };
-  }, [refreshOllama, startBootstrap]);
+  }, [refreshLocalEngine, refreshOllama, startBootstrap, startLocalBootstrap]);
 
   const persistThreads = useCallback((next: ChatThread[]) => {
     setThreads(next);
@@ -382,9 +429,11 @@ export const App: React.FC = () => {
       setSettings(saved);
       if (saved.provider === 'ollama') {
         void refreshOllama(saved.providers.ollama.baseUrl);
+      } else if (saved.provider === 'local') {
+        void refreshLocalEngine();
       }
     },
-    [refreshOllama],
+    [refreshLocalEngine, refreshOllama],
   );
 
   const handleSendInThread = async (
@@ -500,6 +549,7 @@ export const App: React.FC = () => {
       <FirstRunSetup
         settings={settings}
         hardware={hardware}
+        localEngineStatus={localEngineStatus}
         ollamaStatus={ollamaStatus}
         ollamaProgress={ollamaProgress}
         isMaximized={isMaximized}
@@ -525,14 +575,26 @@ export const App: React.FC = () => {
             provider,
             providers,
             onboardingCompleted: true,
-            ollamaStorageDir: storageDir || settings.ollamaStorageDir,
+            localStorageDir:
+              provider === 'local'
+                ? storageDir || settings.localStorageDir || settings.ollamaStorageDir
+                : settings.localStorageDir || storageDir || settings.ollamaStorageDir,
+            ollamaStorageDir:
+              provider === 'ollama'
+                ? storageDir || settings.ollamaStorageDir
+                : settings.ollamaStorageDir || storageDir,
             workspaceDir: workspaceDir || settings.workspaceDir,
             approvalMode,
             launchAtLogin,
             theme,
           };
           void updateSettings(next);
-          if (shouldStart && provider === 'ollama') {
+          if (shouldStart && provider === 'local') {
+            void startLocalBootstrap(
+              providers.local.model,
+              storageDir || settings.localStorageDir || settings.ollamaStorageDir,
+            );
+          } else if (shouldStart && provider === 'ollama') {
             void startBootstrap(
               providers.ollama.model,
               storageDir || settings.ollamaStorageDir,
@@ -544,10 +606,17 @@ export const App: React.FC = () => {
             setOnboardingReopen(false);
           }
         }}
-        onStartBootstrap={(model, storageDir) =>
-          void startBootstrap(model, storageDir, settings.providers.ollama.baseUrl)
-        }
-        onCancelBootstrap={() => void window.pokat.ollamaCancelBootstrap()}
+        onStartBootstrap={(engine, model, storageDir) => {
+          if (engine === 'local') {
+            void startLocalBootstrap(model, storageDir);
+          } else {
+            void startBootstrap(model, storageDir, settings.providers.ollama.baseUrl);
+          }
+        }}
+        onCancelBootstrap={() => {
+          void window.pokat.localEngineCancelBootstrap();
+          void window.pokat.ollamaCancelBootstrap();
+        }}
         onFinishAfterBootstrap={() => {
           setOnboardingOpen(false);
           setOnboardingReopen(false);
@@ -609,6 +678,7 @@ export const App: React.FC = () => {
       <main className="flex-1 min-w-0 h-full flex flex-col bg-base-0 dark:bg-base-900 relative overflow-hidden">
         <TopBar
           settings={settings}
+          localEngineStatus={localEngineStatus}
           ollamaStatus={ollamaStatus}
           sidebarOpen={sidebarOpen}
           inspectorOpen={inspectorOpen}
@@ -616,6 +686,17 @@ export const App: React.FC = () => {
           isHomeView={(activeThread?.messages.length ?? 0) === 0}
           onExpandSidebar={() => setSidebarOpen(true)}
           onToggleInspector={() => setInspectorOpen((v) => !v)}
+          onSelectLocalModel={(model: string) =>
+            void updateSettings({
+              ...settings,
+              provider: 'local',
+              providers: {
+                ...settings.providers,
+                local: { ...settings.providers.local, model },
+              },
+            })
+          }
+          onStartLocalBootstrap={(m) => void startLocalBootstrap(m)}
           onSelectOllamaModel={(model: string) =>
             void updateSettings({
               ...settings,
@@ -628,7 +709,10 @@ export const App: React.FC = () => {
           }
           onSelectProvider={(pid: ProviderId) => void updateSettings({ ...settings, provider: pid })}
           onStartBootstrap={(m) => void startBootstrap(m)}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={() => {
+            setSettingsInitialTab('local');
+            setSettingsOpen(true);
+          }}
         />
 
         <div className="flex-1 min-h-0 flex">
@@ -637,6 +721,7 @@ export const App: React.FC = () => {
             status={status}
             settings={settings}
             hardware={hardware}
+            localEngineStatus={localEngineStatus}
             ollamaStatus={ollamaStatus}
             ollamaProgress={ollamaProgress}
             pendingApproval={pendingApproval}
@@ -670,6 +755,17 @@ export const App: React.FC = () => {
               );
             }}
             onSelectProvider={(pid: ProviderId) => void updateSettings({ ...settings, provider: pid })}
+            onSelectLocalModel={(model: string) =>
+              void updateSettings({
+                ...settings,
+                provider: 'local',
+                providers: {
+                  ...settings.providers,
+                  local: { ...settings.providers.local, model },
+                },
+              })
+            }
+            onStartLocalBootstrap={(m) => void startLocalBootstrap(m)}
             onSelectOllamaModel={(model: string) =>
               void updateSettings({
                 ...settings,
@@ -710,7 +806,10 @@ export const App: React.FC = () => {
               void handleSendInThread(trimmedThread, lastUser.content, attach);
             }}
             onStartBootstrap={(m) => void startBootstrap(m)}
-            onCancelBootstrap={() => void window.pokat.ollamaCancelBootstrap()}
+            onCancelBootstrap={() => {
+              void window.pokat.localEngineCancelBootstrap();
+              void window.pokat.ollamaCancelBootstrap();
+            }}
             onOpenSettings={() => setSettingsOpen(true)}
             onSend={(text, attach) => {
               const target = activeThread ?? createEmptyThread();
@@ -755,10 +854,23 @@ export const App: React.FC = () => {
         <SettingsModal
           settings={settings}
           hardware={hardware}
+          localEngineStatus={localEngineStatus}
           ollamaStatus={ollamaStatus}
           ollamaProgress={ollamaProgress}
           initialTab={settingsInitialTab}
           onSave={(next) => void updateSettings(next)}
+          onStartLocalBootstrap={(m, dir) => void startLocalBootstrap(m, dir)}
+          onCancelLocalBootstrap={() => void window.pokat.localEngineCancelBootstrap()}
+          onDeleteLocalModel={async (m) => {
+            await window.pokat.localEngineDeleteModel(m);
+            await refreshLocalEngine();
+          }}
+          onImportLocalGguf={async (dir) => {
+            const slug = await window.pokat.localEngineImportGguf(dir);
+            await refreshLocalEngine();
+            return slug;
+          }}
+          onRefreshLocalEngine={refreshLocalEngine}
           onStartBootstrap={(m, dir, url) => void startBootstrap(m, dir, url)}
           onCancelBootstrap={() => void window.pokat.ollamaCancelBootstrap()}
           onDeleteOllamaModel={async (m) => {

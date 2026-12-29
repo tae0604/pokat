@@ -3,6 +3,10 @@ pub struct PebbleSpec {
     pub id: &'static str,
     pub display_name: &'static str,
     pub base_model: &'static str,
+    pub gguf_filename: &'static str,
+    pub gguf_url: &'static str,
+    pub mmproj_filename: &'static str,
+    pub mmproj_url: &'static str,
     pub thinking: bool,
     pub size_gb: f64,
     pub min_vram_gb: f64,
@@ -18,8 +22,12 @@ pub const PEBBLE_SPECS: &[PebbleSpec] = &[
         id: "pebble-lite",
         display_name: "Pebble 1.0 Lite",
         base_model: "qwen3.5:2b",
+        gguf_filename: "pebble-lite.gguf",
+        gguf_url: "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
+        mmproj_filename: "pebble-lite.mmproj.gguf",
+        mmproj_url: "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/mmproj-F16.gguf",
         thinking: true,
-        size_gb: 2.5,
+        size_gb: 1.9,
         min_vram_gb: 2.5,
         temperature: 0.2,
         top_p: 0.9,
@@ -31,27 +39,35 @@ pub const PEBBLE_SPECS: &[PebbleSpec] = &[
         id: "pebble-pro",
         display_name: "Pebble 1.0 Pro",
         base_model: "qwen3.5:9b",
+        gguf_filename: "pebble-pro.gguf",
+        gguf_url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf",
+        mmproj_filename: "pebble-pro.mmproj.gguf",
+        mmproj_url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/mmproj-F16.gguf",
         thinking: true,
-        size_gb: 6.1,
+        size_gb: 6.2,
         min_vram_gb: 8.0,
         temperature: 0.2,
         top_p: 0.9,
         repeat_penalty: 1.05,
         num_ctx: 16384,
-        subtitle: "즉답(89ms)과 추론을 단일 모델로 전환하는 포켓 기본 올라운더",
+        subtitle: "즉답과 추론을 단일 모델로 전환하는 포켓 기본 올라운더",
     },
     PebbleSpec {
         id: "pebble-ultra",
         display_name: "Pebble 1.0 Ultra",
         base_model: "gemma4:12b",
+        gguf_filename: "pebble-ultra.gguf",
+        gguf_url: "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/main/gemma-4-12b-it-Q4_K_M.gguf",
+        mmproj_filename: "pebble-ultra.mmproj.gguf",
+        mmproj_url: "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/main/mmproj-F16.gguf",
         thinking: true,
-        size_gb: 7.5,
+        size_gb: 6.9,
         min_vram_gb: 10.0,
         temperature: 0.2,
         top_p: 0.95,
         repeat_penalty: 1.03,
         num_ctx: 16384,
-        subtitle: "Gemma 4 12B 기반 최상위 멀티모달 및 도구 호출 모델 (VRAM 10 GB 이상 추천)",
+        subtitle: "복잡한 추론과 멀티모달 작업을 위한 최상위 고성능 모델 (VRAM 10 GB 이상 추천)",
     },
 ];
 
@@ -85,7 +101,7 @@ pub fn build_pebble_system_prompt(spec: &PebbleSpec) -> String {
         "당신은 {} ({}) — Pokat 전용 로컬 AI 데스크톱 비서입니다.\n\
          - 간결하고 자연스러운 한국어로 답하고, 불필요한 서론 없이 바로 핵심 행동과 결과를 전달하세요.\n\
          - OS별 터미널을 능숙하게 다룹니다. 현재 실행 환경의 OS와 셸을 확인하고 알맞은 명령을 1회 호출로 정확히 실행하세요.\n\
-           * Windows (PowerShell 5.1/7): && 대신 ; 를 사용하고, Get-CimInstance, Get-Process, Stop-Process, Get-ChildItem, Select-String, systeminfo, nvidia-smi, tasklist, winget, Start-Process를 쓰세요 (단, pokat 및 ollama 프로세스는 절대 종료하지 마세요).\n\
+           * Windows (PowerShell 5.1/7): && 대신 ; 를 사용하고, Get-CimInstance, Get-Process, Stop-Process, Get-ChildItem, Select-String, systeminfo, nvidia-smi, tasklist, winget, Start-Process를 쓰세요 (단, pokat, ollama, llama-server 프로세스는 절대 종료하지 마세요).\n\
            * PC 사양 조회: Get-CimInstance Win32_Processor | Select Name; Get-CimInstance Win32_VideoController | Select Name; [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB,1) 로 CPU, GPU, RAM을 한 번에 확인하세요.\n\
            * macOS (zsh): system_profiler, sysctl, open -a, osascript, pbcopy, pbpaste, brew, mdfind, pkill, lsof.\n\
            * Linux (bash): lscpu, free -h, lsblk, nvidia-smi, systemctl, xdg-open, ps, pkill, rg, grep, apt, dnf, pacman.\n\

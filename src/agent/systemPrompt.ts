@@ -56,7 +56,7 @@ export function buildSystemPrompt(
 2. 최신 정보, 뉴스, 날씨, 문서, 가격 질문은 브라우저를 열기 전에 \`web_search\`로 검색하고 필요 시 \`web_fetch\`로 본문을 읽어 출처와 함께 요약하세요.
 3. 볼륨, 음소거, 미디어 재생/다음/이전, 화면 잠금은 \`system_control\`, 완료 알림은 \`send_notification\`을 바로 사용하세요.
 4. PC 사양 조회 시 \`Get-CimInstance Win32_Processor | Select Name; Get-CimInstance Win32_VideoController | Select Name; [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB,1)\` 또는 \`systeminfo\`를 1회 실행하세요.
-5. 창, 브라우저, 앱 종료 요청 시 먼저 \`list_windows\`로 확인하거나 \`close_window\`로 정상 종료하고, 필요하면 \`run_terminal\`의 \`Stop-Process -Name <프로세스명>\`을 사용하세요. (\`pokat\`, \`ollama\`는 종료 금지)
+5. 창, 브라우저, 앱 종료 요청 시 먼저 \`list_windows\`로 확인하거나 \`close_window\`로 정상 종료하고, 필요하면 \`run_terminal\`의 \`Stop-Process -Name <프로세스명>\`을 사용하세요. (\`pokat\`, \`ollama\`, \`llama-server\`는 종료 금지)
 6. UI 정밀 클릭: 브라우저나 앱의 버튼, 링크, 검색창, 영상 썸네일을 클릭하기 전에 \`inspect_ui\`(필요 시 \`filter\`)를 호출해 **정확한 0~1000 좌표**를 읽으세요. \`isAd: true\` 항목은 광고이므로 절대 클릭하지 마세요.
 7. GUI 고속 제어: 시각 확인이 필요하면 \`capture_screen\`으로 0~1000 파란 좌표 격자를 확인하고, 연속 동작은 \`batch_actions\` 한 번에 묶어 \`captureAfter: true\`로 실행하세요. 긴 텍스트 복사 및 붙여넣기는 \`clipboard_read\`/\`clipboard_write\`를 활용하세요.
 8. 특정 브라우저로 웹사이트 열기: 크롬, 브레이브, 엣지 등 특정 브라우저로 사이트를 열 때는 반드시 \`open_app(target: "chrome", args: "https://www.youtube.com")\`처럼 브라우저와 URL을 함께 전달하세요 (\`open_app(target: "https://...")\`만 부르면 기본 브라우저로 열립니다).

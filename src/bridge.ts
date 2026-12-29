@@ -4,10 +4,12 @@ import type {
   AgentStatusPayload,
   HardwareProfile,
   LLMDeltaEvent,
+  LocalEngineStatus,
   OllamaProgressEvent,
   OllamaStatus,
   PokatBridge,
   PokatRoutine,
+  RemoteServerStatus,
   TerminalChunkEvent,
   ThemeMode,
   UpdateCheckResult,
@@ -58,6 +60,20 @@ export function installTauriBridge(): void {
     ollamaCancelBootstrap: () => invoke('ollama_cancel_bootstrap_cmd'),
     ollamaDeleteModel: (baseUrl, model) =>
       invoke('ollama_delete_model_cmd', { baseUrl, model }),
+
+    localEngineGetStatus: () => invoke<LocalEngineStatus>('local_engine_get_status_cmd'),
+    localEngineBootstrap: (opts) =>
+      invoke<LocalEngineStatus>('local_engine_bootstrap_cmd', {
+        targetModel: opts?.targetModel ?? null,
+        storageDir: opts?.storageDir ?? null,
+      }),
+    localEngineCancelBootstrap: () => invoke('local_engine_cancel_bootstrap_cmd'),
+    localEngineStop: () => invoke('local_engine_stop_cmd'),
+    localEngineDeleteModel: (model) => invoke('local_engine_delete_model_cmd', { model }),
+    localEngineImportGguf: (storageDir) =>
+      invoke<string | null>('local_engine_import_gguf_cmd', {
+        storageDir: storageDir ?? null,
+      }),
 
     llmChat: (req) => invoke('llm_chat_cmd', { req }),
     llmTest: (provider, config) => invoke('llm_test_cmd', { provider, config }),
@@ -167,6 +183,10 @@ export function installTauriBridge(): void {
       }),
     updateCancel: () => invoke('update_cancel_cmd'),
     onUpdateProgress: (cb) => subscribe<UpdateProgressEvent>('pokat:update-progress', cb),
+    remoteGetStatus: () => invoke<RemoteServerStatus>('remote_get_status_cmd'),
+    remoteUpdateConfig: (enabled, allowControl) =>
+      invoke<RemoteServerStatus>('remote_update_config_cmd', { enabled, allowControl }),
+    remoteRegeneratePin: () => invoke<RemoteServerStatus>('remote_regenerate_pin_cmd'),
     isSmokeMode: () => invoke<boolean>('is_smoke_mode_cmd'),
     smokeSignalReady: (kind) => {
       void invoke('smoke_signal_ready', { kind });

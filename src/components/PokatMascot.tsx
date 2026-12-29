@@ -1,10 +1,13 @@
-import React, { useId } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import type { AgentStatusState } from '../../shared/types';
+
+export type MascotState = AgentStatusState | 'streaming' | 'done';
 
 interface PokatMascotProps {
   size?: number;
-  state?: AgentStatusState;
+  state?: MascotState;
   float?: boolean;
+  animateIdle?: boolean;
   className?: string;
 }
 
@@ -17,17 +20,80 @@ const MASCOT_LEFT_EYE_PATH =
 const MASCOT_RIGHT_EYE_PATH =
   'M78.2656 48.9897C76.4978 49.1616 75.2041 50.7333 75.3755 52.5012L76.2795 61.8148C76.4511 63.5828 78.023 64.8773 79.791 64.7059C81.5591 64.5343 82.8536 62.9616 82.682 61.1934L81.778 51.8798C81.6062 50.1118 80.0336 48.8181 78.2656 48.9897Z';
 
+function isActiveState(s: MascotState): boolean {
+  return s === 'thinking' || s === 'working' || s === 'streaming' || s === 'approval';
+}
+
 export const PokatMascot: React.FC<PokatMascotProps> = ({
   size = 32,
   state = 'idle',
   float = false,
+  animateIdle = false,
   className = '',
 }) => {
   const rawId = useId();
   const gradId = `pokat-mascot-grad-${rawId.replace(/:/g, '')}`;
   const height = Math.round((116 / 133) * size);
-  const workingClass = state === 'working' || state === 'thinking' ? 'pokat-breathe' : '';
-  const floatClass = float && !workingClass ? 'pokat-hero-float' : '';
+
+  const prevStateRef = useRef<MascotState>(state);
+  const [justFinished, setJustFinished] = useState(false);
+
+  useEffect(() => {
+    const prev = prevStateRef.current;
+    prevStateRef.current = state;
+    if (isActiveState(prev) && state === 'idle') {
+      setJustFinished(true);
+      const timer = window.setTimeout(() => setJustFinished(false), 680);
+      return () => window.clearTimeout(timer);
+    }
+    if (state !== 'idle' && justFinished) {
+      setJustFinished(false);
+    }
+    return undefined;
+  }, [state]);
+
+  const effectiveState: MascotState = justFinished && state === 'idle' ? 'done' : state;
+
+  let bodyAnimClass = 'is-idle';
+  let eyesGroupClass = '';
+  let eyesBlink = false;
+
+  switch (effectiveState) {
+    case 'thinking':
+      bodyAnimClass = 'pokat-m-thinking';
+      eyesGroupClass = 'pokat-e-thinking';
+      break;
+    case 'working':
+      bodyAnimClass = 'pokat-m-working';
+      eyesGroupClass = 'pokat-e-working';
+      break;
+    case 'streaming':
+      bodyAnimClass = 'pokat-m-streaming';
+      eyesGroupClass = 'pokat-e-streaming';
+      break;
+    case 'approval':
+      bodyAnimClass = 'pokat-m-approval';
+      eyesGroupClass = 'pokat-e-approval';
+      eyesBlink = true;
+      break;
+    case 'done':
+      bodyAnimClass = 'pokat-m-done';
+      eyesGroupClass = 'pokat-e-done';
+      break;
+    case 'error':
+      bodyAnimClass = 'pokat-m-error';
+      eyesGroupClass = 'pokat-e-error';
+      break;
+    default:
+      if (float) {
+        bodyAnimClass = 'is-idle pokat-m-float';
+        eyesBlink = true;
+      } else if (animateIdle) {
+        bodyAnimClass = 'is-idle';
+        eyesBlink = true;
+      }
+      break;
+  }
 
   return (
     <svg
@@ -36,25 +102,46 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
       height={height}
       fill="none"
       aria-hidden="true"
-      className={`pokat-mascot-svg overflow-visible shrink-0 ${floatClass} ${workingClass} ${className}`}
+      className={`pokat-mascot-svg overflow-visible shrink-0 ${className}`}
     >
       <defs>
         <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" style={{ stopColor: 'var(--pokat-mascot-top)' }} />
-          <stop offset="62%" style={{ stopColor: 'var(--pokat-mascot-mid)' }} />
+          <stop offset="68%" style={{ stopColor: 'var(--pokat-mascot-mid)' }} />
           <stop offset="100%" style={{ stopColor: 'var(--pokat-mascot-bottom)' }} />
         </linearGradient>
       </defs>
-      <path
-        d={MASCOT_BODY_PATH}
-        fill={`url(#${gradId})`}
-        stroke="var(--pokat-mascot-stroke)"
-        strokeWidth={1}
-        vectorEffect="non-scaling-stroke"
-        strokeLinejoin="round"
-      />
-      <path d={MASCOT_LEFT_EYE_PATH} fill="var(--pokat-mascot-eye)" />
-      <path d={MASCOT_RIGHT_EYE_PATH} fill="var(--pokat-mascot-eye)" />
+      <g
+        className={`pokat-mascot-body ${bodyAnimClass}`}
+        style={{ transformOrigin: '66.5px 60px' }}
+      >
+        <path
+          d={MASCOT_BODY_PATH}
+          fill={`url(#${gradId})`}
+          stroke="var(--pokat-mascot-stroke)"
+          strokeWidth={1}
+          vectorEffect="non-scaling-stroke"
+          strokeLinejoin="round"
+          strokeLinecap="round"
+        />
+        <g
+          className={`pokat-mascot-eyes ${eyesGroupClass}`}
+          style={{ transformOrigin: '66px 58px' }}
+        >
+          <g
+            className={`pokat-mascot-eye-l ${eyesBlink ? 'pokat-e-blink' : ''}`}
+            style={{ transformOrigin: '54px 59px' }}
+          >
+            <path d={MASCOT_LEFT_EYE_PATH} fill="var(--pokat-mascot-eye)" />
+          </g>
+          <g
+            className={`pokat-mascot-eye-r ${eyesBlink ? 'pokat-e-blink' : ''}`}
+            style={{ transformOrigin: '79px 57px' }}
+          >
+            <path d={MASCOT_RIGHT_EYE_PATH} fill="var(--pokat-mascot-eye)" />
+          </g>
+        </g>
+      </g>
     </svg>
   );
 };

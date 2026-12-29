@@ -41,8 +41,13 @@ fn default_workspace() -> String {
 pub fn default_settings() -> Value {
     let hw = detect_hardware_profile();
     json!({
-        "provider": "ollama",
+        "provider": "local",
         "providers": {
+            "local": {
+                "apiKey": "",
+                "baseUrl": "http://127.0.0.1:11435",
+                "model": hw.recommended_model
+            },
             "ollama": {
                 "apiKey": "",
                 "baseUrl": "http://127.0.0.1:11434",
@@ -69,6 +74,12 @@ pub fn default_settings() -> Value {
         "launchAtLogin": false,
         "autoCheckUpdates": true,
         "updateFeedUrl": "",
+        "remoteEnabled": true,
+        "remoteAllowControl": true,
+        "remotePort": 17890,
+        "remotePin": "",
+        "remoteToken": "",
+        "localStorageDir": hw.recommended_storage_dir,
         "ollamaStorageDir": hw.recommended_storage_dir,
         "approvalMode": "smart",
         "reasoningEffort": "medium",
@@ -110,8 +121,9 @@ pub fn load_settings() -> Value {
             }
         }
 
-        // Migrate unconfigured old Gemini default to hardware-matched Local Ollama automatically
-        let cur_prov = base_obj.get("provider").and_then(|v| v.as_str()).unwrap_or("ollama");
+        // Migrate unconfigured old Gemini default to hardware-matched built-in local engine automatically
+        // (Preserve existing "ollama" users untouched for conflict-free coexistence)
+        let cur_prov = base_obj.get("provider").and_then(|v| v.as_str()).unwrap_or("local");
         let gemini_key = base_obj
             .get("providers")
             .and_then(|p| p.get("gemini"))
@@ -119,10 +131,10 @@ pub fn load_settings() -> Value {
             .and_then(|k| k.as_str())
             .unwrap_or("");
         if cur_prov == "gemini" && gemini_key.trim().is_empty() {
-            base_obj.insert("provider".to_string(), json!("ollama"));
+            base_obj.insert("provider".to_string(), json!("local"));
         }
 
-        // Upgrade legacy unpulled qwen2.5vl:7b placeholder to hardware-matched qwen3-vl recommendation
+        // Upgrade legacy unpulled qwen2.5vl:7b placeholder to hardware-matched recommendation
         if let Some(ol) = base_obj
             .get_mut("providers")
             .and_then(|p| p.get_mut("ollama"))
@@ -134,6 +146,21 @@ pub fn load_settings() -> Value {
             }
         }
 
+        if let Some(lc) = base_obj
+            .get_mut("providers")
+            .and_then(|p| p.get_mut("local"))
+            .and_then(|o| o.as_object_mut())
+        {
+            let cur_m = lc.get("model").and_then(|m| m.as_str()).unwrap_or("");
+            if cur_m.is_empty() {
+                lc.insert("model".to_string(), json!(hw.recommended_model));
+            }
+            let cur_u = lc.get("baseUrl").and_then(|m| m.as_str()).unwrap_or("");
+            if cur_u.is_empty() || cur_u.contains(":11434") {
+                lc.insert("baseUrl".to_string(), json!("http://127.0.0.1:11435"));
+            }
+        }
+
         let storage_dir = base_obj
             .get("ollamaStorageDir")
             .and_then(|v| v.as_str())
@@ -142,12 +169,42 @@ pub fn load_settings() -> Value {
             base_obj.insert("ollamaStorageDir".to_string(), json!(hw.recommended_storage_dir));
         }
 
+        let local_storage_dir = base_obj
+            .get("localStorageDir")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if local_storage_dir.is_empty() {
+            let fallback = base_obj
+                .get("ollamaStorageDir")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&hw.recommended_storage_dir)
+                .to_string();
+            base_obj.insert("localStorageDir".to_string(), json!(fallback));
+        }
+
         let ws = base_obj
             .get("workspaceDir")
             .and_then(|v| v.as_str())
             .unwrap_or("");
         if ws.is_empty() || !std::path::Path::new(ws).exists() {
             base_obj.insert("workspaceDir".to_string(), json!(default_workspace()));
+        }
+
+        // Persist a stable 6-digit pairing PIN and 32-hex Bearer token on first run
+        let mut dirty_remote = false;
+        let cur_pin = base_obj.get("remotePin").and_then(|v| v.as_str()).unwrap_or("");
+        if cur_pin.len() != 6 || !cur_pin.chars().all(|c| c.is_ascii_digit()) {
+            base_obj.insert("remotePin".to_string(), json!(crate::remote::generate_pin_6()));
+            dirty_remote = true;
+        }
+        let cur_tok = base_obj.get("remoteToken").and_then(|v| v.as_str()).unwrap_or("");
+        if cur_tok.len() < 16 {
+            base_obj.insert("remoteToken".to_string(), json!(crate::remote::generate_token_32()));
+            dirty_remote = true;
+        }
+        if dirty_remote {
+            let _ = write_json("settings.json", &json!(base_obj));
         }
     }
     base

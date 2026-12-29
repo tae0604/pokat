@@ -1347,9 +1347,262 @@ async fn call_openai_compat(app: Option<&AppHandle>, req: &LLMChatRequest) -> Re
     })
 }
 
+pub fn map_local_llama_thinking(effort: Option<&str>) -> (bool, &'static str, i64, i64) {
+    match effort {
+        Some("instant") | Some("light") => (false, "none", 0, 2048),
+        Some("low") => (true, "low", 512, 3072),
+        Some("high") => (true, "high", 4096, 8192),
+        Some("medium") | _ => (true, "medium", 2048, 6144),
+    }
+}
+
+pub fn build_local_llama_payload(
+    model: &str,
+    system_prompt: &str,
+    messages: &[ChatMessage],
+    tools: &[ToolSchema],
+    temperature: f64,
+    reasoning_effort: Option<&str>,
+    strip_images: bool,
+) -> Value {
+    let spec = crate::pebble::find_pebble_spec(model);
+    let effective_sys = if let Some(sp) = spec {
+        if system_prompt.contains(sp.display_name) {
+            system_prompt.to_string()
+        } else {
+            format!("{}\n\n{system_prompt}", crate::pebble::build_pebble_system_prompt(sp))
+        }
+    } else {
+        system_prompt.to_string()
+    };
+
+    let clean_msgs: Vec<ChatMessage>;
+    let msg_slice = if strip_images {
+        clean_msgs = messages
+            .iter()
+            .map(|m| {
+                let mut cloned = m.clone();
+                cloned.image_base64 = None;
+                if let Some(trs) = cloned.tool_results.as_mut() {
+                    for tr in trs {
+                        tr.image_base64 = None;
+                    }
+                }
+                cloned
+            })
+            .collect();
+        &clean_msgs
+    } else {
+        messages
+    };
+
+    let eff_temp = spec.map(|s| s.temperature).unwrap_or(temperature);
+    let mut payload = build_openai_payload(model, &effective_sys, msg_slice, tools, eff_temp);
+    let (enable_thinking, effort_str, reasoning_budget, max_tokens) =
+        map_local_llama_thinking(reasoning_effort);
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("stream".to_string(), json!(true));
+        obj.insert("max_tokens".to_string(), json!(max_tokens));
+        obj.insert("reasoning_effort".to_string(), json!(effort_str));
+        obj.insert("reasoning_budget_tokens".to_string(), json!(reasoning_budget));
+        obj.insert(
+            "chat_template_kwargs".to_string(),
+            json!({ "enable_thinking": enable_thinking }),
+        );
+        if let Some(sp) = spec {
+            obj.insert("top_p".to_string(), json!(sp.top_p));
+            obj.insert("repeat_penalty".to_string(), json!(sp.repeat_penalty));
+        }
+    }
+    payload
+}
+
+async fn consume_openai_sse_response(
+    app: Option<&AppHandle>,
+    req_id: Option<&str>,
+    fallback_model: &str,
+    res: reqwest::Response,
+) -> Result<LLMChatResponse, String> {
+    let mut content = String::new();
+    let mut thinking_buf = String::new();
+    let mut partial_calls: BTreeMap<usize, PartialToolCall> = BTreeMap::new();
+    let mut finish_reason: Option<String> = None;
+    let mut model_used = fallback_model.to_string();
+    let mut buf = String::new();
+
+    let mut stream = res.bytes_stream();
+    while let Some(chunk_res) = stream.next().await {
+        if LLM_CANCEL_FLAG.load(Ordering::SeqCst) {
+            finish_reason = Some("cancelled".to_string());
+            break;
+        }
+        let chunk = chunk_res.map_err(|e| format!("스트림 수신 오류: {e}"))?;
+        buf.push_str(&String::from_utf8_lossy(&chunk));
+
+        while let Some(nl) = buf.find('\n') {
+            let line = buf[..nl].trim().to_string();
+            buf = buf[nl + 1..].to_string();
+            if let Some(data) = line.strip_prefix("data:") {
+                let json_str = data.trim();
+                if json_str.is_empty() || json_str == "[DONE]" {
+                    continue;
+                }
+                if let Ok(v) = serde_json::from_str::<Value>(json_str) {
+                    if let Some(m) = v["model"].as_str() {
+                        if !m.is_empty() {
+                            model_used = m.to_string();
+                        }
+                    }
+                    let choice = &v["choices"][0];
+                    if let Some(fr) = choice["finish_reason"].as_str() {
+                        finish_reason = Some(fr.to_string());
+                    }
+                    let delta = &choice["delta"];
+                    if let Some(rtxt) = delta["reasoning"]
+                        .as_str()
+                        .or_else(|| delta["reasoning_content"].as_str())
+                    {
+                        thinking_buf.push_str(rtxt);
+                        emit_thinking(app, req_id, rtxt);
+                    }
+                    if let Some(txt) = delta["content"].as_str() {
+                        content.push_str(txt);
+                        emit_delta(app, req_id, txt);
+                    }
+                    if let Some(tcs) = delta["tool_calls"].as_array() {
+                        for (pos, tc) in tcs.iter().enumerate() {
+                            let idx = tc["index"].as_u64().map(|n| n as usize).unwrap_or(pos);
+                            let entry = partial_calls.entry(idx).or_default();
+                            if let Some(id) = tc["id"].as_str() {
+                                if !id.is_empty() {
+                                    entry.id = id.to_string();
+                                }
+                            }
+                            if let Some(nm) = tc["function"]["name"].as_str() {
+                                entry.name.push_str(nm);
+                            }
+                            match &tc["function"]["arguments"] {
+                                Value::String(ag) => entry.args_buf.push_str(ag),
+                                Value::Object(_) => {
+                                    if let Ok(s) = serde_json::to_string(&tc["function"]["arguments"]) {
+                                        entry.args_buf = s;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let tool_calls: Vec<ToolCall> = partial_calls
+        .into_iter()
+        .filter(|(_, p)| !p.name.is_empty())
+        .map(|(idx, p)| {
+            let args = serde_json::from_str::<Value>(&p.args_buf).unwrap_or_else(|_| json!({}));
+            ToolCall {
+                id: if p.id.is_empty() { make_call_id(idx) } else { p.id },
+                name: p.name,
+                args,
+                thought_signature: None,
+            }
+        })
+        .collect();
+
+    let thinking = {
+        let t = thinking_buf.trim();
+        if t.is_empty() {
+            None
+        } else {
+            Some(t.to_string())
+        }
+    };
+
+    Ok(LLMChatResponse {
+        content: content.trim().to_string(),
+        tool_calls,
+        model_used,
+        raw_finish_reason: finish_reason,
+        thinking,
+    })
+}
+
+async fn call_local_llama(
+    app: Option<&AppHandle>,
+    req: &LLMChatRequest,
+) -> Result<LLMChatResponse, String> {
+    let model = if req.config.model.trim().is_empty() {
+        "pebble-pro"
+    } else {
+        req.config.model.trim()
+    };
+    let storage_root = crate::local_engine::resolve_storage_root(None);
+    let base_url = crate::local_engine::ensure_server_running_for_model(&storage_root, model).await?;
+    let url = format!("{base_url}/v1/chat/completions");
+    let client = http_client()?;
+
+    let payload = build_local_llama_payload(
+        model,
+        &req.system_prompt,
+        &req.messages,
+        &req.tools,
+        req.temperature.unwrap_or(0.2),
+        req.reasoning_effort.as_deref(),
+        false,
+    );
+
+    let mut res = client
+        .post(&url)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("Pokat 내장 AI 엔진 요청 실패: {e}"))?;
+
+    if !res.status().is_success() {
+        let status = res.status();
+        let raw = res.text().await.unwrap_or_default();
+        let lower = raw.to_lowercase();
+        if status.as_u16() == 400
+            && (lower.contains("image") || lower.contains("multimodal") || lower.contains("mmproj"))
+        {
+            let retry_payload = build_local_llama_payload(
+                model,
+                &req.system_prompt,
+                &req.messages,
+                &req.tools,
+                req.temperature.unwrap_or(0.2),
+                req.reasoning_effort.as_deref(),
+                true,
+            );
+            res = client
+                .post(&url)
+                .json(&retry_payload)
+                .send()
+                .await
+                .map_err(|e| format!("Pokat 내장 AI 엔진 재시도 실패: {e}"))?;
+            if !res.status().is_success() {
+                let r2 = res.text().await.unwrap_or_default();
+                return Err(format!("내장 AI 오류: {r2}"));
+            }
+        } else {
+            let msg = serde_json::from_str::<Value>(&raw)
+                .ok()
+                .and_then(|v| v["error"]["message"].as_str().map(String::from))
+                .unwrap_or(raw);
+            return Err(format!("내장 AI 오류 ({status}): {msg}"));
+        }
+    }
+
+    consume_openai_sse_response(app, req.request_id.as_deref(), model, res).await
+}
+
 pub async fn llm_chat(app: Option<&AppHandle>, req: LLMChatRequest) -> Result<LLMChatResponse, String> {
     LLM_CANCEL_FLAG.store(false, Ordering::SeqCst);
-    if req.provider == "gemini" {
+    if req.provider == "local" {
+        call_local_llama(app, &req).await
+    } else if req.provider == "gemini" {
         call_gemini(app, &req).await
     } else if req.provider == "ollama" {
         call_ollama_native(app, &req).await
@@ -1361,6 +1614,10 @@ pub async fn llm_chat(app: Option<&AppHandle>, req: LLMChatRequest) -> Result<LL
 pub async fn list_models(provider: &str, base_url: &str, api_key: Option<&str>) -> Result<Vec<String>, String> {
     let client = http_client()?;
     match provider {
+        "local" => {
+            let root = crate::local_engine::resolve_storage_root(None);
+            Ok(crate::local_engine::list_installed_models(&root))
+        }
         "ollama" => {
             let clean = strip_slash(if base_url.trim().is_empty() {
                 "http://127.0.0.1:11434"
@@ -1485,6 +1742,23 @@ pub async fn list_models(provider: &str, base_url: &str, api_key: Option<&str>) 
 }
 
 pub async fn test_connection(provider: String, config: ProviderConfig) -> ConnectionTestResult {
+    if provider == "local" {
+        let st = crate::local_engine::get_local_engine_status().await;
+        let msg = if st.installed_models.is_empty() {
+            "Pokat 내장 AI 엔진 준비 대기 중 - 모델을 1클릭 설치하세요.".to_string()
+        } else {
+            format!(
+                "Pokat 내장 AI 준비됨 ({}) - {}개 모델 설치됨",
+                st.backend,
+                st.installed_models.len()
+            )
+        };
+        return ConnectionTestResult {
+            ok: st.engine_installed || !st.installed_models.is_empty(),
+            message: msg,
+            models: Some(st.installed_models),
+        };
+    }
     if provider == "ollama" || provider == "lmstudio" {
         return match list_models(&provider, &config.base_url, Some(&config.api_key)).await {
             Ok(models) => {
@@ -1546,6 +1820,30 @@ pub async fn test_connection(provider: String, config: ProviderConfig) -> Connec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_llama_payload_sets_thinking_budget_and_pebble_prompt() {
+        let msgs = vec![ChatMessage {
+            id: "u1".into(),
+            role: "user".into(),
+            content: "안녕".into(),
+            image_base64: None,
+            image_mime_type: None,
+            tool_calls: None,
+            tool_results: None,
+        }];
+        let p_inst = build_local_llama_payload("pebble-pro", "base sys", &msgs, &[], 0.2, Some("instant"), false);
+        assert_eq!(p_inst["chat_template_kwargs"]["enable_thinking"].as_bool(), Some(false));
+        assert_eq!(p_inst["reasoning_effort"].as_str(), Some("none"));
+        assert_eq!(p_inst["reasoning_budget_tokens"].as_i64(), Some(0));
+        assert!(p_inst["messages"][0]["content"].as_str().unwrap_or("").contains("Pebble 1.0 Pro"));
+
+        let p_high = build_local_llama_payload("pebble-ultra", "base sys", &msgs, &[], 0.2, Some("high"), false);
+        assert_eq!(p_high["chat_template_kwargs"]["enable_thinking"].as_bool(), Some(true));
+        assert_eq!(p_high["reasoning_effort"].as_str(), Some("high"));
+        assert_eq!(p_high["reasoning_budget_tokens"].as_i64(), Some(4096));
+        assert!(p_high["messages"][0]["content"].as_str().unwrap_or("").contains("Pebble 1.0 Ultra"));
+    }
 
     #[test]
     fn gemini_payload_preserves_thought_signature() {

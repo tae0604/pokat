@@ -20,7 +20,7 @@ fn main() {
                 .join("release")
                 .join("bundle")
                 .join("nsis")
-                .join("Pokat_1.0.0_x64-nsis-core.exe")
+                .join("Pokat_1.1.0_x64-nsis-core.exe")
         });
 
     if payload_path.exists() {
@@ -49,14 +49,14 @@ fn main() {
         res.set("ProductName", "Pokat");
         res.set("FileDescription", "Pokat 설치 프로그램");
         res.set("CompanyName", "Pokat");
-        res.set("OriginalFilename", "Pokat_1.0.0_x64-setup.exe");
+        res.set("OriginalFilename", "Pokat_1.1.0_x64-setup.exe");
         res.set("InternalName", "pokat-setup");
-        res.set("ProductVersion", "1.0.0");
-        res.set("FileVersion", "1.0.0");
+        res.set("ProductVersion", "1.1.0");
+        res.set("FileVersion", "1.1.0");
         res.set_manifest(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="1.0.0.0" processorArchitecture="amd64" name="Pokat.Setup" type="win32"/>
+  <assemblyIdentity version="1.1.0.0" processorArchitecture="amd64" name="Pokat.Setup" type="win32"/>
   <description>Pokat Setup</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>

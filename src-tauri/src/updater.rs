@@ -627,6 +627,7 @@ pub async fn download_and_install_update(
         },
     );
 
+    crate::local_engine::stop_local_engine();
     overlay::shutdown();
     terminal::kill_all_terminal_runs();
     spawn_windows_installer_or_self_swap(&file_path)?;

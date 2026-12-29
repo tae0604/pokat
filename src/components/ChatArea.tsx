@@ -25,6 +25,7 @@ import type {
   ApprovalRequest,
   ChatMessage,
   HardwareProfile,
+  LocalEngineStatus,
   OllamaProgressEvent,
   OllamaStatus,
   PokatSettings,
@@ -44,7 +45,7 @@ import { renderSafeMarkdown } from '../utils/markdown';
 import { ApprovalCard } from './ApprovalCard';
 import { EffortSlider } from './EffortSlider';
 import { isPebbleWordmarkModel, PebbleModelWordmark } from './PebbleWordmark';
-import { PokatMascot } from './PokatMascot';
+import { PokatMascot, type MascotState } from './PokatMascot';
 import { TurnActivity, type ActivityStep } from './TurnActivity';
 
 declare global {
@@ -59,6 +60,7 @@ interface ChatAreaProps {
   status: AgentStatusPayload;
   settings: PokatSettings;
   hardware: HardwareProfile | null;
+  localEngineStatus: LocalEngineStatus | null;
   ollamaStatus: OllamaStatus | null;
   ollamaProgress: OllamaProgressEvent | null;
   pendingApproval: ApprovalRequest | null;
@@ -69,6 +71,8 @@ interface ChatAreaProps {
   onToggleComputerUse: () => void;
   onToggleWebSearch: () => void;
   onSelectProvider: (provider: ProviderId) => void;
+  onSelectLocalModel: (model: string) => void;
+  onStartLocalBootstrap: (model?: string) => void;
   onSelectOllamaModel: (model: string) => void;
   onSelectReasoningEffort: (effort: ReasoningEffort) => void;
   onSelectApprovalMode: (mode: ApprovalMode) => void;
@@ -85,35 +89,49 @@ const OTHER_PROVIDERS: ProviderId[] = ['lmstudio', 'gemini', 'openai'];
 const PRESET_OLLAMA_MODELS = ['pebble-lite', 'pebble-pro', 'pebble-ultra'];
 
 const PokatHomeLogo: React.FC = () => (
-  <div className="pokat-home-lockup flex items-center gap-3.5 select-none" aria-label="Pokat">
-    <svg viewBox="0 0 133 116" width={46} height={40} fill="none" aria-hidden="true">
-      <defs>
-        <mask id="pokat-home-eyes-cutout">
-          <rect x="0" y="0" width="133" height="116" fill="white" />
-          <path
-            d="M53.2357 51.4191C51.4677 51.5907 50.1733 53.1627 50.3447 54.9307L51.2486 64.2443C51.4203 66.0125 52.993 67.3069 54.7612 67.1353C56.5292 66.9636 57.8238 65.3909 57.6521 63.6228L56.7482 54.3091C56.5763 52.5413 55.0037 51.2476 53.2357 51.4191Z"
-            fill="black"
-          />
-          <path
-            d="M78.2656 48.9897C76.4978 49.1616 75.2041 50.7333 75.3755 52.5012L76.2795 61.8148C76.4511 63.5828 78.023 64.8773 79.791 64.7059C81.5591 64.5343 82.8536 62.9616 82.682 61.1934L81.778 51.8798C81.6062 50.1118 80.0336 48.8181 78.2656 48.9897Z"
-            fill="black"
-          />
-        </mask>
-      </defs>
+  <svg
+    viewBox="0 0 418 116"
+    width={166}
+    height={46}
+    fill="none"
+    aria-label="Pokat"
+    className="pokat-home-lockup select-none overflow-visible"
+  >
+    <defs>
+      <mask id="pokat-home-eyes-cutout">
+        <rect x="0" y="0" width="133" height="116" fill="white" />
+        <path
+          d="M53.2357 51.4191C51.4677 51.5907 50.1733 53.1627 50.3447 54.9307L51.2486 64.2443C51.4203 66.0125 52.993 67.3069 54.7612 67.1353C56.5292 66.9636 57.8238 65.3909 57.6521 63.6228L56.7482 54.3091C56.5763 52.5413 55.0037 51.2476 53.2357 51.4191Z"
+          fill="black"
+          className="pokat-mascot-eye-l pokat-e-blink"
+          style={{ transformOrigin: '54px 59px' }}
+        />
+        <path
+          d="M78.2656 48.9897C76.4978 49.1616 75.2041 50.7333 75.3755 52.5012L76.2795 61.8148C76.4511 63.5828 78.023 64.8773 79.791 64.7059C81.5591 64.5343 82.8536 62.9616 82.682 61.1934L81.778 51.8798C81.6062 50.1118 80.0336 48.8181 78.2656 48.9897Z"
+          fill="black"
+          className="pokat-mascot-eye-r pokat-e-blink"
+          style={{ transformOrigin: '79px 57px' }}
+        />
+      </mask>
+    </defs>
+    <g
+      className="pokat-mascot-body pokat-m-float"
+      style={{ transformOrigin: '66.5px 60px' }}
+    >
       <path
         d="M61.4573 5.96501C89.9798 3.19681 110.002 21.8188 115.811 45.3456C124.056 51.5963 130.199 60.4012 129.357 69.8842C129.097 79.3105 121.455 85.34 113.492 81.9998C109.779 98.2247 98.4597 108.725 84.9022 108.278C78.4428 108.318 75.2494 105.69 71.1749 106.085C67.1003 106.481 64.472 109.674 58.1256 110.877C44.9069 113.923 31.7789 105.796 25.0146 90.5874C17.8429 95.3965 9.18534 90.949 7.11704 81.7487C4.46682 72.6048 8.80137 62.7828 15.6905 55.0633C16.8667 30.8584 32.9346 8.73341 61.4573 5.96501Z"
         fill="#FFFFFF"
         mask="url(#pokat-home-eyes-cutout)"
       />
-    </svg>
-    <svg viewBox="0 0 272 85" height={34} fill="none" aria-hidden="true">
+    </g>
+    <g transform="translate(146, 15.5)">
       <path d="M53.9368 28.5981C53.9368 32.6079 53.012 36.3907 51.1623 39.9466C49.3126 43.5024 46.3531 46.4152 42.2838 48.6849C38.2145 50.879 32.9984 51.976 26.6355 51.976H12.6518V83.9786H0V5.1068H26.6355C32.5545 5.1068 37.5486 6.16599 41.6179 8.28437C45.7612 10.3271 48.8317 13.1264 50.8294 16.6822C52.901 20.2381 53.9368 24.2101 53.9368 28.5981ZM26.6355 41.4219C31.4447 41.4219 35.033 40.3249 37.4006 38.1308C39.7682 35.8611 40.952 32.6836 40.952 28.5981C40.952 19.9733 36.1799 15.6609 26.6355 15.6609H12.6518V41.4219H26.6355Z" fill="#FFFFFF" />
       <path d="M84.7592 85C78.9882 85 73.7721 83.676 69.1109 81.028C64.4497 78.3044 60.7873 74.5216 58.1238 69.6796C55.4602 64.7619 54.1284 59.0877 54.1284 52.6569C54.1284 46.3017 55.4972 40.6653 58.2347 35.7477C60.9723 30.83 64.7086 27.0472 69.4438 24.3992C74.179 21.7512 79.4691 20.4272 85.3141 20.4272C91.1591 20.4272 96.4492 21.7512 101.184 24.3992C105.92 27.0472 109.656 30.83 112.394 35.7477C115.131 40.6653 116.5 46.3017 116.5 52.6569C116.5 59.012 115.094 64.6484 112.283 69.5661C109.471 74.4838 105.624 78.3044 100.741 81.028C95.9313 83.676 90.6042 85 84.7592 85ZM84.7592 73.765C88.0147 73.765 91.0482 72.9706 93.8597 71.3818C96.7452 69.7931 99.0758 67.4099 100.852 64.2323C102.627 61.0547 103.515 57.1963 103.515 52.6569C103.515 48.1175 102.664 44.2968 100.962 41.1949C99.2608 38.0174 97.0042 35.6342 94.1926 34.0454C91.3811 32.4566 88.3476 31.6622 85.0922 31.6622C81.8367 31.6622 78.8032 32.4566 75.9917 34.0454C73.2542 35.6342 71.0716 38.0174 69.4438 41.1949C67.8161 44.2968 67.0023 48.1175 67.0023 52.6569C67.0023 59.3903 68.667 64.6106 71.9964 68.3178C75.3998 71.9493 79.6541 73.765 84.7592 73.765Z" fill="#FFFFFF" />
       <path d="M145.432 52.7704L173.621 83.9786H156.53L133.89 57.0828V83.9786H121.238V0H133.89V48.7984L156.086 21.4486H173.621L145.432 52.7704Z" fill="#FFFFFF" />
       <path d="M170.704 52.4299C170.704 46.1504 171.962 40.5897 174.477 35.7477C177.067 30.9057 180.544 27.1607 184.909 24.5127C189.349 21.7891 194.232 20.4272 199.559 20.4272C204.368 20.4272 208.548 21.4108 212.1 23.3778C215.725 25.2692 218.611 27.6524 220.756 30.5274V21.4486H233.519V83.9786H220.756V74.6729C218.611 77.6235 215.688 80.0823 211.989 82.0494C208.289 84.0165 204.072 85 199.337 85C194.084 85 189.275 83.6382 184.909 80.9146C180.544 78.1153 177.067 74.2568 174.477 69.3391C171.962 64.3458 170.704 58.7094 170.704 52.4299ZM220.756 52.6569C220.756 48.3445 219.868 44.5995 218.093 41.4219C216.391 38.2443 214.134 35.8233 211.323 34.1589C208.511 32.4944 205.478 31.6622 202.222 31.6622C198.967 31.6622 195.933 32.4944 193.122 34.1589C190.31 35.7477 188.017 38.1308 186.241 41.3084C184.539 44.4103 183.689 48.1175 183.689 52.4299C183.689 56.7423 184.539 60.5251 186.241 63.7784C188.017 67.0316 190.31 69.5283 193.122 71.2684C196.007 72.9328 199.041 73.765 202.222 73.765C205.478 73.765 208.511 72.9328 211.323 71.2684C214.134 69.6039 216.391 67.1829 218.093 64.0053C219.868 60.7521 220.756 56.9693 220.756 52.6569Z" fill="#FFFFFF" />
       <path d="M257.129 32.0027V66.6155C257.129 68.9608 257.646 70.6631 258.682 71.7223C259.792 72.7058 261.642 73.1976 264.231 73.1976H272V83.9786H262.012C256.315 83.9786 251.949 82.6168 248.916 79.8932C245.882 77.1696 244.366 72.7437 244.366 66.6155V32.0027H237.152V21.4486H244.366V5.9012H257.129V21.4486H272V32.0027H257.129Z" fill="#FFFFFF" />
-    </svg>
-  </div>
+    </g>
+  </svg>
 );
 
 const APPROVAL_ITEMS: Array<{
@@ -262,6 +280,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   messages,
   status,
   settings,
+  localEngineStatus,
   ollamaStatus,
   ollamaProgress,
   pendingApproval,
@@ -272,6 +291,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onToggleComputerUse,
   onToggleWebSearch,
   onSelectProvider,
+  onSelectLocalModel,
+  onStartLocalBootstrap,
   onSelectOllamaModel,
   onSelectReasoningEffort,
   onSelectApprovalMode,
@@ -319,17 +340,28 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         ollamaProgress.phase === 'pulling_model'),
   );
 
-  const activeModelInstalled = Boolean(
-    ollamaStatus?.running &&
-      ollamaStatus.installedModels.some((m) => {
-        const ml = m.toLowerCase();
-        const tl = currentModel.toLowerCase();
-        return ml === tl || ml === `${tl}:latest` || ml.replace(/:latest$/, '') === tl;
-      }),
-  );
-
+  const installedLocal = localEngineStatus?.installedModels ?? [];
+  const localChoices = dedupeOllamaModels(PRESET_OLLAMA_MODELS, installedLocal);
   const installedOllama = ollamaStatus?.installedModels ?? [];
-  const ollamaChoices = dedupeOllamaModels(PRESET_OLLAMA_MODELS, installedOllama);
+  const ollamaChoices =
+    ollamaStatus?.running || settings.provider === 'ollama'
+      ? dedupeOllamaModels([], installedOllama)
+      : [];
+
+  const activeModelInstalled =
+    settings.provider === 'local'
+      ? installedLocal.some(
+          (m) => normalizeModelId(m) === normalizeModelId(currentModel),
+        )
+      : Boolean(
+          ollamaStatus?.running &&
+            installedOllama.some((m) => {
+              const ml = m.toLowerCase();
+              const tl = currentModel.toLowerCase();
+              return ml === tl || ml === `${tl}:latest` || ml.replace(/:latest$/, '') === tl;
+            }),
+        );
+
   const currentModelLabel = formatModelDisplayName(currentModel);
 
   const turns = useMemo(() => groupMessagesIntoTurns(messages), [messages]);
@@ -487,8 +519,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       <div
         className={
           isHome
-            ? 'max-w-[660px] w-full mx-auto rounded-[28px] border border-white/85 dark:border-white/10 bg-white/88 dark:bg-base-900/82 backdrop-blur-xl shadow-[0_14px_42px_-12px_rgba(0,90,210,0.18)] dark:shadow-[0_14px_42px_-10px_rgba(0,0,0,0.5)] px-5 pt-4 pb-3 min-h-[104px] flex flex-col justify-between transition-[border-color,box-shadow] duration-150 focus-within:bg-white/95 dark:focus-within:bg-base-900/90'
-            : 'max-w-[740px] w-full mx-auto rounded-3xl border border-base-200/85 dark:border-base-800/80 bg-base-0 dark:bg-base-850/65 shadow-[0_2px_10px_rgba(0,0,0,0.03),0_8px_28px_-8px_rgba(0,0,0,0.07)] dark:shadow-[0_8px_28px_-6px_rgba(0,0,0,0.4)] px-3.5 pt-3 pb-2 transition-[border-color,box-shadow] duration-150 focus-within:border-base-300 dark:focus-within:border-base-700'
+            ? 'relative z-30 max-w-[660px] w-full mx-auto rounded-[28px] border border-white/85 dark:border-white/10 bg-white/88 dark:bg-base-900/82 backdrop-blur-xl shadow-[0_14px_42px_-12px_rgba(0,90,210,0.18)] dark:shadow-[0_14px_42px_-10px_rgba(0,0,0,0.5)] px-5 pt-4 pb-3 min-h-[104px] flex flex-col justify-between transition-[border-color,box-shadow] duration-150 focus-within:bg-white/95 dark:focus-within:bg-base-900/90'
+            : 'relative z-20 max-w-[740px] w-full mx-auto rounded-3xl border border-base-200/85 dark:border-base-800/80 bg-base-0 dark:bg-base-850/65 shadow-[0_2px_10px_rgba(0,0,0,0.03),0_8px_28px_-8px_rgba(0,0,0,0.07)] dark:shadow-[0_8px_28px_-6px_rgba(0,0,0,0.4)] px-3.5 pt-3 pb-2 transition-[border-color,box-shadow] duration-150 focus-within:border-base-300 dark:focus-within:border-base-700'
         }
       >
         {attached && (
@@ -705,7 +737,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 }`}
               >
                 <span className="inline-flex items-baseline gap-1.5 leading-none">
-                  {settings.provider === 'ollama' && isPebbleWordmarkModel(currentModel) ? (
+                  {(settings.provider === 'local' || settings.provider === 'ollama') &&
+                  isPebbleWordmarkModel(currentModel) ? (
                     <PebbleModelWordmark modelId={currentModel} fontSize={12} align="baseline" />
                   ) : (
                     <span className="font-medium text-base-800 dark:text-base-200 truncate max-w-[180px] leading-none">
@@ -756,69 +789,111 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                           모델 선택
                         </span>
                       </div>
-                      {ollamaChoices.map((m) => {
-                        const selected =
-                          settings.provider === 'ollama' &&
-                          normalizeModelId(currentModel) === normalizeModelId(m);
-                        return (
-                          <button
-                            key={m}
-                            type="button"
-                            onClick={() => {
-                              onSelectOllamaModel(m);
-                              setEffortView('slider');
-                              setEffortOpen(false);
-                            }}
-                            className={`w-full px-2 py-1.5 rounded-xl flex items-center justify-between text-xs transition-colors text-left ${
-                              selected
-                                ? 'bg-base-100 dark:bg-base-800 font-medium text-base-900 dark:text-base-0'
-                                : 'text-base-700 dark:text-base-300 hover:bg-base-50 dark:hover:bg-base-800/60'
-                            }`}
-                          >
-                            <span className="truncate">{formatModelDisplayName(m)}</span>
-                            {selected && <Check size={12} className="text-brand shrink-0" aria-hidden="true" />}
-                          </button>
-                        );
-                      })}
-                      <div className="my-1 border-t border-base-100 dark:border-base-800" />
-                      {OTHER_PROVIDERS.map((pid) => {
-                        const selected = settings.provider === pid;
-                        return (
-                          <button
-                            key={pid}
-                            type="button"
-                            onClick={() => {
-                              onSelectProvider(pid);
-                              setEffortView('slider');
-                              setEffortOpen(false);
-                            }}
-                            className={`w-full px-2 py-1.5 rounded-xl flex items-center justify-between text-xs transition-colors text-left ${
-                              selected
-                                ? 'bg-base-100 dark:bg-base-800 font-medium text-base-900 dark:text-base-0'
-                                : 'text-base-700 dark:text-base-300 hover:bg-base-50 dark:hover:bg-base-800/60'
-                            }`}
-                          >
-                            <span>{PROVIDER_META[pid].shortName}</span>
-                            {selected && <Check size={12} className="text-brand shrink-0" aria-hidden="true" />}
-                          </button>
-                        );
-                      })}
-                      {settings.provider === 'ollama' && !activeModelInstalled && (
-                        <>
-                          <div className="my-1 border-t border-base-100 dark:border-base-800" />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEffortOpen(false);
-                              setEffortView('slider');
-                              onStartBootstrap(currentModel);
-                            }}
-                            className="w-full px-2 py-1.5 rounded-xl text-xs font-medium text-brand hover:bg-brand/10 text-left"
-                          >
-                            {currentModel} 설치
-                          </button>
-                        </>
-                      )}
+                      <div className="max-h-[min(240px,calc(100vh-220px))] overflow-y-auto space-y-0.5 pr-0.5">
+                        <div className="px-2 pt-1 pb-0.5 text-[10.5px] font-medium text-base-400">
+                          Pokat 내장 AI
+                        </div>
+                        {localChoices.map((m) => {
+                          const selected =
+                            settings.provider === 'local' &&
+                            normalizeModelId(currentModel) === normalizeModelId(m);
+                          return (
+                            <button
+                              key={`local_${m}`}
+                              type="button"
+                              onClick={() => {
+                                onSelectLocalModel(m);
+                                setEffortView('slider');
+                                setEffortOpen(false);
+                              }}
+                              className={`w-full px-2 py-1.5 rounded-xl flex items-center justify-between text-xs transition-colors text-left ${
+                                selected
+                                  ? 'bg-base-100 dark:bg-base-800 font-medium text-base-900 dark:text-base-0'
+                                  : 'text-base-700 dark:text-base-300 hover:bg-base-50 dark:hover:bg-base-800/60'
+                              }`}
+                            >
+                              <span className="truncate">{formatModelDisplayName(m)}</span>
+                              {selected && <Check size={12} className="text-brand shrink-0" aria-hidden="true" />}
+                            </button>
+                          );
+                        })}
+                        {ollamaChoices.length > 0 && (
+                          <>
+                            <div className="my-1 border-t border-base-100 dark:border-base-800" />
+                            <div className="px-2 pt-0.5 pb-0.5 text-[10.5px] font-medium text-base-400">
+                              Ollama
+                            </div>
+                            {ollamaChoices.map((m) => {
+                              const selected =
+                                settings.provider === 'ollama' &&
+                                normalizeModelId(currentModel) === normalizeModelId(m);
+                              return (
+                                <button
+                                  key={`ollama_${m}`}
+                                  type="button"
+                                  onClick={() => {
+                                    onSelectOllamaModel(m);
+                                    setEffortView('slider');
+                                    setEffortOpen(false);
+                                  }}
+                                  className={`w-full px-2 py-1.5 rounded-xl flex items-center justify-between text-xs transition-colors text-left ${
+                                    selected
+                                      ? 'bg-base-100 dark:bg-base-800 font-medium text-base-900 dark:text-base-0'
+                                      : 'text-base-700 dark:text-base-300 hover:bg-base-50 dark:hover:bg-base-800/60'
+                                  }`}
+                                >
+                                  <span className="truncate">{formatModelDisplayName(m)}</span>
+                                  {selected && <Check size={12} className="text-brand shrink-0" aria-hidden="true" />}
+                                </button>
+                              );
+                            })}
+                          </>
+                        )}
+                        <div className="my-1 border-t border-base-100 dark:border-base-800" />
+                        {OTHER_PROVIDERS.map((pid) => {
+                          const selected = settings.provider === pid;
+                          return (
+                            <button
+                              key={pid}
+                              type="button"
+                              onClick={() => {
+                                onSelectProvider(pid);
+                                setEffortView('slider');
+                                setEffortOpen(false);
+                              }}
+                              className={`w-full px-2 py-1.5 rounded-xl flex items-center justify-between text-xs transition-colors text-left ${
+                                selected
+                                  ? 'bg-base-100 dark:bg-base-800 font-medium text-base-900 dark:text-base-0'
+                                  : 'text-base-700 dark:text-base-300 hover:bg-base-50 dark:hover:bg-base-800/60'
+                              }`}
+                            >
+                              <span>{PROVIDER_META[pid].shortName}</span>
+                              {selected && <Check size={12} className="text-brand shrink-0" aria-hidden="true" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {(settings.provider === 'local' || settings.provider === 'ollama') &&
+                        !activeModelInstalled && (
+                          <>
+                            <div className="my-1 border-t border-base-100 dark:border-base-800" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEffortOpen(false);
+                                setEffortView('slider');
+                                if (settings.provider === 'local') {
+                                  onStartLocalBootstrap(currentModel);
+                                } else {
+                                  onStartBootstrap(currentModel);
+                                }
+                              }}
+                              className="w-full px-2 py-1.5 rounded-xl text-xs font-medium text-brand hover:bg-brand/10 text-left"
+                            >
+                              {currentModelLabel} 설치
+                            </button>
+                          </>
+                        )}
                       <button
                         type="button"
                         onClick={() => {
@@ -888,10 +963,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
           {renderComposer('home')}
 
-          {settings.provider === 'ollama' && isBootstrapping && ollamaProgress && (
+          {(settings.provider === 'local' || settings.provider === 'ollama') &&
+            isBootstrapping &&
+            ollamaProgress && (
             <div
               aria-live="polite"
-              className="mt-4 w-full max-w-[660px] rounded-2xl border border-white/70 dark:border-base-800 bg-white/80 dark:bg-base-900/80 backdrop-blur-md px-4 py-2.5 space-y-2 shadow-sm"
+              className="relative z-10 mt-4 w-full max-w-[660px] rounded-2xl border border-white/70 dark:border-base-800 bg-white/80 dark:bg-base-900/80 backdrop-blur-md px-4 py-2.5 space-y-2 shadow-sm"
             >
               <div className="flex items-center justify-between gap-3 text-xs text-base-700 dark:text-base-300">
                 <span className="flex items-center gap-2 min-w-0">
@@ -993,12 +1070,24 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               (isLastTurn && isRunning && !pendingApproval);
             const showActivity = turn.steps.length > 0 || turnIsRunning;
             const isLatestWithContent = turn.id === lastTurnWithContentId;
+            const mascotState: MascotState = turn.errorText
+              ? 'error'
+              : isLastTurn && pendingApproval
+                ? 'approval'
+                : turn.activeTool
+                  ? 'working'
+                  : turn.isStreaming && turn.content
+                    ? 'streaming'
+                    : turnIsRunning
+                      ? 'thinking'
+                      : 'idle';
 
             return (
               <div key={turn.id} className="anim-msg group flex items-start gap-3">
                 <PokatMascot
-                  size={24}
-                  state={turnIsRunning ? 'working' : 'idle'}
+                  size={28}
+                  state={mascotState}
+                  animateIdle={isLastTurn}
                   className="mt-0.5"
                 />
                 <div className="flex-1 min-w-0">
@@ -1076,7 +1165,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
           {needsPendingAssistant && (
             <div className="anim-msg flex items-start gap-3">
-              <PokatMascot size={24} state="working" className="mt-0.5" />
+              <PokatMascot size={28} state="thinking" className="mt-0.5" />
               <div className="flex-1 min-w-0">
                 <div className="flex items-baseline gap-2 mb-1">
                   <span className="text-[13px] font-semibold text-base-900 dark:text-base-100">

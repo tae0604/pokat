@@ -45,7 +45,7 @@ export class ErrorBoundary extends React.Component<
     return (
       <div className="w-full h-full flex flex-col items-center justify-center bg-base-0 dark:bg-base-900 text-base-900 dark:text-base-100 px-6">
         <div className="max-w-md w-full flex flex-col items-center text-center gap-4">
-          <PokatMascot size={52} />
+          <PokatMascot size={52} state="error" />
           <div className="space-y-1.5">
             <h1 className="text-lg font-semibold tracking-tight">
               예기치 않은 오류가 발생했습니다

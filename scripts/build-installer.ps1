@@ -26,6 +26,10 @@ $ucrtLib = Join-Path $sdkRoot 'cpp-x64\c\ucrt\x64'
 $incBase = Join-Path $sdkRoot "cpp\c\Include\$sdkVer"
 
 $env:PATH = "$cargoBin;$msvcBin;$rcBin;$env:PATH"
+$nodeDir = 'C:\Users\aeyey\AppData\Local\Programs\nodejs'
+if (Test-Path $nodeDir) {
+  $env:PATH = "$nodeDir;$env:PATH"
+}
 $env:LIB = "$msvcLib;$umLib;$ucrtLib"
 $env:INCLUDE = "$msvcInc;$incBase\um;$incBase\shared;$incBase\ucrt"
 $env:WindowsSdkDir = Join-Path $sdkRoot 'cpp\c'
@@ -41,9 +45,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'generate-installer-assets.mjs failed' }
   }
 
+  $appVer = (Get-Content (Join-Path $root 'src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json).version
+  if (-not $appVer) { $appVer = '1.1.0' }
   $nsisDir = Join-Path $root 'src-tauri\target\release\bundle\nsis'
-  $setupExe = Join-Path $nsisDir 'Pokat_1.0.0_x64-setup.exe'
-  $coreExe = Join-Path $nsisDir 'Pokat_1.0.0_x64-nsis-core.exe'
+  $setupExe = Join-Path $nsisDir "Pokat_${appVer}_x64-setup.exe"
+  $coreExe = Join-Path $nsisDir "Pokat_${appVer}_x64-nsis-core.exe"
 
   if (-not $SkipTauriBuild -or -not (Test-Path $coreExe)) {
     Write-Host '==> Building Tauri core NSIS bundle...'

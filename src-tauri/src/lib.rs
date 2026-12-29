@@ -1,9 +1,11 @@
 mod files;
 mod hardware;
 mod llm;
+mod local_engine;
 mod ollama_manager;
 mod overlay;
 mod pebble;
+mod remote;
 mod routines;
 mod storage;
 mod terminal;
@@ -104,6 +106,7 @@ fn sync_launch_at_login(enabled: bool) {
 fn install_panic_cleanup_hook() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        local_engine::stop_local_engine();
         overlay::shutdown();
         terminal::kill_all_terminal_runs();
         prev(info);
@@ -113,6 +116,21 @@ fn install_panic_cleanup_hook() {
 #[tauri::command]
 fn get_app_version_cmd() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+fn remote_get_status_cmd() -> remote::RemoteServerStatus {
+    remote::get_status()
+}
+
+#[tauri::command]
+fn remote_update_config_cmd(enabled: bool, allow_control: bool) -> Result<remote::RemoteServerStatus, String> {
+    remote::update_config(enabled, allow_control)
+}
+
+#[tauri::command]
+fn remote_regenerate_pin_cmd() -> Result<remote::RemoteServerStatus, String> {
+    remote::regenerate_pin()
 }
 
 #[tauri::command]
@@ -249,6 +267,7 @@ fn win_close_tray(app: AppHandle) {
 
 #[tauri::command]
 fn win_quit(app: AppHandle) {
+    local_engine::stop_local_engine();
     overlay::shutdown();
     terminal::kill_all_terminal_runs();
     app.exit(0);
@@ -281,6 +300,9 @@ fn get_initial_theme() -> String {
 #[tauri::command]
 fn save_settings(app: AppHandle, settings: Value) -> Result<Value, String> {
     let saved = storage::save_settings(settings)?;
+    if saved.get("provider").and_then(|v| v.as_str()).unwrap_or("local") != "local" {
+        local_engine::stop_local_engine();
+    }
     if let Some(enabled) = saved.get("launchAtLogin").and_then(|v| v.as_bool()) {
         sync_launch_at_login(enabled);
     }
@@ -348,6 +370,59 @@ fn ollama_cancel_bootstrap_cmd() {
 #[tauri::command]
 async fn ollama_delete_model_cmd(base_url: String, model: String) -> Result<(), String> {
     ollama_manager::delete_ollama_model(&base_url, &model).await
+}
+
+// --- Built-in Standalone Local Engine (llama-server) Commands ---
+
+#[tauri::command]
+async fn local_engine_get_status_cmd() -> local_engine::LocalEngineStatus {
+    local_engine::get_local_engine_status().await
+}
+
+#[tauri::command]
+async fn local_engine_bootstrap_cmd(
+    app: AppHandle,
+    target_model: Option<String>,
+    storage_dir: Option<String>,
+) -> Result<local_engine::LocalEngineStatus, String> {
+    local_engine::bootstrap_local_engine(Some(&app), target_model, storage_dir, true).await
+}
+
+#[tauri::command]
+fn local_engine_cancel_bootstrap_cmd() {
+    local_engine::cancel_bootstrap();
+}
+
+#[tauri::command]
+fn local_engine_stop_cmd() {
+    local_engine::stop_local_engine();
+}
+
+#[tauri::command]
+fn local_engine_delete_model_cmd(model: String) -> Result<(), String> {
+    let root = local_engine::resolve_storage_root(None);
+    local_engine::delete_local_model(&root, &model)
+}
+
+#[tauri::command]
+async fn local_engine_import_gguf_cmd(
+    app: AppHandle,
+    storage_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("GGUF Model", &["gguf"])
+        .blocking_pick_file();
+    let Some(fp) = picked else {
+        return Ok(None);
+    };
+    let path = fp.into_path().map_err(|e| e.to_string())?;
+    let root = local_engine::resolve_storage_root(storage_dir.as_deref());
+    let slug = tokio::task::spawn_blocking(move || local_engine::import_local_gguf(&root, &path))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(Some(slug))
 }
 
 // --- LLM Commands ---
@@ -764,6 +839,14 @@ pub fn run() {
     install_panic_cleanup_hook();
 
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--remote-server-only") {
+        remote::run_standalone_remote_server();
+        return;
+    }
+    if let Some(pair) = args.windows(2).find(|w| w[0] == "--verify-local-engine") {
+        let code = local_engine::run_verify_local_engine_cli(&pair[1]);
+        std::process::exit(code);
+    }
     let smoke_dir = args
         .windows(2)
         .find(|w| w[0] == "--smoke-screenshot")
@@ -841,7 +924,12 @@ pub fn run() {
                         if let Err(e) = capture_window_to_file(&main_win, &out_dir.join("main-chat-light.png")) {
                             eprintln!("chat-light capture failed: {e}");
                         }
-                        let _ = main_win.eval("window.__pokatSmokePreviewSettings && window.__pokatSmokePreviewSettings();");
+                        let _ = main_win.eval("window.__pokatSmokePreviewSettings && window.__pokatSmokePreviewSettings('local');");
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        if let Err(e) = capture_window_to_file(&main_win, &out_dir.join("main-settings-local-light.png")) {
+                            eprintln!("settings-local-light capture failed: {e}");
+                        }
+                        let _ = main_win.eval("window.__pokatSmokePreviewSettings && window.__pokatSmokePreviewSettings('general');");
                         tokio::time::sleep(Duration::from_millis(500)).await;
                         if let Err(e) = capture_window_to_file(&main_win, &out_dir.join("main-settings-light.png")) {
                             eprintln!("settings-light capture failed: {e}");
@@ -864,6 +952,7 @@ pub fn run() {
             } else {
                 let _ = setup_tray(&handle);
                 register_shortcuts(&handle, &settings);
+                remote::spawn_remote_server(&settings);
                 routines::spawn_routine_scheduler(handle);
             }
 
@@ -889,6 +978,12 @@ pub fn run() {
             ollama_bootstrap_cmd,
             ollama_cancel_bootstrap_cmd,
             ollama_delete_model_cmd,
+            local_engine_get_status_cmd,
+            local_engine_bootstrap_cmd,
+            local_engine_cancel_bootstrap_cmd,
+            local_engine_stop_cmd,
+            local_engine_delete_model_cmd,
+            local_engine_import_gguf_cmd,
             llm_chat_cmd,
             llm_test_cmd,
             llm_list_models_cmd,
@@ -931,12 +1026,16 @@ pub fn run() {
             update_check_cmd,
             update_download_and_install_cmd,
             update_cancel_cmd,
+            remote_get_status_cmd,
+            remote_update_config_cmd,
+            remote_regenerate_pin_cmd,
             smoke_signal_ready,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Pokat")
         .run(|_app, ev| {
             if let tauri::RunEvent::Exit = ev {
+                local_engine::stop_local_engine();
                 overlay::shutdown();
             }
         });

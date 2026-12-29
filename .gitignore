@@ -9,3 +9,7 @@ latest.json
 .env
 .DS_Store
 pokat.prev.*.exe
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties

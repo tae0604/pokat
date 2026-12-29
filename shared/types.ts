@@ -1,4 +1,4 @@
-export type ProviderId = 'ollama' | 'lmstudio' | 'gemini' | 'openai';
+export type ProviderId = 'local' | 'ollama' | 'lmstudio' | 'gemini' | 'openai';
 export type ApprovalMode = 'ask' | 'smart' | 'auto';
 export type ReasoningEffort = 'instant' | 'low' | 'medium' | 'high';
 export type ThemeMode = 'light' | 'dark';
@@ -46,6 +46,19 @@ export interface ProviderConfig {
   model: string;
 }
 
+export interface RemoteServerStatus {
+  enabled: boolean;
+  allowControl: boolean;
+  running: boolean;
+  port: number;
+  discoveryPort: number;
+  pin: string;
+  hostname: string;
+  ips: string[];
+  urls: string[];
+  lastError?: string | null;
+}
+
 export interface PokatSettings {
   provider: ProviderId;
   providers: Record<ProviderId, ProviderConfig>;
@@ -54,6 +67,12 @@ export interface PokatSettings {
   launchAtLogin?: boolean;
   autoCheckUpdates?: boolean;
   updateFeedUrl?: string;
+  remoteEnabled?: boolean;
+  remoteAllowControl?: boolean;
+  remotePort?: number;
+  remotePin?: string;
+  remoteToken?: string;
+  localStorageDir?: string;
   ollamaStorageDir: string;
   approvalMode: ApprovalMode;
   reasoningEffort: ReasoningEffort;
@@ -119,7 +138,25 @@ export interface OllamaStatus {
   bootstrapping: boolean;
 }
 
+export interface LocalEngineStatus {
+  running: boolean;
+  engineInstalled: boolean;
+  enginePath?: string | null;
+  backend: 'vulkan' | 'cpu' | 'uninstalled' | string;
+  baseUrl: string;
+  port: number;
+  activeModel?: string | null;
+  modelsDir: string;
+  installedModels: string[];
+  recommendedModel: string;
+  recommendedReady: boolean;
+  bootstrapping: boolean;
+  externalOllamaRunning: boolean;
+  externalOllamaModels: string[];
+}
+
 export interface OllamaProgressEvent {
+  engine?: 'local' | 'ollama';
   phase:
     | 'checking'
     | 'downloading_engine'
@@ -420,6 +457,16 @@ export interface PokatBridge {
   ollamaCancelBootstrap: () => Promise<void>;
   ollamaDeleteModel: (baseUrl: string, model: string) => Promise<void>;
 
+  localEngineGetStatus: () => Promise<LocalEngineStatus>;
+  localEngineBootstrap: (opts?: {
+    targetModel?: string;
+    storageDir?: string;
+  }) => Promise<LocalEngineStatus>;
+  localEngineCancelBootstrap: () => Promise<void>;
+  localEngineStop: () => Promise<void>;
+  localEngineDeleteModel: (model: string) => Promise<void>;
+  localEngineImportGguf: (storageDir?: string) => Promise<string | null>;
+
   llmChat: (req: LLMChatRequest) => Promise<LLMChatResponse>;
   llmTest: (provider: ProviderId, config: ProviderConfig) => Promise<{ ok: boolean; message: string; models?: string[] }>;
   llmListModels: (provider: ProviderId, baseUrl: string, apiKey?: string) => Promise<string[]>;
@@ -479,6 +526,9 @@ export interface PokatBridge {
     assetName: string;
     sha256?: string | null;
   }) => Promise<void>;
+  remoteGetStatus: () => Promise<RemoteServerStatus>;
+  remoteUpdateConfig: (enabled: boolean, allowControl: boolean) => Promise<RemoteServerStatus>;
+  remoteRegeneratePin: () => Promise<RemoteServerStatus>;
   updateCancel: () => Promise<void>;
   onUpdateProgress: (cb: (ev: UpdateProgressEvent) => void) => () => void;
   isSmokeMode: () => Promise<boolean>;
@@ -523,7 +573,7 @@ export const PEBBLE_PRESETS: Array<{
     label: 'Pebble 1.0 Ultra',
     baseModel: 'gemma4:12b',
     thinking: true,
-    subtitle: 'Gemma 4 12B 최상위 모델',
+    subtitle: '복잡한 추론과 작업에 최적화된 최상위 모델',
   },
 ];
 
@@ -542,8 +592,13 @@ export function isNonThinkingModel(model: string): boolean {
 }
 
 export const DEFAULT_SETTINGS: PokatSettings = {
-  provider: 'ollama',
+  provider: 'local',
   providers: {
+    local: {
+      apiKey: '',
+      baseUrl: 'http://127.0.0.1:11435',
+      model: 'pebble-pro',
+    },
     ollama: {
       apiKey: '',
       baseUrl: 'http://127.0.0.1:11434',
@@ -570,6 +625,7 @@ export const DEFAULT_SETTINGS: PokatSettings = {
   launchAtLogin: false,
   autoCheckUpdates: true,
   updateFeedUrl: '',
+  localStorageDir: '',
   ollamaStorageDir: '',
   approvalMode: 'smart',
   reasoningEffort: 'instant',
@@ -587,11 +643,21 @@ export const PROVIDER_META: Record<
   ProviderId,
   { name: string; shortName: string; badge: string; desc: string; needsKey: boolean; local: boolean; placeholderModel: string; defaultUrl: string }
 > = {
+  local: {
+    name: 'Pokat 내장 AI',
+    shortName: '내장 AI',
+    badge: '설치 불필요',
+    desc: 'Ollama 없이 Pokat 자체 내장 엔진(Vulkan/CPU 자동 감지)으로 Pebble 모델을 실행합니다.',
+    needsKey: false,
+    local: true,
+    placeholderModel: 'pebble-pro',
+    defaultUrl: 'http://127.0.0.1:11435',
+  },
   ollama: {
-    name: 'Ollama (로컬 AI)',
+    name: 'Ollama (기존 연동)',
     shortName: 'Ollama',
-    badge: '내 PC 기본',
-    desc: 'PC 사양에 맞춰 자동으로 엔진과 비전 모델을 구성하거나 외부 Ollama에 연결합니다.',
+    badge: '선택 연동',
+    desc: 'PC에 이미 설치된 Ollama(11434 포트)와 충돌 없이 연동합니다.',
     needsKey: false,
     local: true,
     placeholderModel: 'pebble-pro',

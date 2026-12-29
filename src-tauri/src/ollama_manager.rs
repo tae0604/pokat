@@ -37,9 +37,15 @@ pub struct OllamaStatus {
     pub bootstrapping: bool,
 }
 
+fn default_ollama_engine() -> String {
+    "ollama".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OllamaProgressEvent {
+    #[serde(default = "default_ollama_engine")]
+    pub engine: String,
     pub phase: String, // "checking" | "downloading_engine" | "extracting_engine" | "starting_server" | "pulling_model" | "ready" | "cancelled" | "error"
     pub model: String,
     pub percent: f64,
@@ -293,6 +299,7 @@ async fn download_and_extract_ollama(
             emit_progress(
                 app,
                 OllamaProgressEvent {
+                    engine: default_ollama_engine(),
                     phase: "downloading_engine".to_string(),
                     model: model_label.to_string(),
                     percent: (pct * 10.0).round() / 10.0,
@@ -310,6 +317,7 @@ async fn download_and_extract_ollama(
     emit_progress(
         app,
         OllamaProgressEvent {
+            engine: default_ollama_engine(),
             phase: "extracting_engine".to_string(),
             model: model_label.to_string(),
             percent: 100.0,
@@ -358,13 +366,14 @@ pub async fn create_pebble_model(
     emit_progress(
         app,
         OllamaProgressEvent {
+            engine: default_ollama_engine(),
             phase: "pulling_model".to_string(),
             model: spec.id.to_string(),
             percent: 96.0,
             downloaded_mb: 0.0,
             total_mb: 0.0,
             speed_mbps: 0.0,
-            message: format!("{} 전용 모델 생성 중…", spec.display_name),
+            message: format!("{} 마무리 구성 중...", spec.display_name),
         },
     );
 
@@ -445,10 +454,53 @@ async fn create_pebble_think_companion(
     Ok(())
 }
 
+fn display_label_for_model(model: &str) -> String {
+    if let Some(spec) = crate::pebble::find_pebble_spec(model) {
+        spec.display_name.to_string()
+    } else {
+        model.to_string()
+    }
+}
+
+fn localize_pull_status(raw: &str) -> &'static str {
+    let lower = raw.trim().to_lowercase();
+    if lower.contains("pulling manifest") {
+        "매니페스트 확인 중"
+    } else if lower.contains("verifying sha256") {
+        "무결성 확인 중"
+    } else if lower.contains("writing manifest") {
+        "구성 파일 기록 중"
+    } else if lower.contains("removing any unused") {
+        "정리 중"
+    } else if lower == "success" {
+        "다운로드 완료"
+    } else {
+        "다운로드 준비 중"
+    }
+}
+
+fn format_pull_progress_message(
+    display_label: &str,
+    sum_done: u64,
+    sum_total: u64,
+    status_txt: &str,
+) -> String {
+    if sum_total > 0 {
+        let total_mb = (sum_total as f64 / 1_048_576.0 * 10.0).round() / 10.0;
+        let dl_mb = (sum_done as f64 / 1_048_576.0 * 10.0).round() / 10.0;
+        format!("{display_label} 모델 설치 중 ({dl_mb:.0}/{total_mb:.0} MB)")
+    } else {
+        format!("{display_label} 준비 중 ({})...", localize_pull_status(status_txt))
+    }
+}
+
 pub async fn pull_model_streaming(
     app: &AppHandle,
     base_url: &str,
-    model: &str,
+    pull_tag: &str,
+    event_model_id: &str,
+    display_label: &str,
+    max_percent: f64,
 ) -> Result<(), String> {
     let clean = clean_ollama_base(base_url);
     let client = reqwest::Client::builder()
@@ -458,7 +510,7 @@ pub async fn pull_model_streaming(
 
     let res = client
         .post(format!("{clean}/api/pull"))
-        .json(&json!({ "model": model, "stream": true }))
+        .json(&json!({ "model": pull_tag, "stream": true }))
         .send()
         .await
         .map_err(|e| format!("모델 다운로드 요청 실패: {e}"))?;
@@ -507,24 +559,20 @@ pub async fn pull_model_streaming(
                     let total_mb = (sum_total as f64 / 1_048_576.0 * 10.0).round() / 10.0;
                     let dl_mb = (sum_done as f64 / 1_048_576.0 * 10.0).round() / 10.0;
                     let pct = if sum_total > 0 {
-                        ((sum_done as f64 / sum_total as f64) * 100.0).clamp(0.0, 100.0)
+                        ((sum_done as f64 / sum_total as f64) * max_percent).clamp(0.0, max_percent)
                     } else {
-                        2.0
+                        2.0_f64.min(max_percent)
                     };
                     let secs = started.elapsed().as_secs_f64().max(0.1);
                     let speed = ((sum_done as f64 / 1_048_576.0) / secs * 10.0).round() / 10.0;
-
-                    let msg = if sum_total > 0 {
-                        format!("{model} 모델 설치 중 ({dl_mb:.0}/{total_mb:.0} MB)")
-                    } else {
-                        format!("{model} 준비 중 ({status_txt})...")
-                    };
+                    let msg = format_pull_progress_message(display_label, sum_done, sum_total, status_txt);
 
                     emit_progress(
                         app,
                         OllamaProgressEvent {
+                            engine: default_ollama_engine(),
                             phase: "pulling_model".to_string(),
-                            model: model.to_string(),
+                            model: event_model_id.to_string(),
                             percent: (pct * 10.0).round() / 10.0,
                             downloaded_mb: dl_mb,
                             total_mb,
@@ -559,13 +607,14 @@ pub async fn bootstrap_local_ai(
             emit_progress(
                 &app,
                 OllamaProgressEvent {
+                    engine: default_ollama_engine(),
                     phase: "ready".to_string(),
                     model: st.recommended_model.clone(),
                     percent: 100.0,
                     downloaded_mb: 0.0,
                     total_mb: 0.0,
                     speed_mbps: 0.0,
-                    message: "로컬 AI 준비 완료".to_string(),
+                    message: format!("{} 준비 완료", display_label_for_model(&st.recommended_model)),
                 },
             );
         }
@@ -573,6 +622,7 @@ pub async fn bootstrap_local_ai(
             emit_progress(
                 &app,
                 OllamaProgressEvent {
+                    engine: default_ollama_engine(),
                     phase: "cancelled".to_string(),
                     model: String::new(),
                     percent: 0.0,
@@ -587,6 +637,7 @@ pub async fn bootstrap_local_ai(
             emit_progress(
                 &app,
                 OllamaProgressEvent {
+                    engine: default_ollama_engine(),
                     phase: "error".to_string(),
                     model: String::new(),
                     percent: 0.0,
@@ -628,6 +679,7 @@ async fn bootstrap_inner(
     emit_progress(
         app,
         OllamaProgressEvent {
+            engine: default_ollama_engine(),
             phase: "checking".to_string(),
             model: model.clone(),
             percent: 2.0,
@@ -678,6 +730,7 @@ async fn bootstrap_inner(
         emit_progress(
             app,
             OllamaProgressEvent {
+                engine: default_ollama_engine(),
                 phase: "starting_server".to_string(),
                 model: model.clone(),
                 percent: 5.0,
@@ -695,7 +748,7 @@ async fn bootstrap_inner(
     if let Some(spec) = crate::pebble::find_pebble_spec(&model) {
         if !model_matches(&installed, spec.id) {
             if !model_matches(&installed, spec.base_model) {
-                pull_model_streaming(app, &base_url, spec.base_model).await?;
+                pull_model_streaming(app, &base_url, spec.base_model, spec.id, spec.display_name, 95.0).await?;
             }
             create_pebble_model(app, &base_url, spec).await?;
         }
@@ -705,7 +758,7 @@ async fn bootstrap_inner(
             }
         }
     } else if !model_matches(&installed, &model) {
-        pull_model_streaming(app, &base_url, &model).await?;
+        pull_model_streaming(app, &base_url, &model, &model, &model, 100.0).await?;
     }
 
     // 4. Activate Ollama & chosen model in settings
@@ -749,4 +802,41 @@ pub async fn delete_ollama_model(base_url: &str, model: &str) -> Result<(), Stri
         return Err(format!("모델 삭제 오류: {txt}"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_pebble_display_labels_without_leaking_base_names() {
+        assert_eq!(display_label_for_model("pebble-lite"), "Pebble 1.0 Lite");
+        assert_eq!(display_label_for_model("pebble-pro"), "Pebble 1.0 Pro");
+        assert_eq!(display_label_for_model("pebble-ultra:latest"), "Pebble 1.0 Ultra");
+        assert_eq!(display_label_for_model("gemma4:12b"), "gemma4:12b");
+        assert_eq!(display_label_for_model("qwen3.5:4b"), "qwen3.5:4b");
+    }
+
+    #[test]
+    fn formats_pebble_pull_progress_in_korean() {
+        let msg_dl = format_pull_progress_message(
+            "Pebble 1.0 Ultra",
+            687 * 1_048_576,
+            7206 * 1_048_576,
+            "pulling",
+        );
+        assert_eq!(msg_dl, "Pebble 1.0 Ultra 모델 설치 중 (687/7206 MB)");
+        assert!(!msg_dl.to_lowercase().contains("gemma"));
+        assert!(!msg_dl.to_lowercase().contains("qwen"));
+
+        let msg_verify = format_pull_progress_message(
+            "Pebble 1.0 Pro",
+            0,
+            0,
+            "verifying sha256 digest",
+        );
+        assert_eq!(msg_verify, "Pebble 1.0 Pro 준비 중 (무결성 확인 중)...");
+        assert!(!msg_verify.to_lowercase().contains("gemma"));
+        assert!(!msg_verify.to_lowercase().contains("qwen"));
+    }
 }
