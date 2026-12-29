@@ -1,0 +1,102 @@
+param(
+  [switch]$SkipTauriBuild,
+  [switch]$SkipAssetGen
+)
+
+$ErrorActionPreference = 'Stop'
+
+$root = Split-Path -Parent $PSScriptRoot
+$cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+
+$msvcDir = Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*' -Directory -ErrorAction SilentlyContinue |
+  Sort-Object Name -Descending |
+  Select-Object -First 1
+if (-not $msvcDir) {
+  throw 'Could not locate Visual Studio MSVC toolchain.'
+}
+$msvcBin = Join-Path $msvcDir.FullName 'bin\Hostx64\x64'
+$msvcLib = Join-Path $msvcDir.FullName 'lib\x64'
+$msvcInc = Join-Path $msvcDir.FullName 'include'
+
+$sdkRoot = Join-Path $env:LOCALAPPDATA 'PokatWinSDK'
+$sdkVer = '10.0.28000.0'
+$rcBin = Join-Path $sdkRoot "buildtools\bin\$sdkVer\x64"
+$umLib = Join-Path $sdkRoot 'cpp-x64\c\um\x64'
+$ucrtLib = Join-Path $sdkRoot 'cpp-x64\c\ucrt\x64'
+$incBase = Join-Path $sdkRoot "cpp\c\Include\$sdkVer"
+
+$env:PATH = "$cargoBin;$msvcBin;$rcBin;$env:PATH"
+$env:LIB = "$msvcLib;$umLib;$ucrtLib"
+$env:INCLUDE = "$msvcInc;$incBase\um;$incBase\shared;$incBase\ucrt"
+$env:WindowsSdkDir = Join-Path $sdkRoot 'cpp\c'
+$env:WindowsSDKVersion = "$sdkVer\"
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = Join-Path $msvcBin 'link.exe'
+$env:RC = Join-Path $rcBin 'rc.exe'
+
+Push-Location $root
+try {
+  if (-not $SkipAssetGen) {
+    Write-Host '==> Generating installer brand assets...'
+    & node scripts/generate-installer-assets.mjs
+    if ($LASTEXITCODE -ne 0) { throw 'generate-installer-assets.mjs failed' }
+  }
+
+  $nsisDir = Join-Path $root 'src-tauri\target\release\bundle\nsis'
+  $setupExe = Join-Path $nsisDir 'Pokat_1.0.0_x64-setup.exe'
+  $coreExe = Join-Path $nsisDir 'Pokat_1.0.0_x64-nsis-core.exe'
+
+  if (-not $SkipTauriBuild -or -not (Test-Path $coreExe)) {
+    Write-Host '==> Building Tauri core NSIS bundle...'
+    $releaseExe = Join-Path $root 'src-tauri\target\release\pokat.exe'
+    $stamp = Get-Date -Format 'HHmmss'
+    $movedPrev = $null
+    if (Test-Path $releaseExe) {
+      $movedPrev = Join-Path $root "src-tauri\target\release\pokat.prev.$stamp.exe"
+      try {
+        Move-Item -Path $releaseExe -Destination $movedPrev -Force
+      } catch {
+        $movedPrev = $null
+      }
+    }
+
+    & npx.cmd tauri build --bundles nsis
+    if ($LASTEXITCODE -ne 0) {
+      if ($movedPrev -and (Test-Path $movedPrev) -and -not (Test-Path $releaseExe)) {
+        Move-Item -Path $movedPrev -Destination $releaseExe -Force -ErrorAction SilentlyContinue
+      }
+      throw "npx.cmd tauri build --bundles nsis failed (exit $LASTEXITCODE)"
+    }
+
+    Get-ChildItem (Join-Path $root 'src-tauri\target\release\pokat.prev.*.exe') -ErrorAction SilentlyContinue | ForEach-Object {
+      Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue
+    }
+
+    if (-not (Test-Path $setupExe)) {
+      throw "Expected NSIS output not found: $setupExe"
+    }
+    Copy-Item -Path $setupExe -Destination $coreExe -Force
+  }
+
+  Write-Host '==> Building modern native Windows 11 installer (pokat-setup)...'
+  $env:POKAT_NSIS_PAYLOAD = $coreExe
+  & (Join-Path $cargoBin 'cargo.exe') build --release --manifest-path installer/Cargo.toml
+  if ($LASTEXITCODE -ne 0) { throw 'cargo build for installer failed' }
+
+  $builtWrapper = Join-Path $root 'installer\target\release\pokat-setup.exe'
+  if (-not (Test-Path $builtWrapper)) {
+    throw "Expected wrapper output not found: $builtWrapper"
+  }
+  Copy-Item -Path $builtWrapper -Destination $setupExe -Force
+
+  $finalItem = Get-Item $setupExe
+  $finalHash = (Get-FileHash -Path $setupExe -Algorithm SHA256).Hash.ToLower()
+  $coreHash = (Get-FileHash -Path $coreExe -Algorithm SHA256).Hash.ToLower()
+  Write-Host ''
+  Write-Host 'SUCCESS: Built modern Pokat Windows installer'
+  Write-Host "  Path      : $setupExe"
+  Write-Host "  Size      : $($finalItem.Length) bytes ($([Math]::Round($finalItem.Length / 1MB, 2)) MiB)"
+  Write-Host "  SHA-256   : $finalHash"
+  Write-Host "  Core Hash : $coreHash"
+} finally {
+  Pop-Location
+}

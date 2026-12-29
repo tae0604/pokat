@@ -1,0 +1,27 @@
+[package]
+name = "pokat-setup"
+version = "1.0.0"
+edition = "2021"
+authors = ["Pokat"]
+description = "Modern Windows 11 native installer for Pokat"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+sha2 = "0.11"
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Registry",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+tauri-winres = "0.3"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
