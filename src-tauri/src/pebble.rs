@@ -77,11 +77,16 @@ pub const PEBBLE_SPECS: &[PebbleSpec] = &[
         display_name: "Pebble 1.0 Ultra",
         base_model: "qwen3.5:9b",
         gguf_filename: "pebble-ultra.gguf",
-        gguf_urls: &["https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf"],
+        gguf_urls: &[
+            "https://github.com/tae0604/pokat/releases/download/pebble-1.0-models/pebble-ultra.gguf.part1",
+            "https://github.com/tae0604/pokat/releases/download/pebble-1.0-models/pebble-ultra.gguf.part2",
+            "https://github.com/tae0604/pokat/releases/download/pebble-1.0-models/pebble-ultra.gguf.part3",
+            "https://github.com/tae0604/pokat/releases/download/pebble-1.0-models/pebble-ultra.gguf.part4",
+        ],
         mmproj_filename: "pebble-ultra.mmproj.gguf",
-        mmproj_url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/mmproj-F16.gguf",
+        mmproj_url: "https://github.com/tae0604/pokat/releases/download/pebble-1.0-models/pebble-ultra.mmproj.gguf",
         thinking: true,
-        size_gb: 6.2,
+        size_gb: 6.3,
         min_vram_gb: 9.0,
         temperature: 0.2,
         top_p: 0.9,
@@ -137,4 +142,34 @@ pub fn build_pebble_system_prompt(spec: &PebbleSpec) -> String {
          - 파괴적이거나 되돌릴 수 없는 작업은 먼저 사용자에게 명확히 안내하세요.",
         spec.display_name, spec.id
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_pebble_specs_use_github_release_models() {
+        const PREFIX: &str =
+            "https://github.com/tae0604/pokat/releases/download/pebble-1.0-models/";
+        assert_eq!(PEBBLE_SPECS.len(), 4);
+        for spec in PEBBLE_SPECS {
+            assert!(!spec.gguf_urls.is_empty(), "{} has empty gguf_urls", spec.id);
+            for url in spec.gguf_urls {
+                assert!(url.starts_with(PREFIX), "unexpected gguf_url: {url}");
+                assert!(!url.contains("huggingface.co"));
+                assert!(!url.contains("unsloth"));
+            }
+            assert!(
+                spec.mmproj_url.starts_with(PREFIX),
+                "unexpected mmproj_url: {}",
+                spec.mmproj_url
+            );
+            assert!(!spec.mmproj_url.contains("huggingface.co"));
+            assert!(!spec.mmproj_url.contains("unsloth"));
+        }
+        let ultra = find_pebble_spec("pebble-ultra").expect("pebble-ultra must exist");
+        assert_eq!(ultra.gguf_urls.len(), 4);
+        assert!((ultra.size_gb - 6.3).abs() < 0.01);
+    }
 }

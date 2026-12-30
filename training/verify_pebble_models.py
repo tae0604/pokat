@@ -87,7 +87,7 @@ def http_get_ok(url: str) -> bool:
         return False
 
 
-def post_chat(payload: dict[str, Any], timeout: int = 90) -> dict[str, Any]:
+def post_chat(payload: dict[str, Any], timeout: int = 180) -> dict[str, Any]:
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         f"http://127.0.0.1:{PORT}/v1/chat/completions",
@@ -99,7 +99,7 @@ def post_chat(payload: dict[str, Any], timeout: int = 90) -> dict[str, Any]:
         return json.loads(r.read().decode("utf-8"))
 
 
-def verify_tier(tier: str) -> dict[str, Any]:
+def verify_tier(tier: str, ngl: int = 99) -> dict[str, Any]:
     model_path = GGUF_DIR / f"pebble-{tier}.gguf"
     mmproj_path = GGUF_DIR / f"pebble-{tier}.mmproj.gguf"
     if not model_path.exists():
@@ -117,7 +117,7 @@ def verify_tier(tier: str) -> dict[str, Any]:
         "--flash-attn", "auto",
         "--jinja",
         "--reasoning-format", "deepseek",
-        "--n-gpu-layers", "99",
+        "--n-gpu-layers", str(ngl),
         "--parallel", "1",
         "--no-webui",
     ]
@@ -142,7 +142,7 @@ def verify_tier(tier: str) -> dict[str, Any]:
 
     try:
         ready = False
-        for _ in range(120):
+        for _ in range(240):
             if proc.poll() is not None:
                 log_file.flush()
                 tail = log_path.read_text(encoding="utf-8", errors="replace")[-600:]
@@ -260,13 +260,14 @@ def verify_tier(tier: str) -> dict[str, Any]:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tiers", nargs="+", required=True, choices=["mini", "lite", "pro", "ultra"])
+    ap.add_argument("--ngl", type=int, default=99)
     ap.add_argument("--out", default="D:/PokatTrain/output/verification_report.json")
     args = ap.parse_args()
 
     reports = []
     for t in args.tiers:
-        print(f"=== Verifying pebble-{t} ===", flush=True)
-        rep = verify_tier(t)
+        print(f"=== Verifying pebble-{t} (ngl={args.ngl}) ===", flush=True)
+        rep = verify_tier(t, ngl=args.ngl)
         reports.append(rep)
         print(json.dumps(rep, ensure_ascii=False, indent=2), flush=True)
 

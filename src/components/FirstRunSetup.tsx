@@ -250,7 +250,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
             'pebble-mini': 0.7,
             'pebble-lite': 1.8,
             'pebble-pro': 3.2,
-            'pebble-ultra': 6.2,
+            'pebble-ultra': 6.3,
           }
         : {
             'pebble-mini': 0.9,
