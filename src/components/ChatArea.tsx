@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
   Camera,
@@ -311,6 +311,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [approvalOpen, setApprovalOpen] = useState(false);
   const [effortOpen, setEffortOpen] = useState(false);
   const [effortView, setEffortView] = useState<'slider' | 'models'>('slider');
+  const [effortMenuLayout, setEffortMenuLayout] = useState<{
+    openUp: boolean;
+    listMaxHeight: number;
+  }>({ openUp: false, listMaxHeight: 220 });
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [smokeExpandActivity, setSmokeExpandActivity] = useState(false);
 
@@ -510,10 +514,32 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   };
 
+  useLayoutEffect(() => {
+    if (!effortOpen) return;
+    const updateLayout = () => {
+      const el = effortRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const isHomeNow = messages.length === 0;
+      const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - 16);
+      const spaceAbove = Math.max(0, rect.top - 52);
+      const needed = effortView === 'models' ? 320 : 140;
+      const openUp = !isHomeNow || (spaceBelow < needed && spaceAbove > spaceBelow);
+      const avail = openUp ? spaceAbove : spaceBelow;
+      const listMaxHeight = Math.max(104, Math.min(260, Math.floor(avail - 136)));
+      setEffortMenuLayout({ openUp, listMaxHeight });
+    };
+    updateLayout();
+    window.addEventListener('resize', updateLayout);
+    return () => window.removeEventListener('resize', updateLayout);
+  }, [effortOpen, effortView, messages.length]);
+
   const renderComposer = (placement: 'home' | 'chat') => {
     const isHome = placement === 'home';
     const posLeft = isHome ? 'top-full left-0 mt-2 anim-popover-down' : 'bottom-full left-0 mb-2 anim-popover-up';
-    const posRight = isHome ? 'top-full right-0 mt-2 anim-popover-down' : 'bottom-full right-0 mb-2 anim-popover-up';
+    const effortPosRight = effortMenuLayout.openUp
+      ? 'bottom-full right-0 mb-2 anim-popover-up'
+      : 'top-full right-0 mt-2 anim-popover-down';
 
     return (
       <div
@@ -753,7 +779,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
               {effortOpen && (
                 <div
-                  className={`absolute ${posRight} w-[256px] rounded-2xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-850 shadow-xl p-3 z-50`}
+                  className={`absolute ${effortPosRight} w-[256px] max-h-[calc(100vh-72px)] overflow-hidden rounded-2xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-850 shadow-xl p-3 z-50`}
                 >
                   {effortView === 'slider' ? (
                     <div key="slider" className="anim-tab flex flex-col items-center gap-2.5">
@@ -789,7 +815,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                           모델 선택
                         </span>
                       </div>
-                      <div className="max-h-[min(240px,calc(100vh-220px))] overflow-y-auto space-y-0.5 pr-0.5">
+                      <div
+                        style={{ maxHeight: effortMenuLayout.listMaxHeight }}
+                        className="overflow-y-auto space-y-0.5 pr-0.5"
+                      >
                         <div className="px-2 pt-1 pb-0.5 text-[10.5px] font-medium text-base-400">
                           Pokat 내장 AI
                         </div>

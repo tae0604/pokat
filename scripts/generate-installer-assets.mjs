@@ -24,7 +24,7 @@ if (!pathMatch) {
   throw new Error(`Could not extract mascot <path> from ${appIconSvgPath}`);
 }
 const blueMascotPath = pathMatch[0].replace(/fill="[^"]*"/, 'fill="#0077FF"');
-const transparentBlueSvg = `<svg width="1024" height="1024" viewBox="80 72 1366 1366" fill="none" xmlns="http://www.w3.org/2000/svg">\n${blueMascotPath}\n</svg>\n`;
+const transparentBlueSvg = `<svg width="1024" height="1024" viewBox="179 172 1168 1168" fill="none" xmlns="http://www.w3.org/2000/svg">\n${blueMascotPath}\n</svg>\n`;
 
 const iconPng = new Resvg(transparentBlueSvg, {
   fitTo: { mode: 'width', value: 256 },
