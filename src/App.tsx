@@ -96,6 +96,8 @@ export const App: React.FC = () => {
     status.state === 'thinking' ||
     status.state === 'working' ||
     status.state === 'approval';
+  const isAgentBusyRef = useRef(false);
+  isAgentBusyRef.current = isAgentBusy;
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme);
@@ -207,16 +209,27 @@ export const App: React.FC = () => {
       setOllamaStatus(olStatus);
       setLocalEngineStatus(lcStatus);
 
-      // Silent auto-update check after startup
+      // Silent auto-update check and zero-click install after startup
       if (!smoke && loadedSettings.autoCheckUpdates !== false) {
         window.setTimeout(() => {
+          if (!mounted) return;
           void window.pokat
             .updateCheck()
             .then((res) => {
-              if (res?.updateAvailable) setUpdateInfo(res);
+              if (!mounted || !res?.updateAvailable) return;
+              setUpdateInfo(res);
+              if (loadedSettings.onboardingCompleted && res.downloadUrl && !isAgentBusyRef.current) {
+                void window.pokat
+                  .updateDownloadAndInstall({
+                    downloadUrl: res.downloadUrl,
+                    assetName: res.assetName,
+                    sha256: res.sha256 ?? null,
+                  })
+                  .catch(() => {});
+              }
             })
             .catch(() => {});
-        }, 4000);
+        }, 2500);
       }
 
       // Open standalone full-window first-run setup before mounting main chat shell (zero flash)
@@ -907,6 +920,45 @@ export const App: React.FC = () => {
           }}
         />
       )}
+
+      {!settingsOpen &&
+        updateProgress &&
+        (updateProgress.phase === 'downloading' ||
+          updateProgress.phase === 'verifying' ||
+          updateProgress.phase === 'installing') && (
+          <div
+            aria-live="polite"
+            className="fixed bottom-4 right-4 z-50 w-[280px] rounded-2xl border border-base-200 dark:border-base-700 bg-base-0/95 dark:bg-base-900/95 backdrop-blur-md shadow-lg px-3.5 py-2.5 space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-base-800 dark:text-base-100 truncate">
+                {updateProgress.message}
+              </span>
+              <span className="flex items-center gap-2 shrink-0 text-base-500 tabular">
+                <span>{Math.round(updateProgress.percent)}%</span>
+                {updateProgress.phase === 'downloading' && (
+                  <button
+                    type="button"
+                    onClick={() => void window.pokat.updateCancel()}
+                    className="text-base-600 hover:text-base-900 dark:hover:text-base-100"
+                  >
+                    취소
+                  </button>
+                )}
+              </span>
+            </div>
+            <div className="w-full h-1 rounded-full bg-base-200 dark:bg-base-800 overflow-hidden">
+              <div
+                className="progress-fill"
+                style={
+                  {
+                    '--progress': Math.max(0.03, Math.min(1, updateProgress.percent / 100)),
+                  } as React.CSSProperties
+                }
+              />
+            </div>
+          </div>
+        )}
 
       {routinesOpen && (
         <RoutinesModal

@@ -513,6 +513,10 @@ async fn download_verified_inner(
     Ok(dest_path)
 }
 
+fn setup_installer_args() -> &'static [&'static str] {
+    &["/UPDATE"]
+}
+
 fn spawn_windows_installer_or_self_swap(file_path: &Path) -> Result<(), String> {
     let lower = file_path
         .file_name()
@@ -529,6 +533,7 @@ fn spawn_windows_installer_or_self_swap(file_path: &Path) -> Result<(), String> 
 
     if lower.ends_with(".exe") && (lower.contains("setup") || lower.contains("installer")) {
         Command::new(file_path)
+            .args(setup_installer_args())
             .spawn()
             .map_err(|e| format!("설치 프로그램 실행 실패: {e}"))?;
         return Ok(());
@@ -767,5 +772,10 @@ mod tests {
 
         let _ = fs::remove_dir_all(&tmp_dir);
         let _ = server.join();
+    }
+
+    #[test]
+    fn setup_installer_uses_update_flag() {
+        assert!(setup_installer_args().contains(&"/UPDATE"));
     }
 }

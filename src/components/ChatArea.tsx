@@ -525,16 +525,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       const isHomeNow = messages.length === 0;
       const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - 16);
       const spaceAbove = Math.max(0, rect.top - 52);
-      const needed = effortView === 'models' ? 320 : 140;
-      const openUp = !isHomeNow || (spaceBelow < needed && spaceAbove > spaceBelow);
+      const openUp = !isHomeNow;
       const avail = openUp ? spaceAbove : spaceBelow;
-      const listMaxHeight = Math.max(104, Math.min(260, Math.floor(avail - 136)));
+      const overhead = activeModelInstalled ? 96 : 136;
+      const listMaxHeight = Math.max(96, Math.min(240, Math.floor(avail - overhead)));
       setEffortMenuLayout({ openUp, listMaxHeight });
     };
     updateLayout();
     window.addEventListener('resize', updateLayout);
     return () => window.removeEventListener('resize', updateLayout);
-  }, [effortOpen, effortView, messages.length]);
+  }, [effortOpen, effortView, messages.length, activeModelInstalled]);
 
   const renderComposer = (placement: 'home' | 'chat') => {
     const isHome = placement === 'home';

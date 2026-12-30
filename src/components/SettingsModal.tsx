@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bot,
   Brain,
@@ -227,10 +227,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [checkedOnce, setCheckedOnce] = useState(false);
   const [remoteStatus, setRemoteStatus] = useState<RemoteServerStatus | null>(null);
   const [remoteCopied, setRemoteCopied] = useState<string | null>(null);
+  const updateEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    if (tab !== 'general') return;
+    const hasUpdateFeedback = Boolean(
+      checkedOnce ||
+        updateInfo?.updateAvailable ||
+        updateError ||
+        (updateProgress &&
+          (updateProgress.phase === 'downloading' ||
+            updateProgress.phase === 'verifying' ||
+            updateProgress.phase === 'installing')),
+    );
+    if (!hasUpdateFeedback) return;
+    requestAnimationFrame(() => {
+      updateEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    });
+  }, [tab, checkedOnce, updateInfo, updateError, updateProgress?.phase]);
 
   useEffect(() => {
     void window.pokat
@@ -507,7 +525,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <Section title="소프트웨어 업데이트 및 정보">
                   <SettingRow
                     label={`Pokat v${appVersion}`}
-                    description="내 Windows PC에서 바로 실행되는 경량 로컬 AI 데스크톱 비서"
+                    description={
+                      updateError
+                        ? '업데이트 확인 중 오류가 발생했습니다.'
+                        : updateInfo?.updateAvailable
+                          ? `새 버전 v${updateInfo.latestVersion}을(를) 사용할 수 있습니다.`
+                          : checkedOnce && updateInfo && !updateInfo.updateAvailable
+                            ? updateInfo.feedConfigured
+                              ? '이미 최신 버전입니다.'
+                              : '업데이트 주소가 설정되지 않았습니다.'
+                            : '내 Windows PC에서 바로 실행되는 경량 로컬 AI 데스크톱 비서'
+                    }
                   >
                     <div className="flex items-center gap-2">
                       {onCheckUpdates && (
@@ -541,10 +569,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </SettingRow>
 
-                  <SettingRow label="시작 시 자동 업데이트 확인">
+                  <SettingRow
+                    label="시작 시 자동 업데이트"
+                    description="새 버전이 있으면 시작 시 자동으로 다운로드하고 설치합니다."
+                  >
                     <OpenWebUISwitch
                       checked={draft.autoCheckUpdates !== false}
-                      label="시작 시 자동 업데이트 확인"
+                      label="시작 시 자동 업데이트"
                       onChange={(v) => setDraft((prev) => ({ ...prev, autoCheckUpdates: v }))}
                     />
                   </SettingRow>
@@ -637,6 +668,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         : '업데이트 주소가 설정되지 않았습니다. 위 입력란에 GitHub Releases 또는 latest.json 주소를 입력하세요.'}
                     </div>
                   )}
+                  <div ref={updateEndRef} />
                 </Section>
               </>
             )}
