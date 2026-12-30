@@ -36,7 +36,6 @@ import {
   PEBBLE_PRESETS,
   PROVIDER_META,
 } from '../../shared/types';
-import { PebbleModelWordmark } from './PebbleWordmark';
 import { PokatMascot } from './PokatMascot';
 import { PokatSidebarLogo, PokatWordmark } from './PokatWordmark';
 
@@ -466,12 +465,9 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
       >
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <PebbleModelWordmark
-              modelId={card.id}
-              fontSize={14}
-              align="center"
-              textClassName="text-[14px] font-semibold text-base-900 dark:text-base-100"
-            />
+            <span className="text-[14px] font-semibold text-base-900 dark:text-base-100">
+              {card.label}
+            </span>
             {badge && (
               <span className="px-1.5 py-0.5 rounded-md bg-brand/12 text-brand text-[10.5px] font-medium">
                 {badge}

@@ -44,7 +44,6 @@ import {
 import { renderSafeMarkdown } from '../utils/markdown';
 import { ApprovalCard } from './ApprovalCard';
 import { EffortSlider } from './EffortSlider';
-import { isPebbleWordmarkModel, PebbleModelWordmark } from './PebbleWordmark';
 import { PokatMascot, type MascotState } from './PokatMascot';
 import { TurnActivity, type ActivityStep } from './TurnActivity';
 
@@ -329,7 +328,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const isRunning =
-    status.state === 'thinking' || status.state === 'working' || status.state === 'approval';
+    status.state === 'loading_model' ||
+    status.state === 'thinking' ||
+    status.state === 'working' ||
+    status.state === 'approval';
   const currentModel = settings.providers[settings.provider].model;
   const effort: ReasoningEffort = normalizeEffort(settings.reasoningEffort);
   const approvalMeta =
@@ -763,14 +765,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 }`}
               >
                 <span className="inline-flex items-baseline gap-1.5 leading-none">
-                  {(settings.provider === 'local' || settings.provider === 'ollama') &&
-                  isPebbleWordmarkModel(currentModel) ? (
-                    <PebbleModelWordmark modelId={currentModel} fontSize={12} align="baseline" />
-                  ) : (
-                    <span className="font-medium text-base-800 dark:text-base-200 truncate max-w-[180px] leading-none">
-                      {currentModelLabel}
-                    </span>
-                  )}
+                  <span className="font-medium text-base-800 dark:text-base-200 truncate max-w-[180px] leading-none">
+                    {currentModelLabel}
+                  </span>
                   <span className="text-xs text-base-400 dark:text-base-500 leading-none">
                     {EFFORT_LABELS[effort]}
                   </span>
@@ -1131,6 +1128,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     <TurnActivity
                       steps={turn.steps}
                       isRunning={turnIsRunning}
+                      loadingModel={isLastTurn && status.state === 'loading_model'}
+                      isInstant={effort === 'instant'}
                       activeTool={turn.activeTool}
                       totalThinkingMs={turn.totalThinkingMs}
                       defaultOpen={smokeExpandActivity}
@@ -1202,7 +1201,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   </span>
                   <span className="text-[11.5px] text-base-400">{currentModelLabel}</span>
                 </div>
-                <TurnActivity steps={[]} isRunning={true} />
+                <TurnActivity
+                  steps={[]}
+                  isRunning={true}
+                  loadingModel={status.state === 'loading_model'}
+                  isInstant={effort === 'instant'}
+                />
               </div>
             </div>
           )}

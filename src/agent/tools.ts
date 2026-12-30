@@ -1,4 +1,4 @@
-import type { ToolSchema } from '../../shared/types';
+import type { ChatMessage, ToolSchema } from '../../shared/types';
 
 export const POKAT_TOOLS: ToolSchema[] = [
   {
@@ -460,6 +460,33 @@ export function filterTools(opts: {
     if (t.group === 'computer') return opts.enableComputerUse;
     return true;
   });
+}
+
+const ACTION_TRIGGER_RE =
+  /켜|열어|열고|띄워|실행|닫아|꺼줘|종료|크롬|chrome|브레이브|brave|엣지|edge|파이어폭스|firefox|유튜브|youtube|네이버|구글|노션|디스코드|메모장|계산기|탐색기|카톡|카카오톡|스팀|vscode|브라우저|프로그램|앱|창|https?:\/\/|\.com|\.kr|\.net|사이트|링크|들어가|접속|틀어|재생|터미널|파워셸|powershell|명령|cmd|파일|폴더|디렉토리|경로|읽어|써줘|작성|만들어|생성|삭제|지워|수정|편집|바탕화면|다운로드|드라이브|사양|스펙|cpu|gpu|vram|ram|디스크|용량|프로세스|포트|\bip\b|네트워크|설치|winget|git|npm|cargo|python|[a-z]:\\|화면|캡처|스크린샷|클릭|눌러|드래그|스크롤|타이핑|단축키|복사|붙여넣|클립보드|마우스|키보드|버튼|썸네일|영상|볼륨|소리|음량|음소거|뮤트|잠금|잠궈|일시정지|다음 곡|이전 곡|알림|날씨|뉴스|주가|환율|실시간|최신|오늘|지금|가격|시세|검색|찾아|웹|기억해|기억하|잊어|앞으로|선호|취향|기억 목록|기억 삭제|저장해|\b(open|launch|run|click|search|find|read|write|file|folder|volume|mute|lock|remember|forget|weather|news|screenshot|capture|terminal|command|kill|close|browse|play|install|delete|check)\b/i;
+
+export function needsToolsForTurn(messages: ChatMessage[]): boolean {
+  let lastUserIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user') {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  if (lastUserIdx < 0) return false;
+  const lastUser = messages[lastUserIdx];
+  if (lastUser.imageBase64) return true;
+
+  const start = Math.max(0, lastUserIdx - 4);
+  for (let i = start; i < lastUserIdx; i++) {
+    const m = messages[i];
+    if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) return true;
+    if (m.toolResults && m.toolResults.length > 0) return true;
+  }
+
+  const text = lastUser.content.trim().toLowerCase();
+  if (!text) return false;
+  return ACTION_TRIGGER_RE.test(text);
 }
 
 export function getToolSchema(name: string): ToolSchema | undefined {

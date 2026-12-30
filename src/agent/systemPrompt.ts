@@ -6,6 +6,7 @@ export function buildSystemPrompt(
     enableTerminal: boolean;
     enableComputerUse: boolean;
     enableWebSearch?: boolean;
+    includeTools?: boolean;
     memories?: MemoryEntry[];
   },
 ): string {
@@ -42,6 +43,17 @@ export function buildSystemPrompt(
           .join('\n')}`
       : '';
 
+  if (opts.includeTools === false) {
+    return `${settings.persona}
+
+[현재 환경]
+- 현재 시각: ${now}${memBlock}
+
+[응답 원칙]
+- 간결하고 자연스러운 한국어로 친절하게 답하세요.
+- 현재 대화는 일반 대화 모드이며 외부 도구가 연결되어 있지 않습니다. 텍스트로만 답하세요.`;
+  }
+
   return `${settings.persona}
 
 [현재 환경]
@@ -52,6 +64,7 @@ export function buildSystemPrompt(
 - 사용 가능한 도구: ${caps.join(', ')}${memBlock}
 
 [실행 원칙]
+0. 단순 인사("ㅎㅇ", "안녕"), 자기소개 질문("넌 누구야?"), 일반 상식/계산 질문에는 절대 도구를 호출하지 말고 텍스트로만 답하세요. save_memory는 사용자가 명확히 기억을 요청할 때만, system_control은 볼륨/미디어/잠금 요청일 때만 호출하세요.
 1. \`run_terminal\`은 Windows PowerShell 5.1이며 \`systeminfo\`, \`nvidia-smi\`, \`tasklist\`, \`Get-CimInstance\`, \`Stop-Process\` 등 일반 CLI를 바로 실행할 수 있습니다.
 2. 최신 정보, 뉴스, 날씨, 문서, 가격 질문은 브라우저를 열기 전에 \`web_search\`로 검색하고 필요 시 \`web_fetch\`로 본문을 읽어 출처와 함께 요약하세요.
 3. 볼륨, 음소거, 미디어 재생/다음/이전, 화면 잠금은 \`system_control\`, 완료 알림은 \`send_notification\`을 바로 사용하세요.

@@ -24,6 +24,8 @@ export type ActivityStep =
 interface TurnActivityProps {
   steps: ActivityStep[];
   isRunning: boolean;
+  loadingModel?: boolean;
+  isInstant?: boolean;
   activeTool?: ToolResult | null;
   totalThinkingMs?: number;
   defaultOpen?: boolean;
@@ -60,9 +62,13 @@ function getTriggerLabel(
   isRunning: boolean,
   activeTool?: ToolResult | null,
   totalThinkingMs?: number,
+  loadingModel?: boolean,
+  isInstant?: boolean,
 ): string {
   if (isRunning) {
     if (activeTool) return activeToolLabel(activeTool.name);
+    if (loadingModel) return '모델 불러오는 중…';
+    if (isInstant && steps.length === 0) return '답변 준비 중…';
     return '생각 중…';
   }
 
@@ -130,6 +136,8 @@ function stepIcon(result: ToolResult) {
 export const TurnActivity: React.FC<TurnActivityProps> = ({
   steps,
   isRunning,
+  loadingModel = false,
+  isInstant = false,
   activeTool,
   totalThinkingMs,
   defaultOpen = false,
@@ -196,8 +204,15 @@ export const TurnActivity: React.FC<TurnActivityProps> = ({
     });
   }, [open, streamSignature, isRunning]);
 
-  const canExpand = steps.length > 0 || isRunning;
-  const label = getTriggerLabel(steps, isRunning, activeTool, totalThinkingMs);
+  const canExpand = steps.length > 0 || (isRunning && !loadingModel && !isInstant);
+  const label = getTriggerLabel(
+    steps,
+    isRunning,
+    activeTool,
+    totalThinkingMs,
+    loadingModel,
+    isInstant,
+  );
 
   return (
     <div className="mb-1.5">
@@ -227,7 +242,7 @@ export const TurnActivity: React.FC<TurnActivityProps> = ({
         )}
       </button>
 
-      {open && (
+      {open && canExpand && (
         <div
           ref={scrollRef}
           onWheel={(e) => {

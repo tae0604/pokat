@@ -1,5 +1,6 @@
 import {
   normalizeEffort,
+  normalizeModelId,
   type AgentStatusPayload,
   type ApprovalRequest,
   type ChatMessage,
@@ -12,7 +13,7 @@ import {
   type ToolResult,
 } from '../../shared/types';
 import { buildSystemPrompt } from './systemPrompt';
-import { filterTools, getToolSchema } from './tools';
+import { filterTools, getToolSchema, needsToolsForTurn } from './tools';
 
 export interface RunAgentCallbacks {
   onMessagesChange: (messages: ChatMessage[]) => void;
@@ -141,7 +142,10 @@ export async function runAgentTurn(params: {
   const { threadId, settings, enableTerminal, enableComputerUse, enableWebSearch = true, callbacks } = params;
   let messages = [...params.initialMessages];
   let autoApproveSession = params.autoApproveSession;
-  const tools = filterTools({ enableTerminal, enableComputerUse, enableWebSearch });
+  const attachTools = needsToolsForTurn(messages);
+  const tools = attachTools
+    ? filterTools({ enableTerminal, enableComputerUse, enableWebSearch })
+    : [];
   let memories: MemoryEntry[] = [];
   try {
     memories = await window.pokat.getMemories();
@@ -152,6 +156,7 @@ export async function runAgentTurn(params: {
     enableTerminal,
     enableComputerUse,
     enableWebSearch,
+    includeTools: attachTools,
     memories,
   });
   const providerConfig = settings.providers[settings.provider];
@@ -183,9 +188,34 @@ export async function runAgentTurn(params: {
         });
       }
 
+      const effectiveEffort: ReasoningEffort = normalizeEffort(settings.reasoningEffort);
+      let currentStage: 'loading_model' | 'thinking' = 'thinking';
+      if (step === 1 && settings.provider === 'local') {
+        try {
+          const lc = await window.pokat.localEngineGetStatus();
+          const alreadyLoaded = Boolean(
+            lc?.running &&
+              normalizeModelId(lc.activeModel ?? '') ===
+                normalizeModelId(providerConfig.model),
+          );
+          if (!alreadyLoaded) {
+            currentStage = 'loading_model';
+          }
+        } catch {
+          // ignore
+        }
+      }
+
       callbacks.onStatusChange({
-        state: 'thinking',
-        text: step === 1 ? '답변을 준비하고 있습니다…' : `다음 단계를 판단하고 있습니다 (${step}/${maxSteps})…`,
+        state: currentStage,
+        text:
+          currentStage === 'loading_model'
+            ? '모델 불러오는 중…'
+            : step === 1
+              ? effectiveEffort === 'instant'
+                ? '답변 준비 중…'
+                : '생각 중…'
+              : `다음 단계를 판단하고 있습니다 (${step}/${maxSteps})…`,
         threadId,
         step,
         maxSteps,
@@ -234,11 +264,37 @@ export async function runAgentTurn(params: {
         callbacks.onMessagesChange(messages);
       };
 
-      const effectiveEffort: ReasoningEffort = normalizeEffort(settings.reasoningEffort);
       const runLLMOnce = async (effort: ReasoningEffort) => {
         const requestId = makeId('req');
+        const unlistenStage = window.pokat.onLLMStage((ev) => {
+          if (ev.requestId !== requestId || callbacks.shouldAbort()) return;
+          currentStage = ev.stage;
+          callbacks.onStatusChange({
+            state: ev.stage,
+            text:
+              ev.stage === 'loading_model'
+                ? '모델 불러오는 중…'
+                : effort === 'instant'
+                  ? '답변 준비 중…'
+                  : '생각 중…',
+            threadId,
+            step,
+            maxSteps,
+          });
+        });
+
         const unlistenDelta = window.pokat.onLLMDelta((ev) => {
           if (ev.requestId !== requestId || callbacks.shouldAbort()) return;
+          if (currentStage === 'loading_model') {
+            currentStage = 'thinking';
+            callbacks.onStatusChange({
+              state: 'thinking',
+              text: effort === 'instant' ? '답변 준비 중…' : '생각 중…',
+              threadId,
+              step,
+              maxSteps,
+            });
+          }
           if (firstThinkingAt !== null && thinkingEndedAt === null) {
             thinkingEndedAt = Date.now();
           }
@@ -248,6 +304,16 @@ export async function runAgentTurn(params: {
 
         const unlistenThinking = window.pokat.onLLMThinking((ev) => {
           if (ev.requestId !== requestId || callbacks.shouldAbort()) return;
+          if (currentStage === 'loading_model') {
+            currentStage = 'thinking';
+            callbacks.onStatusChange({
+              state: 'thinking',
+              text: '생각 중…',
+              threadId,
+              step,
+              maxSteps,
+            });
+          }
           if (firstThinkingAt === null) firstThinkingAt = Date.now();
           streamedThinking += ev.delta;
           upsertStreamingMsg();
@@ -265,6 +331,7 @@ export async function runAgentTurn(params: {
             reasoningEffort: effort,
           });
         } finally {
+          unlistenStage();
           unlistenDelta();
           unlistenThinking();
         }

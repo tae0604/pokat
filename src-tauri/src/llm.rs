@@ -47,6 +47,13 @@ pub fn resolve_ollama_effective_model(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LLMStageEvent {
+    pub request_id: String,
+    pub stage: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProviderConfig {
     pub api_key: String,
     pub base_url: String,
@@ -1369,8 +1376,16 @@ pub fn build_local_llama_payload(
     let effective_sys = if let Some(sp) = spec {
         if system_prompt.contains(sp.display_name) {
             system_prompt.to_string()
+        } else if tools.is_empty() {
+            format!(
+                "{}\n\n{system_prompt}",
+                crate::pebble::build_pebble_chat_system_prompt(sp)
+            )
         } else {
-            format!("{}\n\n{system_prompt}", crate::pebble::build_pebble_system_prompt(sp))
+            format!(
+                "{}\n\n{system_prompt}",
+                crate::pebble::build_pebble_system_prompt(sp)
+            )
         }
     } else {
         system_prompt.to_string()
@@ -1539,7 +1554,27 @@ async fn call_local_llama(
         req.config.model.trim()
     };
     let storage_root = crate::local_engine::resolve_storage_root(None);
+    if let (Some(a), Some(rid)) = (app, req.request_id.as_deref()) {
+        if !crate::local_engine::is_model_already_loaded(model).await {
+            let _ = a.emit(
+                "pokat:llm-stage",
+                LLMStageEvent {
+                    request_id: rid.to_string(),
+                    stage: "loading_model".to_string(),
+                },
+            );
+        }
+    }
     let base_url = crate::local_engine::ensure_server_running_for_model(&storage_root, model).await?;
+    if let (Some(a), Some(rid)) = (app, req.request_id.as_deref()) {
+        let _ = a.emit(
+            "pokat:llm-stage",
+            LLMStageEvent {
+                request_id: rid.to_string(),
+                stage: "thinking".to_string(),
+            },
+        );
+    }
     let url = format!("{base_url}/v1/chat/completions");
     let client = http_client()?;
 
@@ -1843,6 +1878,23 @@ mod tests {
         assert_eq!(p_high["reasoning_effort"].as_str(), Some("high"));
         assert_eq!(p_high["reasoning_budget_tokens"].as_i64(), Some(4096));
         assert!(p_high["messages"][0]["content"].as_str().unwrap_or("").contains("Pebble 1.0 Ultra"));
+
+        let p_chat = build_local_llama_payload("pebble-mini", "base sys", &msgs, &[], 0.2, Some("medium"), false);
+        let chat_sys = p_chat["messages"][0]["content"].as_str().unwrap_or("");
+        assert!(chat_sys.contains("Pebble 1.0 Mini"));
+        assert!(!chat_sys.contains("system_control"));
+        assert!(!chat_sys.contains("inspect_ui"));
+        assert!(!chat_sys.contains("save_memory"));
+
+        let dummy_tools = vec![ToolSchema {
+            name: "inspect_ui".into(),
+            description: "inspect".into(),
+            parameters: json!({"type": "object", "properties": {}}),
+        }];
+        let p_agent = build_local_llama_payload("pebble-mini", "base sys", &msgs, &dummy_tools, 0.2, Some("medium"), false);
+        let agent_sys = p_agent["messages"][0]["content"].as_str().unwrap_or("");
+        assert!(agent_sys.contains("도구 호출 절제"));
+        assert!(agent_sys.contains("inspect_ui"));
     }
 
     #[test]

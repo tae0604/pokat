@@ -4,6 +4,7 @@ import type {
   AgentStatusPayload,
   HardwareProfile,
   LLMDeltaEvent,
+  LLMStageEvent,
   LocalEngineStatus,
   OllamaProgressEvent,
   OllamaStatus,
@@ -171,6 +172,7 @@ export function installTauriBridge(): void {
     onOllamaProgress: (cb) => subscribe<OllamaProgressEvent>('pokat:ollama-progress', cb),
     onLLMDelta: (cb) => subscribe<LLMDeltaEvent>('pokat:llm-delta', cb),
     onLLMThinking: (cb) => subscribe<LLMDeltaEvent>('pokat:llm-thinking', cb),
+    onLLMStage: (cb) => subscribe<LLMStageEvent>('pokat:llm-stage', cb),
     getInitialTheme: () => invoke<ThemeMode>('get_initial_theme'),
     getAppVersion: () => invoke<string>('get_app_version_cmd'),
     updateCheck: (feedUrl) =>

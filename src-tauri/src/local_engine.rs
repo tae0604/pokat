@@ -881,6 +881,17 @@ async fn spawn_and_wait_llama_server(
     Err(format!("내장 엔진 응답 시간 초과 ({base_url}): {tail}"))
 }
 
+pub async fn is_model_already_loaded(model_id: &str) -> bool {
+    let norm_id = normalize_model_slug(model_id);
+    if let Some(existing) = MANAGED_SERVER.lock().ok().and_then(|g| g.clone()) {
+        if existing.model_id == norm_id {
+            let url = format!("http://127.0.0.1:{}", existing.port);
+            return check_health(&url).await;
+        }
+    }
+    false
+}
+
 pub async fn ensure_server_running_for_model(
     storage_root: &Path,
     model_id: &str,

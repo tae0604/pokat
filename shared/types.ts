@@ -38,7 +38,12 @@ export function dedupeOllamaModels(presets: string[], installed: string[]): stri
   return out;
 }
 export type RiskLevel = 'safe_read' | 'normal_write' | 'high_risk';
-export type AgentStatusState = 'idle' | 'thinking' | 'working' | 'approval' | 'error';
+export type AgentStatusState = 'idle' | 'loading_model' | 'thinking' | 'working' | 'approval' | 'error';
+
+export interface LLMStageEvent {
+  requestId: string;
+  stage: 'loading_model' | 'thinking';
+}
 
 export interface ProviderConfig {
   apiKey: string;
@@ -518,6 +523,7 @@ export interface PokatBridge {
   onOllamaProgress: (cb: (ev: OllamaProgressEvent) => void) => () => void;
   onLLMDelta: (cb: (ev: LLMDeltaEvent) => void) => () => void;
   onLLMThinking: (cb: (ev: LLMDeltaEvent) => void) => () => void;
+  onLLMStage: (cb: (ev: LLMStageEvent) => void) => () => void;
   getInitialTheme: () => Promise<ThemeMode>;
   getAppVersion: () => Promise<string>;
   updateCheck: (feedUrl?: string) => Promise<UpdateCheckResult>;

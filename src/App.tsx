@@ -92,7 +92,10 @@ export const App: React.FC = () => {
 
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? null;
   const isAgentBusy =
-    status.state === 'thinking' || status.state === 'working' || status.state === 'approval';
+    status.state === 'loading_model' ||
+    status.state === 'thinking' ||
+    status.state === 'working' ||
+    status.state === 'approval';
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme);
