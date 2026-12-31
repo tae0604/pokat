@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { AgentStatusState } from '../../shared/types';
 
 export type MascotState = AgentStatusState | 'streaming' | 'done';
@@ -6,25 +6,14 @@ export type MascotState = AgentStatusState | 'streaming' | 'done';
 type MoodExpression =
   | 'normal'
   | 'happy'
-  | 'excited'
-  | 'thinking'
-  | 'working'
-  | 'approval'
   | 'error'
-  | 'sleepy';
+  | 'sleepy'
+  | 'pulling'
+  | 'working'
+  | 'approval';
 
+type PopPhase = 'none' | 'launching' | 'away' | 'returning';
 type IdleBehavior = 'none' | 'peek_left' | 'peek_right' | 'tilt' | 'hop';
-
-interface MascotParticle {
-  id: number;
-  kind: 'sparkle' | 'heart';
-  x: number;
-  y: number;
-  rot: number;
-  size: number;
-  color: string;
-  duration: number;
-}
 
 interface PokatMascotProps {
   size?: number;
@@ -38,9 +27,26 @@ interface PokatMascotProps {
   className?: string;
 }
 
+interface MascotSmokeInfo {
+  webgl: boolean;
+  sdfMode: number;
+  popPhase: PopPhase;
+  posX: number;
+  posY: number;
+  opacity: number;
+  stretchMag: number;
+}
+
 declare global {
   interface Window {
-    __pokatSmokeSpinMascot?: (rotY: number, rotX: number, mood?: string) => void;
+    __pokatSmokeSpinMascot?: (
+      rotY: number,
+      rotX: number,
+      mood?: string,
+      pullX?: number,
+      pullY?: number,
+    ) => void;
+    __pokatSmokeMascotInfo?: () => MascotSmokeInfo;
   }
 }
 
@@ -53,10 +59,19 @@ const MASCOT_LEFT_EYE_PATH =
 const MASCOT_RIGHT_EYE_PATH =
   'M78.2656 48.9897C76.4978 49.1616 75.2041 50.7333 75.3755 52.5012L76.2795 61.8148C76.4511 63.5828 78.023 64.8773 79.791 64.7059C81.5591 64.5343 82.8536 62.9616 82.682 61.1934L81.778 51.8798C81.6062 50.1118 80.0336 48.8181 78.2656 48.9897Z';
 
-const SLICE_COUNT = 15;
-const MAX_PARTICLES = 14;
-const SPARKLE_PATH = 'M12 1.5C12.8 7.5 16.5 11.2 22.5 12C16.5 12.8 12.8 16.5 12 22.5C11.2 16.5 7.5 12.8 1.5 12C7.5 11.2 11.2 7.5 12 1.5Z';
-const HEART_PATH = 'M12 20.5C12 20.5 4 15.2 4 9.2C4 6.4 6.2 4.2 8.9 4.2C10.5 4.2 11.5 5 12 6.1C12.5 5 13.5 4.2 15.1 4.2C17.8 4.2 20 6.4 20 9.2C20 15.2 12 20.5 12 20.5Z';
+const SDF_SIZE = 256;
+const SVG_W = 133;
+const SVG_H = 116;
+const SVG_CX = SVG_W / 2;
+const SVG_CY = SVG_H / 2;
+const SVG_TO_WORLD = 1.54 / SVG_W;
+const CANVAS_PAD_SCALE = 1.48;
+
+type Quat = [number, number, number, number]; // [x, y, z, w]
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
 
 function isActiveState(s: MascotState): boolean {
   return (
@@ -68,37 +83,10 @@ function isActiveState(s: MascotState): boolean {
   );
 }
 
-function isNewYearWeek(): boolean {
-  const now = new Date();
-  return now.getMonth() === 0 && now.getDate() <= 7;
-}
-
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
-function parseMood(raw?: string): MoodExpression | null {
-  switch (raw) {
-    case 'normal':
-    case 'happy':
-    case 'excited':
-    case 'thinking':
-    case 'working':
-    case 'approval':
-    case 'error':
-    case 'sleepy':
-      return raw;
-    default:
-      return null;
-  }
-}
-
 function stateToMood(state: MascotState): MoodExpression {
   switch (state) {
     case 'loading_model':
       return 'sleepy';
-    case 'thinking':
-      return 'thinking';
     case 'working':
     case 'streaming':
       return 'working';
@@ -113,122 +101,819 @@ function stateToMood(state: MascotState): MoodExpression {
   }
 }
 
-function sliceColorMix(t: number): string {
-  // t = -1 (back) .. 0 (equator) .. +1 (front)
-  const frontPct = Math.round(clamp((t + 0.15) * 78, 0, 100));
-  if (t >= 0.45) {
-    return `color-mix(in srgb, var(--pokat-3d-front) ${frontPct}%, var(--pokat-3d-mid))`;
+function parseMood(raw?: string): MoodExpression | null {
+  switch (raw) {
+    case 'normal':
+    case 'happy':
+    case 'error':
+    case 'sleepy':
+    case 'pulling':
+    case 'working':
+    case 'approval':
+      return raw;
+    case 'excited':
+      return 'happy';
+    default:
+      return null;
   }
-  const rimAmt = Math.round(clamp((1 - Math.abs(t)) * 100, 18, 100));
-  if (t >= -0.35) {
-    return `color-mix(in srgb, var(--pokat-3d-rim) ${rimAmt}%, var(--pokat-3d-mid))`;
-  }
-  return `color-mix(in srgb, var(--pokat-3d-back) 72%, var(--pokat-3d-rim))`;
 }
 
-const FaceExpressions: React.FC<{
-  mood: MoodExpression;
-  blinking: boolean;
-}> = ({ mood, blinking }) => {
-  const showBlush = mood === 'happy' || mood === 'excited';
+function moodToInt(mood: MoodExpression): number {
+  switch (mood) {
+    case 'happy':
+      return 1;
+    case 'error':
+      return 2;
+    case 'sleepy':
+      return 3;
+    case 'pulling':
+      return 4;
+    case 'working':
+      return 5;
+    case 'approval':
+      return 6;
+    default:
+      return 0;
+  }
+}
 
-  return (
-    <>
-      {showBlush && (
-        <g opacity={0.44}>
-          <ellipse cx="42" cy="70" rx="7.5" ry="4.4" fill="#ff7aa2" />
-          <ellipse cx="92" cy="67" rx="7.5" ry="4.4" fill="#ff7aa2" />
-        </g>
-      )}
+function readIsDarkMode(): boolean {
+  if (typeof document === 'undefined') return false;
+  const root = document.documentElement;
+  return root.classList.contains('dark') || root.getAttribute('data-theme') === 'dark';
+}
 
-      {mood === 'happy' && (
-        <g
-          fill="none"
-          stroke="var(--pokat-mascot-eye)"
-          strokeWidth={5.2}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        >
-          <path d="M47 61C49.5 52.5 57.5 52 60.5 59.8" />
-          <path d="M72.5 58.6C75.2 50.2 83 49.7 86 57.4" />
-        </g>
-      )}
+// ---------- Quaternion math ----------
+function quatIdentity(): Quat {
+  return [0, 0, 0, 1];
+}
 
-      {mood === 'excited' && (
-        <g>
-          <circle cx="54.2" cy="58.6" r="6.8" fill="var(--pokat-mascot-eye)" />
-          <circle cx="79.2" cy="56.2" r="6.8" fill="var(--pokat-mascot-eye)" />
-          <path
-            d="M54.2 54.4L55.2 57.4L58.2 58.4L55.2 59.4L54.2 62.4L53.2 59.4L50.2 58.4L53.2 57.4Z"
-            fill="#ffffff"
-          />
-          <path
-            d="M79.2 52L80.2 55L83.2 56L80.2 57L79.2 60L78.2 57L75.2 56L78.2 55Z"
-            fill="#fde68a"
-          />
-        </g>
-      )}
+function quatNormalize(q: Quat): Quat {
+  const len = Math.hypot(q[0], q[1], q[2], q[3]);
+  if (len < 1e-8) return [0, 0, 0, 1];
+  const inv = 1 / len;
+  return [q[0] * inv, q[1] * inv, q[2] * inv, q[3] * inv];
+}
 
-      {mood === 'error' && (
-        <g
-          fill="none"
-          stroke="var(--pokat-mascot-eye)"
-          strokeWidth={4.8}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        >
-          <path d="M47.5 53.5L57.5 58.5L48 64.5" />
-          <path d="M84.5 50.5L75.5 56.5L85 61.5" />
-        </g>
-      )}
+function quatMul(a: Quat, b: Quat): Quat {
+  const ax = a[0], ay = a[1], az = a[2], aw = a[3];
+  const bx = b[0], by = b[1], bz = b[2], bw = b[3];
+  return [
+    aw * bx + ax * bw + ay * bz - az * by,
+    aw * by - ax * bz + ay * bw + az * bx,
+    aw * bz + ax * by - ay * bx + az * bw,
+    aw * bw - ax * bx - ay * by - az * bz,
+  ];
+}
 
-      {mood === 'sleepy' && (
-        <g
-          fill="none"
-          stroke="var(--pokat-mascot-eye)"
-          strokeWidth={5}
-          strokeLinecap="round"
-        >
-          <path d="M47.5 59.5C50.5 62 56 61.5 59.2 58.5" />
-          <path d="M73.5 57.2C76.5 59.7 82 59.2 85.2 56.2" />
-        </g>
-      )}
+function quatFromAxisAngle(ax: number, ay: number, az: number, angle: number): Quat {
+  const len = Math.hypot(ax, ay, az);
+  if (len < 1e-8 || Math.abs(angle) < 1e-8) return [0, 0, 0, 1];
+  const half = angle * 0.5;
+  const s = Math.sin(half) / len;
+  return [ax * s, ay * s, az * s, Math.cos(half)];
+}
 
-      {(mood === 'normal' ||
-        mood === 'thinking' ||
-        mood === 'working' ||
-        mood === 'approval') && (
-        <g
-          style={{
-            transform:
-              mood === 'approval'
-                ? 'scale(1.11)'
-                : blinking && mood === 'normal'
-                  ? 'scaleY(0.14)'
-                  : 'scale(1)',
-            transformOrigin: '66.5px 58px',
-            transition: 'transform 95ms ease-out',
-          }}
-        >
-          <path d={MASCOT_LEFT_EYE_PATH} fill="var(--pokat-mascot-eye)" />
-          <path d={MASCOT_RIGHT_EYE_PATH} fill="var(--pokat-mascot-eye)" />
-          {mood === 'working' && (
-            <>
-              <circle cx="54.2" cy="55.3" r="1.8" fill="#60a5fa" />
-              <circle cx="79.2" cy="52.8" r="1.8" fill="#60a5fa" />
-            </>
-          )}
-          {mood === 'approval' && (
-            <>
-              <circle cx="54.6" cy="55.1" r="2.1" fill="#ffffff" />
-              <circle cx="79.6" cy="52.7" r="2.1" fill="#ffffff" />
-            </>
-          )}
-        </g>
-      )}
-    </>
+function quatFromEulerYXZ(rotY: number, rotX: number, rotZ = 0): Quat {
+  const qy = quatFromAxisAngle(0, 1, 0, rotY);
+  const qx = quatFromAxisAngle(1, 0, 0, rotX);
+  const qz = quatFromAxisAngle(0, 0, 1, rotZ);
+  return quatNormalize(quatMul(quatMul(qz, qy), qx));
+}
+
+function quatSlerp(a: Quat, b: Quat, t: number): Quat {
+  let bx = b[0], by = b[1], bz = b[2], bw = b[3];
+  let dot = a[0] * bx + a[1] * by + a[2] * bz + a[3] * bw;
+  if (dot < 0) {
+    dot = -dot;
+    bx = -bx;
+    by = -by;
+    bz = -bz;
+    bw = -bw;
+  }
+  if (dot > 0.9995) {
+    return quatNormalize([
+      a[0] + (bx - a[0]) * t,
+      a[1] + (by - a[1]) * t,
+      a[2] + (bz - a[2]) * t,
+      a[3] + (bw - a[3]) * t,
+    ]);
+  }
+  const theta0 = Math.acos(clamp(dot, -1, 1));
+  const sin0 = Math.sin(theta0);
+  const theta = theta0 * t;
+  const s0 = Math.sin(theta0 - theta) / sin0;
+  const s1 = Math.sin(theta) / sin0;
+  return [
+    a[0] * s0 + bx * s1,
+    a[1] * s0 + by * s1,
+    a[2] * s0 + bz * s1,
+    a[3] * s0 + bw * s1,
+  ];
+}
+
+function quatAngle(a: Quat, b: Quat): number {
+  const dot = Math.abs(clamp(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3], -1, 1));
+  return 2 * Math.acos(dot);
+}
+
+/**
+ * Column-major inverse (transpose) of the rotation matrix for unit quaternion `q`.
+ * Used in GLSL as `uInvRotMat * qView` to transform from view space into mascot local space.
+ */
+function quatToInvMat3(q: Quat, out: Float32Array): void {
+  const x = q[0], y = q[1], z = q[2], w = q[3];
+  const xx = x * x, yy = y * y, zz = z * z;
+  const xy = x * y, xz = x * z, yz = y * z;
+  const wx = w * x, wy = w * y, wz = w * z;
+
+  // Row 0 of R becomes Column 0 of R^T
+  out[0] = 1 - 2 * (yy + zz);
+  out[1] = 2 * (xy - wz);
+  out[2] = 2 * (xz + wy);
+  // Row 1 of R becomes Column 1 of R^T
+  out[3] = 2 * (xy + wz);
+  out[4] = 1 - 2 * (xx + zz);
+  out[5] = 2 * (yz - wx);
+  // Row 2 of R becomes Column 2 of R^T
+  out[6] = 2 * (xz - wy);
+  out[7] = 2 * (yz + wx);
+  out[8] = 1 - 2 * (xx + yy);
+}
+
+// ---------- Cached 2D Euclidean SDF + Gaussian-smoothed plush dome ----------
+interface MascotSdfData {
+  size: number;
+  sdf: Float32Array;
+  dome: Float32Array;
+}
+
+let cachedSdfData: MascotSdfData | null = null;
+
+function edt1d(
+  f: Float32Array,
+  n: number,
+  v: Int32Array,
+  z: Float32Array,
+  d: Float32Array,
+): void {
+  let k = 0;
+  v[0] = 0;
+  z[0] = -1e20;
+  z[1] = 1e20;
+
+  for (let q = 1; q < n; q++) {
+    let s = (f[q] + q * q - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+    while (s <= z[k]) {
+      k--;
+      s = (f[q] + q * q - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+    }
+    k++;
+    v[k] = q;
+    z[k] = s;
+    z[k + 1] = 1e20;
+  }
+
+  k = 0;
+  for (let q = 0; q < n; q++) {
+    while (z[k + 1] < q) k++;
+    const dx = q - v[k];
+    d[q] = dx * dx + f[v[k]];
+  }
+}
+
+function edt2d(grid: Float32Array, n: number): Float32Array {
+  const f = new Float32Array(n);
+  const d = new Float32Array(n);
+  const v = new Int32Array(n);
+  const z = new Float32Array(n + 1);
+  const tmp = new Float32Array(n * n);
+
+  for (let x = 0; x < n; x++) {
+    for (let y = 0; y < n; y++) f[y] = grid[y * n + x];
+    edt1d(f, n, v, z, d);
+    for (let y = 0; y < n; y++) tmp[y * n + x] = d[y];
+  }
+
+  const out = new Float32Array(n * n);
+  for (let y = 0; y < n; y++) {
+    const row = y * n;
+    for (let x = 0; x < n; x++) f[x] = tmp[row + x];
+    edt1d(f, n, v, z, d);
+    for (let x = 0; x < n; x++) out[row + x] = d[x];
+  }
+  return out;
+}
+
+function boxBlurSeparable(src: Float32Array, n: number, radius: number): Float32Array {
+  const inv = 1 / (radius * 2 + 1);
+  const tmp = new Float32Array(n * n);
+  const dst = new Float32Array(n * n);
+
+  for (let y = 0; y < n; y++) {
+    const row = y * n;
+    let sum = src[row] * (radius + 1);
+    for (let x = 1; x <= radius; x++) sum += src[row + Math.min(n - 1, x)];
+    for (let x = 0; x < n; x++) {
+      tmp[row + x] = sum * inv;
+      const addIdx = Math.min(n - 1, x + radius + 1);
+      const subIdx = Math.max(0, x - radius);
+      sum += src[row + addIdx] - src[row + subIdx];
+    }
+  }
+
+  for (let x = 0; x < n; x++) {
+    let sum = tmp[x] * (radius + 1);
+    for (let y = 1; y <= radius; y++) sum += tmp[Math.min(n - 1, y) * n + x];
+    for (let y = 0; y < n; y++) {
+      dst[y * n + x] = sum * inv;
+      const addIdx = Math.min(n - 1, y + radius + 1);
+      const subIdx = Math.max(0, y - radius);
+      sum += tmp[addIdx * n + x] - tmp[subIdx * n + x];
+    }
+  }
+
+  return dst;
+}
+
+function getMascotSdfData(): MascotSdfData | null {
+  if (cachedSdfData) return cachedSdfData;
+  if (typeof document === 'undefined') return null;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = SDF_SIZE;
+  canvas.height = SDF_SIZE;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, SDF_SIZE, SDF_SIZE);
+  ctx.save();
+  ctx.translate(SDF_SIZE / 2, SDF_SIZE / 2);
+  ctx.scale((SDF_SIZE / 2) * SVG_TO_WORLD, (SDF_SIZE / 2) * SVG_TO_WORLD);
+  ctx.translate(-SVG_CX, -SVG_CY);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill(new Path2D(MASCOT_BODY_PATH));
+  ctx.restore();
+
+  const img = ctx.getImageData(0, 0, SDF_SIZE, SDF_SIZE).data;
+  const count = SDF_SIZE * SDF_SIZE;
+  const INF = 1e12;
+  const fOut = new Float32Array(count);
+  const fIn = new Float32Array(count);
+  const maskF = new Float32Array(count);
+
+  for (let i = 0; i < count; i++) {
+    const a = img[i * 4 + 3] / 255;
+    maskF[i] = a;
+    if (a >= 0.5) {
+      fOut[i] = 0;
+      fIn[i] = INF;
+    } else {
+      fOut[i] = INF;
+      fIn[i] = 0;
+    }
+  }
+
+  const distOut = edt2d(fOut, SDF_SIZE);
+  const distIn = edt2d(fIn, SDF_SIZE);
+  const pxToWorld = 2 / SDF_SIZE;
+  const sdf = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    sdf[i] = (Math.sqrt(distOut[i]) - Math.sqrt(distIn[i])) * pxToWorld;
+  }
+
+  // Smooth out binary pixel staircase jitter while keeping Pokat silhouette within <0.4 CSS px
+  let smoothSdf = boxBlurSeparable(sdf, SDF_SIZE, 2);
+  smoothSdf = boxBlurSeparable(smoothSdf, SDF_SIZE, 2);
+
+  // 3-pass separable box blur (radius 14 -> Gaussian σ ≈ 14px) yields a C∞ smooth plush dome
+  let dome = boxBlurSeparable(maskF, SDF_SIZE, 14);
+  dome = boxBlurSeparable(dome, SDF_SIZE, 14);
+  dome = boxBlurSeparable(dome, SDF_SIZE, 14);
+  let maxDome = 1e-6;
+  for (let i = 0; i < count; i++) {
+    if (dome[i] > maxDome) maxDome = dome[i];
+  }
+  const invMax = 1 / maxDome;
+  for (let i = 0; i < count; i++) {
+    dome[i] *= invMax;
+  }
+
+  cachedSdfData = { size: SDF_SIZE, sdf: smoothSdf, dome };
+  return cachedSdfData;
+}
+
+const f32Buf = new Float32Array(1);
+const u32Buf = new Uint32Array(f32Buf.buffer);
+
+function floatToHalf(value: number): number {
+  f32Buf[0] = value;
+  const x = u32Buf[0];
+  const sign = (x >>> 16) & 0x8000;
+  let exp = ((x >>> 23) & 0xff) - 127 + 15;
+  let mant = x & 0x007fffff;
+
+  if (exp <= 0) {
+    if (exp < -10) return sign;
+    mant = (mant | 0x00800000) >>> (1 - exp);
+    return sign | ((mant + 0x1000) >>> 13);
+  }
+  if (exp >= 31) {
+    return sign | 0x7c00;
+  }
+  return sign | (exp << 10) | ((mant + 0x1000) >>> 13);
+}
+
+// ---------- WebGL2 Shaders ----------
+const VERT_SRC = `#version 300 es
+precision highp float;
+layout(location = 0) in vec2 aPos;
+void main() {
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}
+`;
+
+const FRAG_SRC = `#version 300 es
+precision highp float;
+
+uniform sampler2D uSdfTex;
+uniform int uSdfMode;
+uniform vec2 uResolution;
+uniform float uFovScale;
+uniform mat3 uInvRotMat;
+uniform vec2 uPullStretch;
+uniform vec2 uSquash;
+uniform vec2 uLook;
+uniform float uBlink;
+uniform int uMood;
+uniform float uIsDark;
+uniform float uOpacity;
+
+out vec4 fragColor;
+
+vec2 sampleTexBicubic(vec2 uv) {
+  vec2 texSize = vec2(256.0);
+  vec2 p = uv * texSize - 0.5;
+  vec2 f = fract(p);
+  vec2 f2 = f * f;
+  vec2 f3 = f2 * f;
+  vec2 w0 = (1.0 / 6.0) * (-f3 + 3.0 * f2 - 3.0 * f + 1.0);
+  vec2 w1 = (1.0 / 6.0) * (3.0 * f3 - 6.0 * f2 + 4.0);
+  vec2 w2 = (1.0 / 6.0) * (-3.0 * f3 + 3.0 * f2 + 3.0 * f + 1.0);
+  vec2 w3 = (1.0 / 6.0) * f3;
+  vec2 s0 = w0 + w1;
+  vec2 s1 = w2 + w3;
+  vec2 t0 = (p - f + 0.5 + w1 / s0 - 1.0) / texSize;
+  vec2 t1 = (p - f + 0.5 + w3 / s1 + 1.0) / texSize;
+  vec2 c00 = texture(uSdfTex, clamp(vec2(t0.x, t0.y), vec2(0.004), vec2(0.996))).rg;
+  vec2 c10 = texture(uSdfTex, clamp(vec2(t1.x, t0.y), vec2(0.004), vec2(0.996))).rg;
+  vec2 c01 = texture(uSdfTex, clamp(vec2(t0.x, t1.y), vec2(0.004), vec2(0.996))).rg;
+  vec2 c11 = texture(uSdfTex, clamp(vec2(t1.x, t1.y), vec2(0.004), vec2(0.996))).rg;
+  return mix(mix(c00, c10, s1.x), mix(c01, c11, s1.x), s1.y);
+}
+
+vec2 sampleField(vec2 pxy) {
+  vec2 uv = vec2(pxy.x * 0.5 + 0.5, -pxy.y * 0.5 + 0.5);
+  vec2 clampedUv = clamp(uv, vec2(0.004), vec2(0.996));
+  vec2 raw = sampleTexBicubic(clampedUv);
+  float d2 = (uSdfMode == 0) ? raw.r : (raw.r * 2.0 - 1.0);
+  vec2 over = max(abs(pxy) - vec2(0.992), vec2(0.0));
+  d2 += length(over);
+  return vec2(d2, raw.g);
+}
+
+float sdBody(vec3 p) {
+  vec2 f = sampleField(p.xy);
+  float d2 = f.x;
+  float dome = f.y;
+  float r = 0.28;
+  float k = 0.14;
+  float rEff = 0.5 * (r + sqrt(r * r + k * k));
+  float zScale = 0.92 + 0.72 * dome;
+  float u = d2 + r;
+  float qx = 0.5 * (u + sqrt(u * u + k * k));
+  float qz = p.z / zScale;
+  return (length(vec2(qx, qz)) - rEff) * 0.58;
+}
+
+vec3 deformPoint(vec3 pView) {
+  float volZ = sqrt(max(0.25, uSquash.x * uSquash.y));
+  vec3 q = vec3(pView.x / uSquash.x, pView.y / uSquash.y, pView.z * volZ);
+  float s = length(uPullStretch);
+  if (s > 0.0005) {
+    vec2 dir = uPullStretch / s;
+    vec2 perp = vec2(-dir.y, dir.x);
+    float along = dot(q.xy, dir);
+    float across = dot(q.xy, perp);
+    float stretch = 1.0 + s;
+    float invSqrt = inversesqrt(stretch);
+    q.xy = dir * (along / stretch) + perp * (across / invSqrt);
+    q.z = q.z / invSqrt;
+  }
+  return uInvRotMat * q;
+}
+
+float mapScene(vec3 pView) {
+  float s = length(uPullStretch);
+  float scaleSafety = (s > 0.0005) ? 0.85 : 1.0;
+  return sdBody(deformPoint(pView)) * scaleSafety;
+}
+
+vec3 calcNormal(vec3 pView) {
+  float eps = 0.0085;
+  vec2 k = vec2(1.0, -1.0);
+  return normalize(
+    k.xyy * mapScene(pView + k.xyy * eps) +
+    k.yyx * mapScene(pView + k.yyx * eps) +
+    k.yxy * mapScene(pView + k.yxy * eps) +
+    k.xxx * mapScene(pView + k.xxx * eps)
   );
-};
+}
+
+float sdSegment(vec2 p, vec2 a, vec2 b) {
+  vec2 pa = p - a;
+  vec2 ba = b - a;
+  float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+  return length(pa - ba * h);
+}
+
+float sdCapsule(vec2 p, float halfH, float rad) {
+  vec2 q = p;
+  q.y -= clamp(q.y, -halfH, halfH);
+  return length(q) - rad;
+}
+
+float sdSmileArc(vec2 p, float span, float height, float stroke) {
+  float t = clamp(p.x / span, -1.0, 1.0);
+  float cy = height * (1.0 - t * t);
+  float dy = p.y - cy;
+  vec2 closest = vec2(t * span, cy);
+  float d = length(p - closest);
+  // Subtle refinement for curved thickness
+  float slope = -2.0 * height * t / span;
+  float invL = inversesqrt(1.0 + slope * slope);
+  float approxD = abs(dy) * invL;
+  float dFinal = (abs(p.x) <= span) ? min(d, approxD) : d;
+  return dFinal - stroke;
+}
+
+float sdEyeChevron(vec2 p, float flipX, float halfW, float halfH, float stroke) {
+  vec2 q = vec2(p.x * flipX, p.y);
+  float d1 = sdSegment(q, vec2(-halfW, halfH), vec2(halfW, 0.0));
+  float d2 = sdSegment(q, vec2(halfW, 0.0), vec2(-halfW, -halfH));
+  return min(d1, d2) - stroke;
+}
+
+void main() {
+  vec2 ndc = (gl_FragCoord.xy / uResolution) * 2.0 - 1.0;
+  vec3 ro = vec3(0.0, 0.0, 3.25);
+  vec3 rd = normalize(vec3(ndc * uFovScale, -1.0));
+
+  // Analytical bounding sphere intersection
+  float b = dot(ro, rd);
+  float c = dot(ro, ro) - 1.18 * 1.18;
+  float disc = b * b - c;
+  if (disc < 0.0) {
+    fragColor = vec4(0.0);
+    return;
+  }
+  float sq = sqrt(disc);
+  float tMin = max(0.0, -b - sq);
+  float tMax = -b + sq;
+
+  float t = tMin;
+  float pixelRadius = (2.0 * uFovScale) / max(uResolution.y, 1.0);
+  float bestRatio = 10.0;
+  float bestT = tMin;
+  bool hit = false;
+
+  for (int i = 0; i < 72; i++) {
+    vec3 pos = ro + rd * t;
+    float d = mapScene(pos);
+    float ratio = d / max(pixelRadius * t, 1e-5);
+    if (ratio < bestRatio) {
+      bestRatio = ratio;
+      bestT = t;
+    }
+    if (d < 0.0006) {
+      hit = true;
+      break;
+    }
+    t += max(d, 0.0006);
+    if (t > tMax) break;
+  }
+
+  float cov = 0.0;
+  float hitT = t;
+  if (hit) {
+    cov = 1.0;
+  } else if (bestRatio < 1.0) {
+    cov = clamp(1.0 - bestRatio, 0.0, 1.0);
+    hitT = bestT;
+  } else {
+    fragColor = vec4(0.0);
+    return;
+  }
+
+  vec3 pView = ro + rd * hitT;
+  vec3 N = calcNormal(pView);
+  vec3 V = -rd;
+  vec3 pLocal = deformPoint(pView);
+  vec3 localN = normalize(uInvRotMat * N);
+
+  // Clean soft studio lighting (velvety pearl white + icy sky-blue falloff, zero flat blowout)
+  vec3 L1 = normalize(vec3(-0.42, 0.58, 0.72));
+  vec3 L2 = normalize(vec3(0.68, -0.32, -0.36));
+  float diff1 = clamp((dot(N, L1) + 0.48) / 1.48, 0.0, 1.0);
+  float diff2 = clamp((dot(N, L2) + 0.45) / 1.45, 0.0, 1.0);
+  float ao = 0.90 + 0.10 * smoothstep(-0.9, 0.5, N.y);
+
+  vec3 shadowCol = mix(vec3(0.76, 0.85, 0.96), vec3(0.66, 0.76, 0.91), uIsDark);
+  vec3 litCol = vec3(0.99, 0.995, 1.0);
+  vec3 col = mix(shadowCol, litCol, smoothstep(0.05, 0.95, diff1));
+  col *= ao;
+  col += vec3(0.035, 0.065, 0.115) * diff2;
+
+  vec3 H1 = normalize(L1 + V);
+  float ndh = max(dot(N, H1), 0.0);
+  float specBroad = pow(ndh, 14.0) * 0.09;
+  float specCrisp = pow(ndh, 48.0) * 0.12;
+  col += vec3(specBroad + specCrisp);
+
+  float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.5);
+  if (uIsDark < 0.5) {
+    col = mix(col, vec3(0.76, 0.85, 0.96), fres * 0.42);
+  } else {
+    col += vec3(0.09, 0.15, 0.25) * fres;
+  }
+
+  // Subtle back dimple hint when spun 180° (clean soft tone, zero eye bleed)
+  if (pLocal.z < -0.05 && localN.z < -0.15) {
+    float dBack = length((pLocal.xy - vec2(0.0, -0.02)) * vec2(1.0, 1.45));
+    float dimple = smoothstep(0.24, 0.0, dBack) * clamp(-localN.z, 0.0, 1.0);
+    col = mix(col, mix(vec3(0.88, 0.93, 0.99), vec3(0.84, 0.90, 0.98), uIsDark), dimple * 0.35);
+  }
+
+  // Surface-conforming 3D eyes on front hemisphere only
+  if (pLocal.z > 0.02 && localN.z > 0.05) {
+    float frontFade = smoothstep(0.05, 0.24, localN.z) * smoothstep(0.02, 0.10, pLocal.z);
+    float cs = cos(0.098);
+    float sn = sin(0.098);
+    mat2 unTilt = mat2(cs, sn, -sn, cs);
+
+    vec2 leftC = vec2(-0.145, -0.015) + uLook;
+    vec2 rightC = vec2(0.145, 0.014) + uLook;
+    vec2 pl = unTilt * (pLocal.xy - leftC);
+    vec2 pr = unTilt * (pLocal.xy - rightC);
+    float aa = max(pixelRadius * hitT * 1.15, 0.0055);
+    vec3 eyeCol = vec3(0.06, 0.09, 0.15);
+
+    if (uMood == 1) {
+      // Soft blush ellipses
+      vec2 blL = (pLocal.xy - (vec2(-0.28, -0.135) + uLook * 0.7)) / vec2(0.088, 0.048);
+      vec2 blR = (pLocal.xy - (vec2(0.28, -0.105) + uLook * 0.7)) / vec2(0.088, 0.048);
+      float blush = max(smoothstep(1.0, 0.15, length(blL)), smoothstep(1.0, 0.15, length(blR)));
+      col = mix(col, vec3(1.0, 0.56, 0.69), blush * 0.24 * frontFade);
+
+      float dL = sdSmileArc(pl - vec2(0.0, -0.026), 0.072, 0.056, 0.026);
+      float dR = sdSmileArc(pr - vec2(0.0, -0.026), 0.072, 0.056, 0.026);
+      float d = min(dL, dR);
+      float m = smoothstep(aa, -aa, d) * frontFade;
+      col = mix(col, eyeCol, m);
+    } else if (uMood == 2) {
+      float dL = sdEyeChevron(pl, 1.0, 0.056, 0.054, 0.024);
+      float dR = sdEyeChevron(pr, -1.0, 0.056, 0.054, 0.024);
+      float d = min(dL, dR);
+      float m = smoothstep(aa, -aa, d) * frontFade;
+      col = mix(col, eyeCol, m);
+    } else if (uMood == 3) {
+      float dL = sdSmileArc(pl - vec2(0.0, 0.022), 0.068, -0.036, 0.024);
+      float dR = sdSmileArc(pr - vec2(0.0, 0.022), 0.068, -0.036, 0.024);
+      float d = min(dL, dR);
+      float m = smoothstep(aa, -aa, d) * frontFade;
+      col = mix(col, eyeCol, m);
+    } else {
+      float scale = (uMood == 6) ? 1.10 : 1.0;
+      float halfH = (uMood == 4 ? 0.062 : 0.055 * mix(1.0, 0.14, uBlink)) * scale;
+      float rad = (uMood == 4 ? 0.041 : 0.0365) * scale;
+      float dL = sdCapsule(pl, halfH, rad);
+      float dR = sdCapsule(pr, halfH, rad);
+      float d = min(dL, dR);
+      float m = smoothstep(aa, -aa, d) * frontFade;
+      col = mix(col, eyeCol, m);
+
+      // Subtle glossy catchlight when eyes are open
+      if (uBlink < 0.45) {
+        vec2 glintOff = (uMood == 5) ? vec2(-0.008, 0.030) : vec2(-0.010, 0.034);
+        float glintR = (uMood == 4) ? 0.017 : 0.0135;
+        float gL = smoothstep(glintR + aa * 0.5, glintR - aa * 0.5, length(pl - glintOff));
+        float gR = smoothstep(glintR + aa * 0.5, glintR - aa * 0.5, length(pr - glintOff));
+        float g = max(gL, gR) * frontFade * m;
+        vec3 glintCol = (uMood == 5) ? vec3(0.45, 0.72, 1.0) : vec3(0.95, 0.98, 1.0);
+        float glintStrength = (uMood == 0) ? 0.55 : 0.9;
+        col = mix(col, glintCol, g * glintStrength);
+      }
+    }
+  }
+
+  col = clamp(col, 0.0, 1.0);
+  float finalAlpha = clamp(cov * uOpacity, 0.0, 1.0);
+  fragColor = vec4(col * finalAlpha, finalAlpha);
+}
+`;
+
+interface GlBundle {
+  gl: WebGL2RenderingContext;
+  program: WebGLProgram;
+  vao: WebGLVertexArrayObject;
+  vbo: WebGLBuffer;
+  sdfTex: WebGLTexture;
+  sdfMode: number;
+  uResolution: WebGLUniformLocation | null;
+  uFovScale: WebGLUniformLocation | null;
+  uInvRotMat: WebGLUniformLocation | null;
+  uPullStretch: WebGLUniformLocation | null;
+  uSquash: WebGLUniformLocation | null;
+  uLook: WebGLUniformLocation | null;
+  uBlink: WebGLUniformLocation | null;
+  uMood: WebGLUniformLocation | null;
+  uIsDark: WebGLUniformLocation | null;
+  uOpacity: WebGLUniformLocation | null;
+  uSdfTex: WebGLUniformLocation | null;
+  uSdfMode: WebGLUniformLocation | null;
+}
+
+function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader | null {
+  const sh = gl.createShader(type);
+  if (!sh) return null;
+  gl.shaderSource(sh, src);
+  gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+    gl.deleteShader(sh);
+    return null;
+  }
+  return sh;
+}
+
+function createSdfTexture(
+  gl: WebGL2RenderingContext,
+  data: MascotSdfData,
+): { tex: WebGLTexture; mode: number } | null {
+  const tex = gl.createTexture();
+  if (!tex) return null;
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+
+  // Flush any prior GL error before probing RG16F
+  while (gl.getError() !== gl.NO_ERROR) {
+    // clear
+  }
+
+  const count = data.size * data.size;
+  const rg16 = new Uint16Array(count * 2);
+  for (let i = 0; i < count; i++) {
+    rg16[i * 2] = floatToHalf(data.sdf[i]);
+    rg16[i * 2 + 1] = floatToHalf(data.dome[i]);
+  }
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RG16F,
+    data.size,
+    data.size,
+    0,
+    gl.RG,
+    gl.HALF_FLOAT,
+    rg16,
+  );
+  if (gl.getError() === gl.NO_ERROR) {
+    return { tex, mode: 0 };
+  }
+
+  // Safe RGBA8 fallback
+  const rgba8 = new Uint8Array(count * 4);
+  for (let i = 0; i < count; i++) {
+    rgba8[i * 4] = Math.round(clamp(data.sdf[i] * 0.5 + 0.5, 0, 1) * 255);
+    rgba8[i * 4 + 1] = Math.round(clamp(data.dome[i], 0, 1) * 255);
+    rgba8[i * 4 + 2] = 0;
+    rgba8[i * 4 + 3] = 255;
+  }
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA8,
+    data.size,
+    data.size,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    rgba8,
+  );
+  if (gl.getError() !== gl.NO_ERROR) {
+    gl.deleteTexture(tex);
+    return null;
+  }
+  return { tex, mode: 1 };
+}
+
+function initWebGlBundle(canvas: HTMLCanvasElement): GlBundle | null {
+  const gl = canvas.getContext('webgl2', {
+    alpha: true,
+    antialias: false,
+    premultipliedAlpha: true,
+    powerPreference: 'default',
+  });
+  if (!gl) return null;
+
+  const sdfData = getMascotSdfData();
+  if (!sdfData) return null;
+
+  const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
+  const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC);
+  if (!vs || !fs) {
+    if (vs) gl.deleteShader(vs);
+    if (fs) gl.deleteShader(fs);
+    return null;
+  }
+
+  const program = gl.createProgram();
+  if (!program) {
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    return null;
+  }
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+  gl.linkProgram(program);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    gl.deleteProgram(program);
+    return null;
+  }
+
+  const texInfo = createSdfTexture(gl, sdfData);
+  if (!texInfo) {
+    gl.deleteProgram(program);
+    return null;
+  }
+
+  const vao = gl.createVertexArray();
+  const vbo = gl.createBuffer();
+  if (!vao || !vbo) {
+    if (vao) gl.deleteVertexArray(vao);
+    if (vbo) gl.deleteBuffer(vbo);
+    gl.deleteTexture(texInfo.tex);
+    gl.deleteProgram(program);
+    return null;
+  }
+
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(
+    gl.ARRAY_BUFFER,
+    new Float32Array([-1, -1, 3, -1, -1, 3]),
+    gl.STATIC_DRAW,
+  );
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+
+  return {
+    gl,
+    program,
+    vao,
+    vbo,
+    sdfTex: texInfo.tex,
+    sdfMode: texInfo.mode,
+    uResolution: gl.getUniformLocation(program, 'uResolution'),
+    uFovScale: gl.getUniformLocation(program, 'uFovScale'),
+    uInvRotMat: gl.getUniformLocation(program, 'uInvRotMat'),
+    uPullStretch: gl.getUniformLocation(program, 'uPullStretch'),
+    uSquash: gl.getUniformLocation(program, 'uSquash'),
+    uLook: gl.getUniformLocation(program, 'uLook'),
+    uBlink: gl.getUniformLocation(program, 'uBlink'),
+    uMood: gl.getUniformLocation(program, 'uMood'),
+    uIsDark: gl.getUniformLocation(program, 'uIsDark'),
+    uOpacity: gl.getUniformLocation(program, 'uOpacity'),
+    uSdfTex: gl.getUniformLocation(program, 'uSdfTex'),
+    uSdfMode: gl.getUniformLocation(program, 'uSdfMode'),
+  };
+}
+
+function disposeGlBundle(bundle: GlBundle): void {
+  const { gl } = bundle;
+  gl.deleteBuffer(bundle.vbo);
+  gl.deleteVertexArray(bundle.vao);
+  gl.deleteTexture(bundle.sdfTex);
+  gl.deleteProgram(bundle.program);
+}
 
 export const PokatMascot: React.FC<PokatMascotProps> = ({
   size = 32,
@@ -243,37 +928,30 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
 }) => {
   const rawId = useId().replace(/:/g, '');
   const gradId = `pokat-mascot-grad-${rawId}`;
-  const backGradId = `pokat-mascot-back-${rawId}`;
-  const specGradId = `pokat-mascot-spec-${rawId}`;
-  const specClipId = `pokat-mascot-clip-${rawId}`;
-  const height = Math.round((116 / 133) * size);
-  const depth = Math.max(5.5, size * 0.135);
-  const perspectivePx = Math.max(260, Math.round(size * 5.2));
+  const height = Math.round((SVG_H / SVG_W) * size);
+  const canvasCssSize = Math.round(size * CANVAS_PAD_SCALE);
 
   const stageRef = useRef<HTMLDivElement>(null);
-  const pivotRef = useRef<HTMLDivElement>(null);
+  const glowRef = useRef<HTMLSpanElement>(null);
+  const moverRef = useRef<HTMLDivElement>(null);
   const shadowRef = useRef<HTMLDivElement>(null);
-  const specRef = useRef<SVGRadialGradientElement>(null);
-  const faceLayerRef = useRef<HTMLDivElement>(null);
-  const eyeTrackRef = useRef<SVGGElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const glBundleRef = useRef<GlBundle | null>(null);
+  const invMatRef = useRef<Float32Array>(new Float32Array(9));
   const flatSvgRef = useRef<SVGSVGElement>(null);
+  const eyeTrackRef = useRef<SVGGElement>(null);
 
   const prevStateRef = useRef<MascotState>(state);
-  const stateRef = useRef<MascotState>(state);
-  stateRef.current = state;
-
   const [justFinished, setJustFinished] = useState(false);
   const [overrideMood, setOverrideMood] = useState<MoodExpression | null>(null);
-  const [blinking, setBlinking] = useState(false);
   const [isDraggingUI, setIsDraggingUI] = useState(false);
-  const [particles, setParticles] = useState<MascotParticle[]>([]);
+  const [webglFailed, setWebglFailed] = useState(false);
 
-  const particleIdRef = useRef(1);
-  const particleTimersRef = useRef<number[]>([]);
   const moodTimerRef = useRef<number | null>(null);
   const lastTapRef = useRef<number>(0);
-
+  const isDarkRef = useRef<boolean>(readIsDarkMode());
   const reducedMotionRef = useRef(false);
+
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return undefined;
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -286,20 +964,31 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
   }, []);
 
   const physicsRef = useRef({
-    rotX: 0,
-    rotY: 0,
-    rotZ: 0,
-    velX: 0,
-    velY: 0,
-    velZ: 0,
+    quat: quatIdentity() as Quat,
+    omegaX: 0,
+    omegaY: 0,
+    omegaZ: 0,
     posX: 0,
     posY: 0,
     velPosX: 0,
     velPosY: 0,
+    stretchX: 0,
+    stretchY: 0,
+    velStretchX: 0,
+    velStretchY: 0,
     scaleX: 1,
     scaleY: 1,
     velScaleX: 0,
     velScaleY: 0,
+    popPhase: 'none' as PopPhase,
+    popElapsed: 0,
+    popScale: 1,
+    popOpacity: 1,
+    launchStartX: 0,
+    launchStartY: 0,
+    launchDirX: 0,
+    launchDirY: 0,
+    launchStartQuat: quatIdentity() as Quat,
     cursorLookX: 0,
     cursorLookY: 0,
     hoverTiltX: 0,
@@ -307,17 +996,15 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     hovering: false,
     dragging: false,
     didDrag: false,
+    pullingMood: false,
     dragStartX: 0,
     dragStartY: 0,
     lastPointerX: 0,
     lastPointerY: 0,
     lastMoveAt: 0,
-    spinAccum: 0,
-    lastTrailAt: 0,
-    petScore: 0,
-    lastPetDir: 0,
-    lastPetX: 0,
-    lastPetBurstAt: 0,
+    blinkValue: 0,
+    blinkTimer: 3.4,
+    blinkPhase: 0,
     time: 0,
     idleBehavior: 'none' as IdleBehavior,
     idleBehaviorEnd: 0,
@@ -325,7 +1012,6 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     errorStart: 0,
     rafId: null as number | null,
     lastFrameAt: 0,
-    glowCelebrateUntil: 0,
   });
 
   const effectiveState: MascotState = justFinished && state === 'idle' ? 'done' : state;
@@ -336,57 +1022,8 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
   const activeMoodRef = useRef<MoodExpression>(activeMood);
   activeMoodRef.current = activeMood;
 
-  const spawnParticles = useCallback(
-    (kind: 'sparkle' | 'heart', count: number, festive = false) => {
-      if (reducedMotionRef.current) return;
-      const spread = Math.max(46, size * 1.05);
-      const useGold = festive || isNewYearWeek();
-      const sparkleColors = useGold
-        ? ['#fbbf24', '#fde68a', '#0077ff', '#60a5fa', '#ffffff']
-        : ['#0077ff', '#60a5fa', '#93c5fd', '#ffffff'];
-      const heartColors = ['#fb7185', '#ff7aa2', '#f472b6', '#60a5fa'];
-      const created: MascotParticle[] = [];
-
-      for (let i = 0; i < count; i++) {
-        const id = particleIdRef.current++;
-        const angle =
-          kind === 'heart'
-            ? -Math.PI / 2 + (Math.random() - 0.5) * 1.3
-            : (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
-        const radius =
-          kind === 'heart'
-            ? spread * (0.72 + Math.random() * 0.4)
-            : spread * (0.78 + Math.random() * 0.55);
-        created.push({
-          id,
-          kind,
-          x: Math.round(Math.cos(angle) * radius),
-          y: Math.round(Math.sin(angle) * radius - (kind === 'heart' ? 16 : 2)),
-          rot: Math.round((Math.random() > 0.5 ? 1 : -1) * (60 + Math.random() * 140)),
-          size: kind === 'heart' ? Math.round(11 + Math.random() * 5) : Math.round(11 + Math.random() * 7),
-          color:
-            kind === 'heart'
-              ? heartColors[Math.floor(Math.random() * heartColors.length)]
-              : sparkleColors[Math.floor(Math.random() * sparkleColors.length)],
-          duration: kind === 'heart' ? 920 + Math.round(Math.random() * 240) : 700 + Math.round(Math.random() * 280),
-        });
-      }
-
-      setParticles((prev) => [...prev, ...created].slice(-MAX_PARTICLES));
-      const ids = new Set(created.map((c) => c.id));
-      const timer = window.setTimeout(() => {
-        setParticles((prev) => prev.filter((p) => !ids.has(p.id)));
-      }, 1220);
-      particleTimersRef.current.push(timer);
-    },
-    [size],
-  );
-
-  const flashMood = useCallback((mood: MoodExpression, durationMs: number, celebrate = false) => {
+  const flashMood = useCallback((mood: MoodExpression, durationMs: number) => {
     setOverrideMood(mood);
-    if (celebrate) {
-      physicsRef.current.glowCelebrateUntil = performance.now() + durationMs;
-    }
     if (moodTimerRef.current !== null) {
       window.clearTimeout(moodTimerRef.current);
     }
@@ -396,56 +1033,99 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     }, durationMs);
   }, []);
 
-  const applyDomTransforms = useCallback(() => {
+  const renderFrame = useCallback(() => {
     const p = physicsRef.current;
-    if (pivotRef.current) {
-      pivotRef.current.style.transform = `translate3d(${p.posX.toFixed(2)}px, ${p.posY.toFixed(2)}px, 0) rotateX(${p.rotX.toFixed(2)}deg) rotateY(${p.rotY.toFixed(2)}deg) rotateZ(${p.rotZ.toFixed(2)}deg) scale3d(${p.scaleX.toFixed(3)}, ${p.scaleY.toFixed(3)}, 1)`;
+
+    if (moverRef.current) {
+      moverRef.current.style.transform = `translate3d(calc(-50% + ${p.posX.toFixed(2)}px), calc(-50% + ${p.posY.toFixed(2)}px), 0) scale(${p.popScale.toFixed(3)})`;
+      moverRef.current.style.opacity = p.popOpacity.toFixed(3);
     }
+
+    if (glowRef.current) {
+      glowRef.current.style.transform = `translate3d(${(p.posX * 0.88).toFixed(2)}px, ${(p.posY * 0.88).toFixed(2)}px, 0) scale(${(0.55 + 0.45 * p.popScale).toFixed(3)})`;
+      glowRef.current.style.opacity = (p.popOpacity * 0.85).toFixed(3);
+    }
+
     if (shadowRef.current) {
-      const lift = clamp(-p.posY, -8, 30);
-      const sx = clamp(1 - lift / 95 + Math.abs(Math.sin((p.rotY * Math.PI) / 180)) * 0.08, 0.58, 1.15);
-      const op = clamp(0.95 - lift / 50, 0.25, 1);
-      shadowRef.current.style.transform = `translateX(calc(-50% + ${(p.posX * 0.65).toFixed(1)}px)) scaleX(${sx.toFixed(2)})`;
+      const lift = clamp(-p.posY, -10, 42);
+      const distFade = clamp(1 - Math.hypot(p.posX, p.posY) / 140, 0.15, 1);
+      const sx = clamp(1 - lift / 120, 0.56, 1.12);
+      const op = clamp((0.92 - lift / 64) * distFade * p.popOpacity, 0, 1);
+      shadowRef.current.style.transform = `translateX(calc(-50% + ${(p.posX * 0.55).toFixed(1)}px)) scaleX(${sx.toFixed(2)})`;
       shadowRef.current.style.opacity = op.toFixed(2);
     }
-    if (specRef.current) {
-      const sx = 50 + clamp(-Math.sin((p.rotY * Math.PI) / 180) * 38, -34, 34);
-      const sy = 28 + clamp(Math.sin((p.rotX * Math.PI) / 180) * 28, -22, 22);
-      specRef.current.setAttribute('cx', `${sx.toFixed(1)}%`);
-      specRef.current.setAttribute('cy', `${sy.toFixed(1)}%`);
+
+    const bundle = glBundleRef.current;
+    const canvas = canvasRef.current;
+    if (!bundle || !canvas) return;
+
+    const { gl } = bundle;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetPx = Math.max(2, Math.round(canvasCssSize * dpr));
+    if (canvas.width !== targetPx || canvas.height !== targetPx) {
+      canvas.width = targetPx;
+      canvas.height = targetPx;
     }
-    if (faceLayerRef.current) {
-      const ryRad = (p.rotY * Math.PI) / 180;
-      const rxRad = (p.rotX * Math.PI) / 180;
-      const frontDot = Math.cos(ryRad) * Math.cos(rxRad);
-      faceLayerRef.current.style.opacity = frontDot > 0.04 ? '1' : '0';
-    }
-    if (eyeTrackRef.current) {
-      let lx = p.cursorLookX;
-      let ly = p.cursorLookY;
-      const st = effectiveStateRef.current;
+
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    if (p.popOpacity <= 0.005) return;
+
+    let lx = p.cursorLookX;
+    let ly = p.cursorLookY;
+    const st = effectiveStateRef.current;
+    if (!p.frozen) {
       if (st === 'thinking') {
-        lx = Math.sin(p.time * 1.9) * 3.8;
-        ly = -3.4 + Math.cos(p.time * 1.1) * 0.8;
+        lx = Math.sin(p.time * 1.9) * 0.044;
+        ly = 0.036 + Math.cos(p.time * 1.1) * 0.008;
       } else if (st === 'working') {
-        lx = Math.sin(p.time * 4.2) * 2.6;
-        ly = Math.cos(p.time * 4.2) * 0.7;
+        lx = Math.sin(p.time * 4.2) * 0.032;
+        ly = Math.cos(p.time * 4.2) * 0.01;
       } else if (st === 'streaming') {
         lx = 0;
-        ly = Math.sin(p.time * 5.0) * 1.1;
+        ly = Math.sin(p.time * 5.0) * 0.014;
       } else if (st === 'idle' && p.idleBehavior === 'peek_left') {
-        lx = -4.2;
-        ly = 0.5;
+        lx = -0.05;
+        ly = -0.006;
       } else if (st === 'idle' && p.idleBehavior === 'peek_right') {
-        lx = 4.2;
-        ly = 0.5;
+        lx = 0.05;
+        ly = -0.006;
       }
-      eyeTrackRef.current.style.transform = `translate(${lx.toFixed(2)}px, ${ly.toFixed(2)}px)`;
     }
-  }, []);
+    lx = clamp(lx, -0.052, 0.052);
+    ly = clamp(ly, -0.046, 0.046);
+
+    const mood: MoodExpression = p.pullingMood ? 'pulling' : activeMoodRef.current;
+    const invMat = invMatRef.current;
+    quatToInvMat3(p.quat, invMat);
+
+    const fovScale = (0.77 * (canvasCssSize / Math.max(size, 1))) / 3.06;
+
+    gl.useProgram(bundle.program);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, bundle.sdfTex);
+    gl.uniform1i(bundle.uSdfTex, 0);
+    gl.uniform1i(bundle.uSdfMode, bundle.sdfMode);
+    gl.uniform2f(bundle.uResolution, canvas.width, canvas.height);
+    gl.uniform1f(bundle.uFovScale, fovScale);
+    gl.uniformMatrix3fv(bundle.uInvRotMat, false, invMat);
+    gl.uniform2f(bundle.uPullStretch, p.stretchX, p.stretchY);
+    gl.uniform2f(bundle.uSquash, p.scaleX, p.scaleY);
+    gl.uniform2f(bundle.uLook, lx, ly);
+    gl.uniform1f(bundle.uBlink, mood === 'normal' ? p.blinkValue : 0);
+    gl.uniform1i(bundle.uMood, moodToInt(mood));
+    gl.uniform1f(bundle.uIsDark, isDarkRef.current ? 1 : 0);
+    gl.uniform1f(bundle.uOpacity, 1);
+
+    gl.bindVertexArray(bundle.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindVertexArray(null);
+  }, [canvasCssSize, size]);
 
   const startLoop = useCallback(() => {
-    if (!interactive) return;
+    if (!interactive || webglFailed) return;
     const p = physicsRef.current;
     if (p.rafId !== null || p.frozen) return;
     p.lastFrameAt = performance.now();
@@ -453,7 +1133,7 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     const tick = (now: number) => {
       p.rafId = null;
       if (p.frozen) {
-        applyDomTransforms();
+        renderFrame();
         return;
       }
 
@@ -465,14 +1145,126 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
       const st = effectiveStateRef.current;
       const reduced = reducedMotionRef.current;
 
-      // Clear finished idle micro-behavior
+      // Smooth blink animation when normal
+      if ((animateIdle || float) && activeMoodRef.current === 'normal' && !p.pullingMood && !reduced) {
+        if (p.blinkPhase === 0) {
+          p.blinkTimer -= dt;
+          if (p.blinkTimer <= 0) {
+            p.blinkPhase = 0.001;
+          }
+        } else {
+          p.blinkPhase += dt;
+          const dur = 0.16;
+          if (p.blinkPhase >= dur) {
+            p.blinkPhase = 0;
+            p.blinkValue = 0;
+            p.blinkTimer = 3.2 + Math.random() * 2.8;
+          } else {
+            p.blinkValue = Math.sin((p.blinkPhase / dur) * Math.PI);
+          }
+        }
+      } else {
+        p.blinkValue = 0;
+        p.blinkPhase = 0;
+      }
+
+      // Clear expired idle micro-behavior
       if (p.idleBehavior !== 'none' && now > p.idleBehaviorEnd) {
         p.idleBehavior = 'none';
       }
 
-      let targetRotX = 0;
-      let targetRotY = Math.round(p.rotY / 360) * 360;
-      let targetRotZ = 0;
+      // Handle Gemini-style pull-away launch & smooth return state machine
+      if (p.popPhase !== 'none') {
+        p.popElapsed += dt;
+        if (p.popPhase === 'launching') {
+          const t = clamp(p.popElapsed / 0.22, 0, 1);
+          const easeIn = t * t;
+          const travel = Math.max(66, size * 0.92) * easeIn;
+          p.posX = p.launchStartX + p.launchDirX * travel;
+          p.posY = p.launchStartY + p.launchDirY * travel;
+          p.stretchX += (p.launchDirX * 0.22 - p.stretchX) * Math.min(1, dt * 20);
+          p.stretchY += (-p.launchDirY * 0.22 - p.stretchY) * Math.min(1, dt * 20);
+          p.popScale = 1 - 0.74 * easeIn;
+          p.popOpacity = 1 - easeIn;
+          const spinQ = quatFromAxisAngle(-p.launchDirY, p.launchDirX, 0.25, t * 2.1);
+          p.quat = quatNormalize(quatMul(spinQ, p.launchStartQuat));
+
+          if (t >= 1) {
+            p.popPhase = 'away';
+            p.popElapsed = 0;
+            p.popOpacity = 0;
+            p.posX = 0;
+            p.posY = 0;
+            p.stretchX = 0;
+            p.stretchY = 0;
+            p.velPosX = 0;
+            p.velPosY = 0;
+            p.velStretchX = 0;
+            p.velStretchY = 0;
+            p.omegaX = 0;
+            p.omegaY = 0;
+            p.omegaZ = 0;
+            p.pullingMood = false;
+            p.quat = quatFromEulerYXZ(0.45, -0.22, 0.14);
+          }
+          renderFrame();
+          p.rafId = window.requestAnimationFrame(tick);
+          return;
+        }
+
+        if (p.popPhase === 'away') {
+          p.popOpacity = 0;
+          if (p.popElapsed >= 0.48) {
+            p.popPhase = 'returning';
+            p.popElapsed = 0;
+            p.posX = 0;
+            p.posY = -12;
+            p.velPosX = 0;
+            p.velPosY = 0;
+            p.popScale = 0.52;
+            p.scaleX = 1.06;
+            p.scaleY = 0.94;
+            p.quat = quatFromEulerYXZ(-0.95, 0.24, 0.1);
+            flashMood('happy', 780);
+          }
+          renderFrame();
+          p.rafId = window.requestAnimationFrame(tick);
+          return;
+        }
+
+        if (p.popPhase === 'returning') {
+          const t = clamp(p.popElapsed / 0.56, 0, 1);
+          const fadeT = clamp(p.popElapsed / 0.18, 0, 1);
+          p.popOpacity = fadeT;
+          // Smooth damped elastic pop-in: 0.52 -> ~1.07 -> 1.0
+          const spring =
+            1 - Math.exp(-7.4 * t) * Math.cos(t * Math.PI * 2.15);
+          p.popScale = 0.52 + 0.48 * spring;
+          p.posY += (0 - p.posY) * Math.min(1, dt * 11);
+          p.quat = quatSlerp(p.quat, quatIdentity(), 1 - Math.exp(-7.2 * dt));
+          p.scaleX += (1 - p.scaleX) * Math.min(1, dt * 10);
+          p.scaleY += (1 - p.scaleY) * Math.min(1, dt * 10);
+
+          if (t >= 1) {
+            p.popPhase = 'none';
+            p.popElapsed = 0;
+            p.popScale = 1;
+            p.popOpacity = 1;
+            p.posX = 0;
+            p.posY = 0;
+            p.scaleX = 1;
+            p.scaleY = 1;
+          }
+          renderFrame();
+          p.rafId = window.requestAnimationFrame(tick);
+          return;
+        }
+      }
+
+      // Target orientation & posture
+      let targetYaw = 0;
+      let targetPitch = 0;
+      let targetRoll = 0;
       let targetPosX = 0;
       let targetPosY = 0;
       let targetScaleX = 1;
@@ -480,138 +1272,138 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
 
       if (!reduced) {
         if (st === 'loading_model') {
-          targetRotY += Math.sin(p.time * 1.2) * 12;
-          targetRotZ = Math.sin(p.time * 0.9) * 3.5;
+          targetYaw += Math.sin(p.time * 1.2) * 0.2;
+          targetRoll = Math.sin(p.time * 0.9) * 0.06;
           targetPosY = Math.sin(p.time * 1.4) * 2.5;
         } else if (st === 'thinking') {
-          targetRotY += Math.sin(p.time * 1.55) * 16;
-          targetRotX = -5 + Math.cos(p.time * 1.1) * 4;
-          targetRotZ = Math.sin(p.time * 1.25) * 6.5;
-          targetPosY = Math.sin(p.time * 1.9) * 3.2;
+          targetYaw += Math.sin(p.time * 1.5) * 0.28;
+          targetPitch = -0.08 + Math.cos(p.time * 1.1) * 0.07;
+          targetRoll = Math.sin(p.time * 1.2) * 0.1;
+          targetPosY = Math.sin(p.time * 1.9) * 3.0;
         } else if (st === 'working') {
-          targetRotX = 10 + Math.sin(p.time * 5.2) * 4;
-          targetRotY += Math.sin(p.time * 3.1) * 10;
-          targetPosY = -Math.abs(Math.sin(p.time * 5.2)) * 4.5;
-          const sq = Math.sin(p.time * 5.2) * 0.04;
+          targetPitch = 0.14 + Math.sin(p.time * 5.2) * 0.06;
+          targetYaw += Math.sin(p.time * 3.1) * 0.16;
+          targetPosY = -Math.abs(Math.sin(p.time * 5.2)) * 4.2;
+          const sq = Math.sin(p.time * 5.2) * 0.035;
           targetScaleX = 1 + sq;
           targetScaleY = 1 - sq;
         } else if (st === 'streaming') {
-          targetRotX = Math.sin(p.time * 5.4) * 6.5;
-          targetRotZ = Math.sin(p.time * 2.8) * 3.2;
-          targetPosY = Math.sin(p.time * 5.4) * 1.8;
+          targetPitch = Math.sin(p.time * 5.4) * 0.1;
+          targetRoll = Math.sin(p.time * 2.8) * 0.05;
+          targetPosY = Math.sin(p.time * 5.4) * 1.6;
         } else if (st === 'approval') {
-          targetRotY += -14 + Math.sin(p.time * 1.8) * 4;
-          targetRotZ = 7;
-          targetPosY = Math.sin(p.time * 2.2) * 2.4;
+          targetYaw += -0.22 + Math.sin(p.time * 1.8) * 0.06;
+          targetRoll = 0.11;
+          targetPosY = Math.sin(p.time * 2.2) * 2.2;
         } else if (st === 'error') {
           const elap = (now - p.errorStart) / 1000;
-          const env = Math.max(0, Math.exp(-elap * 3.6));
-          targetRotY += Math.sin(elap * 24) * 22 * env;
-          targetRotZ = Math.sin(elap * 20) * 6 * env;
-          targetRotX = 6 * env;
+          const env = Math.max(0, Math.exp(-elap * 3.4));
+          targetYaw += Math.sin(elap * 24) * 0.38 * env;
+          targetRoll = Math.sin(elap * 20) * 0.1 * env;
+          targetPitch = 0.1 * env;
         } else if (float) {
           targetPosY = Math.sin(p.time * 1.75) * 3.2;
-          targetRotZ = Math.sin(p.time * 1.15) * 1.8;
+          targetRoll = Math.sin(p.time * 1.15) * 0.03;
         }
 
         if (st === 'idle' && p.idleBehavior !== 'none') {
-          if (p.idleBehavior === 'peek_left') targetRotY += -22;
-          else if (p.idleBehavior === 'peek_right') targetRotY += 22;
-          else if (p.idleBehavior === 'tilt') targetRotZ += 11;
+          if (p.idleBehavior === 'peek_left') targetYaw -= 0.34;
+          else if (p.idleBehavior === 'peek_right') targetYaw += 0.34;
+          else if (p.idleBehavior === 'tilt') targetRoll += 0.16;
         }
       }
 
       if (p.hovering && !p.dragging) {
-        targetRotY += p.hoverTiltY;
-        targetRotX += p.hoverTiltX;
+        targetYaw += p.hoverTiltY;
+        targetPitch += p.hoverTiltX;
       }
 
-      if (!p.dragging) {
-        const angSpeed = Math.hypot(p.velX, p.velY);
-        const coasting = Math.abs(p.velY) > 140 || Math.abs(p.velX) > 140;
+      const targetQuat = quatFromEulerYXZ(targetYaw, targetPitch, targetRoll);
 
-        if (coasting) {
-          // Smooth inertial momentum spin
-          const damp = Math.exp(-2.35 * dt);
-          p.velY *= damp;
-          p.velX *= damp;
-          p.rotY += p.velY * dt;
-          p.rotX = clamp(p.rotX + p.velX * dt, -72, 72);
-        } else {
-          // Snap back gently to nearest front-facing 360° multiple
-          const nearestFront = Math.round(p.rotY / 360) * 360;
-          const goalY =
-            nearestFront + (targetRotY - Math.round(targetRotY / 360) * 360);
-          const kRot = 52;
-          const dRot = 9.5;
-          p.velY += ((goalY - p.rotY) * kRot - p.velY * dRot) * dt;
-          p.velX += ((targetRotX - p.rotX) * kRot - p.velX * dRot) * dt;
-          p.rotY += p.velY * dt;
-          p.rotX += p.velX * dt;
+      if (!p.dragging) {
+        // Silky inertial 3D tumbling momentum
+        const omegaMag = Math.hypot(p.omegaX, p.omegaY, p.omegaZ);
+        if (omegaMag > 0.04) {
+          const stepQuat = quatFromAxisAngle(p.omegaX, p.omegaY, p.omegaZ, omegaMag * dt);
+          p.quat = quatNormalize(quatMul(stepQuat, p.quat));
+          const damp = Math.exp(-2.3 * dt);
+          p.omegaX *= damp;
+          p.omegaY *= damp;
+          p.omegaZ *= damp;
         }
 
-        const kZ = 48;
-        const dZ = 9;
-        p.velZ += ((targetRotZ - p.rotZ) * kZ - p.velZ * dZ) * dt;
-        p.rotZ += p.velZ * dt;
+        // Smooth spherical spring back to target orientation once momentum slows
+        if (omegaMag < 1.35) {
+          const settleRate = p.hovering ? 6.5 : 4.8;
+          p.quat = quatSlerp(p.quat, targetQuat, 1 - Math.exp(-settleRate * dt));
+        }
 
-        // Elastic position spring (bounce back from rubber-band pull or hop)
-        const kPos = 155;
-        const dPos = 12.5;
+        // Elastic position spring back to resting anchor
+        const kPos = 210;
+        const dPos = 13.5;
         p.velPosX += ((targetPosX - p.posX) * kPos - p.velPosX * dPos) * dt;
         p.velPosY += ((targetPosY - p.posY) * kPos - p.velPosY * dPos) * dt;
         p.posX += p.velPosX * dt;
         p.posY += p.velPosY * dt;
 
+        // Elastic mochi stretch rebound
+        const kStr = 240;
+        const dStr = 14.5;
+        p.velStretchX += (-p.stretchX * kStr - p.velStretchX * dStr) * dt;
+        p.velStretchY += (-p.stretchY * kStr - p.velStretchY * dStr) * dt;
+        p.stretchX += p.velStretchX * dt;
+        p.stretchY += p.velStretchY * dt;
+
         // Squash-and-stretch spring
         const kSc = 220;
-        const dSc = 15;
+        const dSc = 14.5;
         p.velScaleX += ((targetScaleX - p.scaleX) * kSc - p.velScaleX * dSc) * dt;
         p.velScaleY += ((targetScaleY - p.scaleY) * kSc - p.velScaleY * dSc) * dt;
         p.scaleX += p.velScaleX * dt;
         p.scaleY += p.velScaleY * dt;
-
-        if (angSpeed > 260 && now - p.lastTrailAt > 95) {
-          p.lastTrailAt = now;
-          spawnParticles('sparkle', 1, Math.abs(p.velY) > 520);
-        }
       } else {
-        // Gentle squash while grabbed
-        p.scaleX += (1.07 - p.scaleX) * Math.min(1, dt * 16);
-        p.scaleY += (0.93 - p.scaleY) * Math.min(1, dt * 16);
+        // Gentle cushion compression while held
+        p.scaleX += (1.03 - p.scaleX) * Math.min(1, dt * 16);
+        p.scaleY += (0.97 - p.scaleY) * Math.min(1, dt * 16);
       }
 
-      applyDomTransforms();
+      renderFrame();
 
-      // Auto-sleep check: pause rAF when idle and completely settled
+      // Auto-sleep check: pause rAF cleanly when settled (0% idle CPU/GPU)
+      const qDiff = quatAngle(p.quat, targetQuat);
+      const omegaLeft = Math.hypot(p.omegaX, p.omegaY, p.omegaZ);
       const settled =
         !p.dragging &&
         !p.hovering &&
         st === 'idle' &&
         !float &&
         p.idleBehavior === 'none' &&
-        Math.abs(p.velY) < 0.8 &&
-        Math.abs(p.velX) < 0.8 &&
-        Math.abs(p.velZ) < 0.8 &&
+        p.blinkPhase === 0 &&
+        omegaLeft < 0.04 &&
+        qDiff < 0.004 &&
         Math.abs(p.velPosX) < 0.25 &&
         Math.abs(p.velPosY) < 0.25 &&
-        Math.abs(p.posX) < 0.25 &&
-        Math.abs(p.posY) < 0.25 &&
-        Math.abs(p.rotX) < 0.35 &&
-        Math.abs(p.rotZ) < 0.35 &&
-        Math.abs(p.rotY - Math.round(p.rotY / 360) * 360) < 0.35 &&
+        Math.abs(p.posX) < 0.2 &&
+        Math.abs(p.posY) < 0.2 &&
+        Math.abs(p.stretchX) < 0.002 &&
+        Math.abs(p.stretchY) < 0.002 &&
+        Math.abs(p.velStretchX) < 0.01 &&
+        Math.abs(p.velStretchY) < 0.01 &&
         Math.abs(p.scaleX - 1) < 0.004 &&
         Math.abs(p.scaleY - 1) < 0.004;
 
       if (settled) {
-        p.rotY = Math.round(p.rotY / 360) * 360;
-        p.rotX = 0;
-        p.rotZ = 0;
+        p.quat = targetQuat;
+        p.omegaX = 0;
+        p.omegaY = 0;
+        p.omegaZ = 0;
         p.posX = 0;
         p.posY = 0;
+        p.stretchX = 0;
+        p.stretchY = 0;
         p.scaleX = 1;
         p.scaleY = 1;
-        applyDomTransforms();
+        renderFrame();
         return;
       }
 
@@ -619,57 +1411,97 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     };
 
     p.rafId = window.requestAnimationFrame(tick);
-  }, [applyDomTransforms, float, interactive, spawnParticles]);
+  }, [animateIdle, flashMood, float, interactive, renderFrame, size, webglFailed]);
 
-  // State transition reactions (`done` celebratory twirl, `error` wobble)
+  // Initialize WebGL2 context once when interactive
   useEffect(() => {
-    const prev = prevStateRef.current;
-    prevStateRef.current = state;
-    if (isActiveState(prev) && state === 'idle') {
-      setJustFinished(true);
-      if (interactive && !reducedMotionRef.current) {
-        const p = physicsRef.current;
-        p.velY += 720;
-        p.velPosY -= 165;
-        p.scaleX = 1.14;
-        p.scaleY = 0.86;
-        p.glowCelebrateUntil = performance.now() + 1200;
-        spawnParticles('sparkle', 8, true);
-        startLoop();
+    if (!interactive || webglFailed) return undefined;
+    const canvas = canvasRef.current;
+    if (!canvas) return undefined;
+
+    const bundle = initWebGlBundle(canvas);
+    if (!bundle) {
+      setWebglFailed(true);
+      return undefined;
+    }
+    glBundleRef.current = bundle;
+
+    const onContextLost = (ev: Event) => {
+      ev.preventDefault();
+      if (physicsRef.current.rafId !== null) {
+        window.cancelAnimationFrame(physicsRef.current.rafId);
+        physicsRef.current.rafId = null;
       }
-      const timer = window.setTimeout(() => setJustFinished(false), 1150);
-      return () => window.clearTimeout(timer);
-    }
-    if (state === 'error' && interactive) {
-      physicsRef.current.errorStart = performance.now();
-      startLoop();
-    } else if (state !== 'idle' && justFinished) {
-      setJustFinished(false);
-    }
-    if (interactive) startLoop();
-    return undefined;
-  }, [interactive, justFinished, spawnParticles, startLoop, state]);
+      setWebglFailed(true);
+    };
+    canvas.addEventListener('webglcontextlost', onContextLost, false);
 
-  // Kick off float loop on mount when interactive
-  useEffect(() => {
-    if (!interactive) return undefined;
-    applyDomTransforms();
+    // Watch Light/Dark theme toggles and immediately re-render
+    isDarkRef.current = readIsDarkMode();
+    const observer = new MutationObserver(() => {
+      const nextDark = readIsDarkMode();
+      if (nextDark !== isDarkRef.current) {
+        isDarkRef.current = nextDark;
+        renderFrame();
+      }
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'data-theme'],
+    });
+
+    renderFrame();
     startLoop();
+
     return () => {
+      observer.disconnect();
+      canvas.removeEventListener('webglcontextlost', onContextLost);
       const p = physicsRef.current;
       if (p.rafId !== null) {
         window.cancelAnimationFrame(p.rafId);
         p.rafId = null;
       }
+      disposeGlBundle(bundle);
+      glBundleRef.current = null;
     };
-  }, [applyDomTransforms, interactive, startLoop]);
+  }, [interactive, renderFrame, startLoop, webglFailed]);
 
-  // Random playful idle micro-behaviors (every 9–16s without spinning rAF when idle)
+  // Wake rAF whenever active state or mood changes
   useEffect(() => {
-    if (!interactive || !animateIdle) return undefined;
+    const prev = prevStateRef.current;
+    prevStateRef.current = state;
+    if (isActiveState(prev) && state === 'idle') {
+      setJustFinished(true);
+      if (interactive && !webglFailed && !reducedMotionRef.current) {
+        const p = physicsRef.current;
+        p.omegaY += 10.5;
+        p.velPosY -= 155;
+        p.scaleX = 1.12;
+        p.scaleY = 0.88;
+        startLoop();
+      }
+      const timer = window.setTimeout(() => setJustFinished(false), 1050);
+      return () => window.clearTimeout(timer);
+    }
+    if (state === 'error' && interactive && !webglFailed) {
+      physicsRef.current.errorStart = performance.now();
+      startLoop();
+    } else if (state !== 'idle' && justFinished) {
+      setJustFinished(false);
+    }
+    if (interactive && !webglFailed) {
+      renderFrame();
+      startLoop();
+    }
+    return undefined;
+  }, [interactive, justFinished, renderFrame, startLoop, state, webglFailed]);
+
+  // Subtle idle micro-behaviors (no particles, just natural glance/tilt/hop)
+  useEffect(() => {
+    if (!interactive || webglFailed || !animateIdle) return undefined;
     let timer: number | null = null;
     const schedule = () => {
-      const delay = 9000 + Math.round(Math.random() * 7000);
+      const delay = 8500 + Math.round(Math.random() * 6500);
       timer = window.setTimeout(() => {
         const p = physicsRef.current;
         if (
@@ -677,16 +1509,17 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
           !p.dragging &&
           !p.hovering &&
           !p.frozen &&
+          p.popPhase === 'none' &&
           !reducedMotionRef.current
         ) {
           const choices: IdleBehavior[] = ['peek_left', 'peek_right', 'tilt', 'hop'];
           const pick = choices[Math.floor(Math.random() * choices.length)];
           p.idleBehavior = pick;
-          p.idleBehaviorEnd = performance.now() + (pick === 'hop' ? 700 : 1850);
+          p.idleBehaviorEnd = performance.now() + (pick === 'hop' ? 720 : 1900);
           if (pick === 'hop') {
-            p.velPosY -= 120;
-            p.scaleX = 1.1;
-            p.scaleY = 0.9;
+            p.velPosY -= 115;
+            p.scaleX = 1.09;
+            p.scaleY = 0.91;
           }
           startLoop();
         }
@@ -697,39 +1530,23 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     return () => {
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [animateIdle, interactive, startLoop]);
+  }, [animateIdle, interactive, startLoop, webglFailed]);
 
-  // Occasional blink for 3D face
+  // Re-render when mood override changes while sleeping or frozen
   useEffect(() => {
-    if (!interactive || (!animateIdle && !float)) return undefined;
-    let timer: number | null = null;
-    let endTimer: number | null = null;
-    const scheduleBlink = () => {
-      timer = window.setTimeout(() => {
-        if (activeMoodRef.current === 'normal') {
-          setBlinking(true);
-          endTimer = window.setTimeout(() => setBlinking(false), 130);
-        }
-        scheduleBlink();
-      }, 3600 + Math.round(Math.random() * 2600));
-    };
-    scheduleBlink();
-    return () => {
-      if (timer !== null) window.clearTimeout(timer);
-      if (endTimer !== null) window.clearTimeout(endTimer);
-    };
-  }, [animateIdle, float, interactive]);
+    if (!interactive || webglFailed) return;
+    renderFrame();
+    if (!physicsRef.current.frozen) startLoop();
+  }, [activeMood, interactive, renderFrame, startLoop, webglFailed]);
 
-  // Clean up particle and mood timers on unmount
+  // Clean up mood timer on unmount
   useEffect(() => {
     return () => {
-      for (const id of particleTimersRef.current) window.clearTimeout(id);
-      particleTimersRef.current = [];
       if (moodTimerRef.current !== null) window.clearTimeout(moodTimerRef.current);
     };
   }, []);
 
-  // Cursor eye-tracking (works for both flat 2D & 3D interactive modes)
+  // Cursor eye-tracking
   useEffect(() => {
     if (!trackCursor) {
       physicsRef.current.cursorLookX = 0;
@@ -737,6 +1554,7 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
       if (eyeTrackRef.current) {
         eyeTrackRef.current.style.transform = 'translate(0px, 0px)';
       }
+      if (interactive && !webglFailed) renderFrame();
       return undefined;
     }
 
@@ -746,7 +1564,7 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
 
     const applyLook = () => {
       rafId = null;
-      const anchor = interactive ? stageRef.current : flatSvgRef.current;
+      const anchor = interactive && !webglFailed ? stageRef.current : flatSvgRef.current;
       if (!anchor) return;
       const rect = anchor.getBoundingClientRect();
       const cx = rect.left + rect.width / 2;
@@ -755,15 +1573,17 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
       const dy = lastY - cy;
       const dist = Math.hypot(dx, dy);
       const maxRange = 280;
-      const scale = dist > 0 ? Math.min(1, dist / maxRange) : 0;
-      const nx = dist > 0 ? (dx / dist) * scale : 0;
-      const ny = dist > 0 ? (dy / dist) * scale : 0;
-      physicsRef.current.cursorLookX = nx * 3.9;
-      physicsRef.current.cursorLookY = ny * 2.7;
+      const ratio = dist > 0 ? Math.min(1, dist / maxRange) : 0;
+      const nx = dist > 0 ? (dx / dist) * ratio : 0;
+      const ny = dist > 0 ? (dy / dist) * ratio : 0;
 
-      if (interactive) {
-        if (physicsRef.current.rafId === null && !physicsRef.current.frozen && eyeTrackRef.current) {
-          eyeTrackRef.current.style.transform = `translate(${(nx * 3.9).toFixed(2)}px, ${(ny * 2.7).toFixed(2)}px)`;
+      // World Y is UP, pointer Y is DOWN
+      physicsRef.current.cursorLookX = nx * 0.048;
+      physicsRef.current.cursorLookY = -ny * 0.036;
+
+      if (interactive && !webglFailed) {
+        if (physicsRef.current.rafId === null && !physicsRef.current.frozen) {
+          renderFrame();
         }
       } else if (eyeTrackRef.current && effectiveStateRef.current === 'idle') {
         eyeTrackRef.current.style.transform = `translate(${(nx * 3.8).toFixed(2)}px, ${(ny * 2.6).toFixed(2)}px)`;
@@ -781,7 +1601,11 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     const onMouseLeave = () => {
       physicsRef.current.cursorLookX = 0;
       physicsRef.current.cursorLookY = 0;
-      if (eyeTrackRef.current) {
+      if (interactive && !webglFailed) {
+        if (physicsRef.current.rafId === null && !physicsRef.current.frozen) {
+          renderFrame();
+        }
+      } else if (eyeTrackRef.current) {
         eyeTrackRef.current.style.transform = 'translate(0px, 0px)';
       }
     };
@@ -793,68 +1617,119 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
       document.removeEventListener('mouseleave', onMouseLeave);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [interactive, trackCursor]);
+  }, [interactive, renderFrame, trackCursor, webglFailed]);
 
-  // Smoke screenshot hook for verifying rotated 3D poses & particle effects
+  // Smoke verification hooks
   useEffect(() => {
     if (!enableSmokeHook || !interactive) return undefined;
-    window.__pokatSmokeSpinMascot = (rotY: number, rotX: number, mood?: string) => {
+    window.__pokatSmokeSpinMascot = (
+      rotY: number,
+      rotX: number,
+      mood?: string,
+      pullX = 0,
+      pullY = 0,
+    ) => {
       const p = physicsRef.current;
       p.frozen = true;
       if (p.rafId !== null) {
         window.cancelAnimationFrame(p.rafId);
         p.rafId = null;
       }
-      p.rotY = rotY;
-      p.rotX = rotX;
-      p.rotZ = 0;
-      p.posX = 0;
-      p.posY = 0;
+      p.popPhase = 'none';
+      p.popScale = 1;
+      p.popOpacity = 1;
+      p.quat = quatFromEulerYXZ((rotY * Math.PI) / 180, (rotX * Math.PI) / 180, 0);
+      p.posX = pullX;
+      p.posY = pullY;
+      const pullDist = Math.hypot(pullX, pullY);
+      if (pullDist > 8) {
+        const str = Math.min(0.21, (pullDist / 115) * 0.21);
+        p.stretchX = (pullX / pullDist) * str;
+        p.stretchY = (-pullY / pullDist) * str;
+      } else {
+        p.stretchX = 0;
+        p.stretchY = 0;
+      }
       p.scaleX = 1;
       p.scaleY = 1;
+      p.blinkValue = 0;
       const parsed = parseMood(mood);
-      if (parsed) {
+      if (parsed === 'pulling') {
+        p.pullingMood = true;
+      } else {
+        p.pullingMood = false;
         setOverrideMood(parsed);
-        if (parsed === 'excited' || parsed === 'happy') {
-          p.glowCelebrateUntil = performance.now() + 5000;
-          spawnParticles('sparkle', 8, true);
-        }
       }
-      applyDomTransforms();
+      renderFrame();
+    };
+    window.__pokatSmokeMascotInfo = () => {
+      const p = physicsRef.current;
+      return {
+        webgl: glBundleRef.current !== null && !webglFailed,
+        sdfMode: glBundleRef.current?.sdfMode ?? -1,
+        popPhase: p.popPhase,
+        posX: Number(p.posX.toFixed(2)),
+        posY: Number(p.posY.toFixed(2)),
+        opacity: Number(p.popOpacity.toFixed(3)),
+        stretchMag: Number(Math.hypot(p.stretchX, p.stretchY).toFixed(3)),
+      };
     };
     return () => {
       delete window.__pokatSmokeSpinMascot;
+      delete window.__pokatSmokeMascotInfo;
     };
-  }, [applyDomTransforms, enableSmokeHook, interactive, spawnParticles]);
+  }, [enableSmokeHook, interactive, renderFrame, webglFailed]);
+
+  const triggerLaunch = useCallback(
+    (dirX: number, dirY: number) => {
+      const p = physicsRef.current;
+      const len = Math.hypot(dirX, dirY);
+      const nx = len > 1e-4 ? dirX / len : 0;
+      const ny = len > 1e-4 ? dirY / len : 1;
+      p.dragging = false;
+      p.pullingMood = false;
+      setIsDraggingUI(false);
+      p.popPhase = 'launching';
+      p.popElapsed = 0;
+      p.launchStartX = p.posX;
+      p.launchStartY = p.posY;
+      p.launchDirX = nx;
+      p.launchDirY = ny;
+      p.launchStartQuat = [p.quat[0], p.quat[1], p.quat[2], p.quat[3]];
+      startLoop();
+    },
+    [startLoop],
+  );
 
   // Interactive pointer handlers
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!interactive || e.button !== 0) return;
+    if (!interactive || webglFailed || e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     const p = physicsRef.current;
+    if (p.popPhase !== 'none') return;
     p.frozen = false;
     p.dragging = true;
     p.didDrag = false;
+    p.pullingMood = false;
     p.dragStartX = e.clientX;
     p.dragStartY = e.clientY;
     p.lastPointerX = e.clientX;
     p.lastPointerY = e.clientY;
     p.lastMoveAt = performance.now();
-    p.velX = 0;
-    p.velY = 0;
-    p.spinAccum = 0;
-    p.scaleX = 1.09;
-    p.scaleY = 0.91;
+    p.omegaX = 0;
+    p.omegaY = 0;
+    p.omegaZ = 0;
+    p.scaleX = 1.04;
+    p.scaleY = 0.96;
     setIsDraggingUI(true);
     startLoop();
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!interactive) return;
+    if (!interactive || webglFailed) return;
     const p = physicsRef.current;
-    const rect = e.currentTarget.getBoundingClientRect();
 
     if (p.dragging) {
       e.stopPropagation();
@@ -864,91 +1739,104 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
       const dy = e.clientY - p.lastPointerY;
       const totalDx = e.clientX - p.dragStartX;
       const totalDy = e.clientY - p.dragStartY;
+      const pullDist = Math.hypot(totalDx, totalDy);
 
-      if (Math.hypot(totalDx, totalDy) >= 5) {
+      if (pullDist >= 5) {
         p.didDrag = true;
       }
 
-      const dRotY = dx * 1.15;
-      const dRotX = -dy * 0.85;
-      p.rotY += dRotY;
-      p.rotX = clamp(p.rotX + dRotX, -70, 70);
-      p.posX = 24 * Math.tanh(totalDx / 90);
-      p.posY = 16 * Math.tanh(totalDy / 70);
-
-      const instVelY = clamp(dRotY / dt, -1600, 1600);
-      const instVelX = clamp(dRotX / dt, -1600, 1600);
-      p.velY = p.velY * 0.55 + instVelY * 0.45;
-      p.velX = p.velX * 0.55 + instVelX * 0.45;
-      p.spinAccum += Math.abs(dRotY);
-
-      if (p.spinAccum > 85 && now - p.lastTrailAt > 85) {
-        p.lastTrailAt = now;
-        spawnParticles('sparkle', 2, p.spinAccum > 200);
+      // True 3D trackball rotation around perpendicular axis (dy, dx, 0) in Y-up view space
+      const stepDist = Math.hypot(dx, dy);
+      if (stepDist > 0.1) {
+        const angle = stepDist * 0.0175;
+        const incQ = quatFromAxisAngle(dy, dx, 0, angle);
+        p.quat = quatNormalize(quatMul(incQ, p.quat));
+        const instSpeed = clamp(angle / dt, 0, 20);
+        const ax = dy / stepDist;
+        const ay = dx / stepDist;
+        p.omegaX = p.omegaX * 0.55 + ax * instSpeed * 0.45;
+        p.omegaY = p.omegaY * 0.55 + ay * instSpeed * 0.45;
+        p.omegaZ *= 0.85;
       }
+
+      // Elastic pull follow + volume-preserving mochi stretch
+      const maxFollow = Math.max(54, size * 0.92);
+      p.posX = maxFollow * Math.tanh(totalDx / 115);
+      p.posY = maxFollow * Math.tanh(totalDy / 115);
+
+      if (pullDist > 16) {
+        const str = Math.min(0.21, ((pullDist - 16) / 115) * 0.21);
+        p.stretchX = (totalDx / pullDist) * str;
+        p.stretchY = (-totalDy / pullDist) * str;
+      } else {
+        p.stretchX = 0;
+        p.stretchY = 0;
+      }
+      p.pullingMood = pullDist > 52;
 
       p.lastPointerX = e.clientX;
       p.lastPointerY = e.clientY;
       p.lastMoveAt = now;
-      applyDomTransforms();
+
+      // Auto-snap away if pulled past extreme stretch threshold while still holding
+      if (pullDist > 168) {
+        try {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        triggerLaunch(totalDx, totalDy);
+        return;
+      }
+
+      renderFrame();
       return;
     }
 
-    // Hover 3D tilt + petting detection
+    // Soft magnetic hover 3D tilt
+    const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       const nx = clamp(((e.clientX - rect.left) / rect.width) * 2 - 1, -1, 1);
       const ny = clamp(((e.clientY - rect.top) / rect.height) * 2 - 1, -1, 1);
       p.hovering = true;
-      p.hoverTiltY = nx * 18;
-      p.hoverTiltX = -ny * 14;
-
-      const stepDx = e.clientX - p.lastPetX;
-      p.lastPetX = e.clientX;
-      if (Math.abs(stepDx) > 2) {
-        const dir = stepDx > 0 ? 1 : -1;
-        if (dir !== p.lastPetDir) {
-          p.lastPetDir = dir;
-          p.petScore += Math.min(28, Math.abs(stepDx) * 1.4);
-        } else {
-          p.petScore += Math.min(10, Math.abs(stepDx) * 0.45);
-        }
-        const now = performance.now();
-        if (p.petScore >= 115 && now - p.lastPetBurstAt > 950) {
-          p.petScore = 0;
-          p.lastPetBurstAt = now;
-          flashMood('happy', 1100, true);
-          spawnParticles('heart', 3, false);
-          spawnParticles('sparkle', 3, true);
-          p.velZ += 110 * dir;
-        }
-      }
+      p.hoverTiltY = nx * 0.24;
+      p.hoverTiltX = ny * 0.2;
       startLoop();
     }
   };
 
   const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!interactive) return;
+    if (!interactive || webglFailed) return;
     const p = physicsRef.current;
     if (!p.dragging) return;
     e.stopPropagation();
+    const totalDx = e.clientX - p.dragStartX;
+    const totalDy = e.clientY - p.dragStartY;
+    const pullDist = Math.hypot(totalDx, totalDy);
+
     p.dragging = false;
+    p.pullingMood = false;
     setIsDraggingUI(false);
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
-      // ignore if already released
+      // ignore
+    }
+
+    if (p.didDrag && pullDist > 110) {
+      triggerLaunch(totalDx, totalDy);
+      return;
     }
 
     if (p.didDrag) {
-      if (Math.abs(p.velY) > 420 || p.spinAccum > 240) {
-        flashMood('excited', 1400, true);
-        spawnParticles('sparkle', 8, true);
+      if (Math.hypot(p.omegaX, p.omegaY) > 7.5) {
+        flashMood('happy', 1000);
       }
       startLoop();
       return;
     }
 
-    // Tap / Double-tap reaction
+    // Tap / double-tap reactions (clean, zero particles)
     const now = performance.now();
     const isDouble = now - lastTapRef.current < 320;
     lastTapRef.current = now;
@@ -956,63 +1844,39 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     const tapSide = e.clientX >= rect.left + rect.width / 2 ? 1 : -1;
 
     if (isDouble) {
-      p.velY += 980 * tapSide;
-      p.velPosY -= 260;
-      p.scaleX = 1.18;
-      p.scaleY = 0.82;
-      flashMood('happy', 1300, true);
-      spawnParticles('sparkle', 10, true);
+      p.omegaY += 12.5 * tapSide;
+      p.velPosY -= 210;
+      p.scaleX = 1.16;
+      p.scaleY = 0.84;
+      flashMood('happy', 1050);
     } else {
-      p.velPosY -= 170;
-      p.velZ += 140 * tapSide;
-      p.velY += 220 * tapSide;
-      p.scaleX = 1.18;
-      p.scaleY = 0.82;
-      flashMood('happy', 750, false);
-      spawnParticles('sparkle', 4, false);
+      p.velPosY -= 165;
+      p.omegaZ += 2.2 * tapSide;
+      p.omegaY += 3.2 * tapSide;
+      p.scaleX = 1.15;
+      p.scaleY = 0.85;
+      flashMood('happy', 700);
     }
     startLoop();
   };
 
-  const handlePointerEnter = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!interactive) return;
+  const handlePointerEnter = () => {
+    if (!interactive || webglFailed) return;
     physicsRef.current.hovering = true;
-    physicsRef.current.lastPetX = e.clientX;
     startLoop();
   };
 
   const handlePointerLeave = () => {
-    if (!interactive) return;
+    if (!interactive || webglFailed) return;
     const p = physicsRef.current;
     p.hovering = false;
     p.hoverTiltX = 0;
     p.hoverTiltY = 0;
-    p.petScore = Math.max(0, p.petScore - 40);
     startLoop();
   };
 
-  const slices = useMemo(
-    () =>
-      Array.from({ length: SLICE_COUNT }, (_, i) => {
-        const t = (i / (SLICE_COUNT - 1)) * 2 - 1;
-        const z = t * depth;
-        const scale = 0.92 + 0.08 * Math.sqrt(Math.max(0, 1 - t * t));
-        const fill = sliceColorMix(t);
-        const isEdge = i === 0 || i === SLICE_COUNT - 1;
-        return { i, z, scale, fill, isEdge };
-      }),
-    [depth],
-  );
-
-  // Glow modifier class
-  const glowCelebrating =
-    activeMood === 'happy' ||
-    activeMood === 'excited' ||
-    effectiveState === 'done' ||
-    physicsRef.current.glowCelebrateUntil > performance.now();
-  const glowClass = glowCelebrating
-    ? 'is-celebrate'
-    : effectiveState === 'thinking'
+  const glowClass =
+    effectiveState === 'thinking'
       ? 'is-thinking is-active'
       : effectiveState === 'working' || effectiveState === 'streaming'
         ? 'is-working is-active'
@@ -1024,8 +1888,8 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
               ? 'is-active'
               : '';
 
-  // Non-interactive lightweight flat SVG (used in ErrorBoundary, step progress, etc.)
-  if (!interactive) {
+  // Non-interactive flat 2D SVG (also graceful fallback if WebGL2 is unavailable)
+  if (!interactive || webglFailed) {
     let bodyAnimClass = 'is-idle';
     let eyesGroupClass = '';
     let eyesBlink = false;
@@ -1137,7 +2001,7 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     <div
       ref={stageRef}
       role="img"
-      aria-label="Pokat 3D 마스코트 (드래그해 회전하거나 클릭해 놀아줄 수 있습니다)"
+      aria-label="Pokat 3D 마스코트 (드래그해 회전하거나 길게 당겼다 놓아볼 수 있습니다)"
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={finishDrag}
@@ -1145,230 +2009,35 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
       className={`pokat-3d-stage shrink-0 ${isDraggingUI ? 'is-dragging' : ''} ${className}`}
-      style={{
-        width: size,
-        height,
-        perspective: `${perspectivePx}px`,
-      }}
+      style={{ width: size, height }}
     >
-      {/* State-reactive ambient glow */}
-      {glow && (
-        <span aria-hidden="true" className={`pokat-mascot-glow ${glowClass}`} />
-      )}
+      {glow && <span ref={glowRef} aria-hidden="true" className={`pokat-mascot-glow ${glowClass}`} />}
 
-      {/* Orbiting thought dots during thinking */}
-      {effectiveState === 'thinking' && (
-        <span aria-hidden="true" className="pokat-think-orbit-ring">
-          <span
-            className="pokat-think-orbit-dot"
-            style={{ width: 5, height: 5, top: 2, left: '50%', transform: 'translateX(-50%)' }}
-          />
-          <span
-            className="pokat-think-orbit-dot"
-            style={{ width: 3.5, height: 3.5, bottom: 6, right: 6, opacity: 0.72 }}
-          />
-        </span>
-      )}
-
-      {/* Soft ground contact shadow (separate sibling so preserve-3d stays intact) */}
       <div ref={shadowRef} aria-hidden="true" className="pokat-3d-shadow" />
 
-      {/* Volumetric 3D plush pivot */}
       <div
-        ref={pivotRef}
-        style={{
-          position: 'relative',
-          width: size,
-          height,
-          transformStyle: 'preserve-3d',
-          willChange: 'transform',
-        }}
-      >
-        {/* 15 sculpted depth slices */}
-        {slices.map((s) => (
-          <svg
-            key={s.i}
-            viewBox="0 0 133 116"
-            width={size}
-            height={height}
-            fill="none"
-            aria-hidden="true"
-            style={{
-              position: 'absolute',
-              inset: 0,
-              overflow: 'visible',
-              pointerEvents: 'none',
-              transform: `translateZ(${s.z.toFixed(2)}px) scale(${s.scale.toFixed(4)})`,
-            }}
-          >
-            <path
-              d={MASCOT_BODY_PATH}
-              fill={s.fill}
-              stroke={s.isEdge ? 'var(--pokat-3d-stroke)' : 'none'}
-              strokeWidth={1}
-              vectorEffect="non-scaling-stroke"
-              strokeLinejoin="round"
-            />
-          </svg>
-        ))}
-
-        {/* Crafted front plush face + moving specular reflection */}
-        <div
-          aria-hidden="true"
-          style={{
-            position: 'absolute',
-            inset: 0,
-            pointerEvents: 'none',
-            backfaceVisibility: 'hidden',
-            WebkitBackfaceVisibility: 'hidden',
-            transform: `translateZ(${(depth + 0.3).toFixed(2)}px) scale(0.92)`,
-          }}
-        >
-          <svg
-            viewBox="0 0 133 116"
-            width={size}
-            height={height}
-            fill="none"
-            style={{ overflow: 'visible', display: 'block' }}
-          >
-            <defs>
-              <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" style={{ stopColor: 'var(--pokat-mascot-top)' }} />
-                <stop offset="72%" style={{ stopColor: 'var(--pokat-mascot-mid)' }} />
-                <stop offset="100%" style={{ stopColor: 'var(--pokat-3d-mid)' }} />
-              </linearGradient>
-              <radialGradient ref={specRef} id={specGradId} cx="46%" cy="28%" r="54%">
-                <stop offset="0%" stopColor="#ffffff" stopOpacity={0.95} />
-                <stop offset="42%" stopColor="#ffffff" stopOpacity={0.28} />
-                <stop offset="100%" stopColor="#ffffff" stopOpacity={0} />
-              </radialGradient>
-              <clipPath id={specClipId}>
-                <path d={MASCOT_BODY_PATH} />
-              </clipPath>
-            </defs>
-            <path
-              d={MASCOT_BODY_PATH}
-              fill={`url(#${gradId})`}
-              stroke="var(--pokat-mascot-stroke)"
-              strokeWidth={1}
-              vectorEffect="non-scaling-stroke"
-              strokeLinejoin="round"
-            />
-            <rect
-              x="0"
-              y="0"
-              width="133"
-              height="116"
-              fill={`url(#${specGradId})`}
-              clipPath={`url(#${specClipId})`}
-              style={{ pointerEvents: 'none' }}
-            />
-          </svg>
-        </div>
-
-        {/* Sculpted plush back face */}
-        <div
-          aria-hidden="true"
-          style={{
-            position: 'absolute',
-            inset: 0,
-            pointerEvents: 'none',
-            backfaceVisibility: 'hidden',
-            WebkitBackfaceVisibility: 'hidden',
-            transform: `translateZ(${(-depth - 0.3).toFixed(2)}px) rotateY(180deg) scale(0.92)`,
-          }}
-        >
-          <svg
-            viewBox="0 0 133 116"
-            width={size}
-            height={height}
-            fill="none"
-            style={{ overflow: 'visible', display: 'block' }}
-          >
-            <defs>
-              <radialGradient id={backGradId} cx="50%" cy="42%" r="58%">
-                <stop offset="0%" style={{ stopColor: 'var(--pokat-3d-front)' }} />
-                <stop offset="68%" style={{ stopColor: 'var(--pokat-3d-back)' }} />
-                <stop offset="100%" style={{ stopColor: 'var(--pokat-3d-rim)' }} />
-              </radialGradient>
-            </defs>
-            <path
-              d={MASCOT_BODY_PATH}
-              fill={`url(#${backGradId})`}
-              stroke="var(--pokat-3d-stroke)"
-              strokeWidth={1}
-              vectorEffect="non-scaling-stroke"
-              strokeLinejoin="round"
-            />
-            <ellipse cx="66.5" cy="58" rx="18" ry="12" fill="rgba(59, 130, 246, 0.1)" />
-            <ellipse cx="66.5" cy="56" rx="9" ry="5" fill="rgba(255, 255, 255, 0.6)" />
-          </svg>
-        </div>
-
-        {/* Floating parallax 3D eyes & expressions layer */}
-        <div
-          ref={faceLayerRef}
-          aria-hidden="true"
-          style={{
-            position: 'absolute',
-            inset: 0,
-            pointerEvents: 'none',
-            backfaceVisibility: 'hidden',
-            WebkitBackfaceVisibility: 'hidden',
-            transform: `translateZ(${(depth + 2.4).toFixed(2)}px) scale(0.93)`,
-          }}
-        >
-          <svg
-            viewBox="0 0 133 116"
-            width={size}
-            height={height}
-            fill="none"
-            style={{ overflow: 'visible', display: 'block' }}
-          >
-            <g
-              ref={eyeTrackRef}
-              style={{ transition: 'transform 100ms ease-out', willChange: 'transform' }}
-            >
-              <FaceExpressions mood={activeMood} blinking={blinking} />
-            </g>
-          </svg>
-        </div>
-      </div>
-
-      {/* Ephemeral sparkles & hearts particle burst (elevated above 3D pivot Z plane) */}
-      <div
+        ref={moverRef}
         aria-hidden="true"
         style={{
           position: 'absolute',
-          inset: 0,
+          left: '50%',
+          top: '50%',
+          width: canvasCssSize,
+          height: canvasCssSize,
+          transform: 'translate3d(-50%, -50%, 0)',
           pointerEvents: 'none',
-          transform: `translateZ(${Math.round(depth + 26)}px)`,
-          zIndex: 40,
+          willChange: 'transform, opacity',
         }}
       >
-        {particles.map((pt) => (
-          <span
-            key={pt.id}
-            aria-hidden="true"
-            className={`pokat-particle ${
-              pt.kind === 'heart' ? 'pokat-particle-heart' : 'pokat-particle-sparkle'
-            }`}
-            style={
-              {
-                width: pt.size,
-                height: pt.size,
-                '--px': `${pt.x}px`,
-                '--py': `${pt.y}px`,
-                '--pr': `${pt.rot}deg`,
-                '--pd': `${pt.duration}ms`,
-              } as React.CSSProperties
-            }
-          >
-            <svg viewBox="0 0 24 24" width={pt.size} height={pt.size} fill="none">
-              <path d={pt.kind === 'heart' ? HEART_PATH : SPARKLE_PATH} fill={pt.color} />
-            </svg>
-          </span>
-        ))}
+        <canvas
+          ref={canvasRef}
+          style={{
+            width: '100%',
+            height: '100%',
+            display: 'block',
+            pointerEvents: 'none',
+          }}
+        />
       </div>
     </div>
   );
