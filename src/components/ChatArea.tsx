@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Camera,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -1139,7 +1140,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
         <div className="relative z-10 w-full flex flex-col items-center">
           <div className="mb-5 anim-msg flex flex-col items-center text-center">
-            <PokatMascot size={74} float animateIdle trackCursor glow />
+            <PokatMascot
+              size={88}
+              float
+              animateIdle
+              trackCursor
+              glow
+              interactive
+              enableSmokeHook
+            />
             <h1 className="mt-4 text-[24px] font-semibold tracking-tight text-base-950 dark:text-base-0">
               무엇을 도와드릴까요?
             </h1>
@@ -1219,11 +1228,23 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         className="pointer-events-none absolute top-0 inset-x-0 h-24 z-20 bg-gradient-to-b from-base-0 via-base-0/88 to-transparent dark:from-base-900 dark:via-base-900/88 dark:to-transparent"
       />
 
-      {/* Floating top-center living mascot + status pill */}
+      {/* Floating top-center interactive 3D mascot + separate status pill trigger */}
       <div
         ref={companionRef}
-        className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center"
+        className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center"
       >
+        <div className="pointer-events-auto">
+          <PokatMascot
+            size={50}
+            state={headerMascotState}
+            animateIdle
+            trackCursor
+            glow
+            interactive
+            enableSmokeHook
+          />
+        </div>
+
         <button
           type="button"
           onMouseDown={(e) => e.preventDefault()}
@@ -1236,37 +1257,34 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           }}
           aria-expanded={companionOpen}
           aria-label="Pokat 동반자 상태 및 빠른 설정"
-          className="group flex flex-col items-center focus-visible:outline-none"
+          className="pointer-events-auto mt-1.5 inline-flex items-center gap-1.5 rounded-full px-3 py-0.5 text-[11.5px] border border-base-200/75 dark:border-base-700/70 bg-base-0/90 dark:bg-base-850/90 hover:bg-base-50 dark:hover:bg-base-800 backdrop-blur-md shadow-[0_2px_10px_-3px_rgba(0,0,0,0.08)] dark:shadow-[0_2px_12px_-3px_rgba(0,0,0,0.45)] max-w-[260px] transition-colors focus-visible:outline-2 focus-visible:outline-brand"
         >
-          <PokatMascot
-            size={46}
-            state={headerMascotState}
-            animateIdle
-            trackCursor
-            glow
-            className="transition-transform duration-150 group-hover:scale-[1.04]"
-          />
-          <span className="mt-1 inline-flex items-center gap-1.5 rounded-full px-3 py-0.5 text-[11.5px] border border-base-200/75 dark:border-base-700/70 bg-base-0/88 dark:bg-base-850/88 backdrop-blur-md shadow-[0_2px_10px_-3px_rgba(0,0,0,0.08)] dark:shadow-[0_2px_12px_-3px_rgba(0,0,0,0.45)] max-w-[260px]">
-            {isRunning ? (
-              <>
-                <span className="size-1.5 rounded-full bg-brand animate-pulse shrink-0" aria-hidden="true" />
-                <span className="thinking-shimmer font-medium truncate">{status.text}</span>
-              </>
-            ) : (
-              <>
-                <span className="font-semibold text-base-900 dark:text-base-50 shrink-0">
-                  Pokat
-                </span>
-                <span className="text-base-500 dark:text-base-400 truncate">
-                  {currentModelLabel}
-                </span>
-              </>
-            )}
-          </span>
+          {isRunning ? (
+            <>
+              <span className="size-1.5 rounded-full bg-brand animate-pulse shrink-0" aria-hidden="true" />
+              <span className="thinking-shimmer font-medium truncate">{status.text}</span>
+            </>
+          ) : (
+            <>
+              <span className="font-semibold text-base-900 dark:text-base-50 shrink-0">
+                Pokat
+              </span>
+              <span className="text-base-500 dark:text-base-400 truncate">
+                {currentModelLabel}
+              </span>
+              <ChevronDown
+                size={11.5}
+                className={`text-base-400 shrink-0 transition-transform duration-150 ${
+                  companionOpen ? 'rotate-180' : ''
+                }`}
+                aria-hidden="true"
+              />
+            </>
+          )}
         </button>
 
         {companionOpen && (
-          <div className="anim-popover-down absolute top-full left-1/2 -translate-x-1/2 mt-2 w-[276px] rounded-2xl border border-base-200 dark:border-base-700/85 bg-base-0 dark:bg-base-900 shadow-2xl p-3 z-50">
+          <div className="pointer-events-auto anim-popover-down absolute top-full left-1/2 -translate-x-1/2 mt-2 w-[276px] rounded-2xl border border-base-200 dark:border-base-700/85 bg-base-0 dark:bg-base-900 shadow-2xl p-3 z-50">
             {companionView === 'controls' ? (
               <div className="anim-tab space-y-3">
                 <div className="flex items-center justify-between gap-2 pb-2 border-b border-base-100 dark:border-base-800">
@@ -1362,7 +1380,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         className="flex-1 min-h-0 overflow-y-auto"
         onClick={handleMarkdownClick}
       >
-        <div className="max-w-[700px] mx-auto w-full px-5 pt-28 pb-6 space-y-3">
+        <div className="max-w-[700px] mx-auto w-full px-5 pt-[118px] pb-6 space-y-3">
           {turns.map((turn, idx) => {
             const prevTurn = idx > 0 ? turns[idx - 1] : null;
             const showDateDivider =

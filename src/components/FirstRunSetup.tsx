@@ -551,7 +551,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
         {/* Centered welcome content */}
         <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 pb-14 text-center">
           <div className="anim-msg flex flex-col items-center">
-            <PokatMascot size={68} float animateIdle className="mb-5" />
+            <PokatMascot size={78} float animateIdle trackCursor glow interactive className="mb-5" />
             <PokatWordmark
               height={26}
               className="text-base-950 dark:text-base-0 mb-5"
