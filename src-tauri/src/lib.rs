@@ -1010,6 +1010,12 @@ pub fn run() {
                         if let Err(e) = capture_window_to_file(&main_win, &out_dir.join("main-chat-light.png")) {
                             eprintln!("chat-light capture failed: {e}");
                         }
+                        let _ = main_win.eval("window.__pokatSmokeSetTheme && window.__pokatSmokeSetTheme('dark');");
+                        tokio::time::sleep(Duration::from_millis(450)).await;
+                        if let Err(e) = capture_window_to_file(&main_win, &out_dir.join("main-chat-dark.png")) {
+                            eprintln!("chat-dark capture failed: {e}");
+                        }
+                        let _ = main_win.eval("window.__pokatSmokeSetTheme && window.__pokatSmokeSetTheme('light');");
                         let _ = main_win.eval("window.__pokatSmokePreviewSettings && window.__pokatSmokePreviewSettings('local');");
                         tokio::time::sleep(Duration::from_millis(500)).await;
                         if let Err(e) = capture_window_to_file(&main_win, &out_dir.join("main-settings-local-light.png")) {

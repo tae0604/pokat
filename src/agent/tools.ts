@@ -531,6 +531,56 @@ export function needsToolsForTurn(messages: ChatMessage[]): boolean {
   return true;
 }
 
+const PC_OR_ACTION_RE =
+  /(?:열어|열기|실행|켜\s*줘|꺼\s*줘|닫아|종료|틀.{0,2}어|재생|클릭|드래그|스크롤|캡처|스크린샷|화면\s*보|화면\s*확인|볼륨|소리|음량|음소거|밝기|잠금|복사|붙여넣|삭제|지워|저장|설치|업데이트|창\s*목록|열린\s*창|터미널|powershell|\bcmd\b|systeminfo|nvidia-smi|tasklist|내\s*pc|내\s*컴퓨터|사양|그래픽카드|\bgpu\b|\bcpu\b|\bram\b|메모장|크롬|브레이브|엣지|파이어폭스|브라우저|유튜브|카톡|카카오톡|디스코드|스포티파이|멜론|스팀|엑셀|워드|파워포인트|기억해|앞으로\s*.{0,16}(?:해\s*줘|해라)|예약|루틴|알림\s*보내|만들어\s*줘|작성해\s*줘|수정해\s*줘|고쳐\s*줘|번역해\s*줘|요약해\s*줘|파이썬|자바스크립트|코드\s*(?:짜|작성|수정)|디버그|파일|폴더)/i;
+
+const SELF_QUESTION_RE =
+  /(?:^|\s)(?:너|넌|네가|니가|당신|포켓|pokat|pebble|페블)(?:은|는|이|가)?\s*.{0,16}(?:누구|뭐야|무슨\s*모델|어떤\s*모델|누가\s*만들|이름|정체|할\s*수\s*있)/i;
+
+const PURE_MATH_RE = /^[0-9+\-*/%^().\s=]+(?:이|가|은|는)?\s*(?:얼마|뭐야|몇)?$/;
+
+const FACTUAL_LOOKUP_RE =
+  /(?:누구|누가|뭐야|뭔데|무엇|어디(?:야|야\?|에|서|인지)|언제(?:야|였|인지|나와|출시|데뷔)|몇\s*(?:명|살|년|월|일|시|분|원|달러|도|개|회)|얼마(?:야|나|인지)|알려\s*줘|알려\s*주세요|설명해\s*줘|설명해\s*주세요|검색해\s*줘|찾아\s*줘|조회해\s*줘|날씨|뉴스|최신|최근|근황|가격|주가|환율|일정|순위|멤버|데뷔|소속사|발매일|출시일|뜻이|의미가|정체가|정보|추천해|who\s+is|what\s+is|when\s+(?:is|was|did)|where\s+is|weather|news|price|latest)/i;
+
+export function extractAutoWebSearchQuery(
+  messages: ChatMessage[],
+  enableWebSearch = true,
+): string | null {
+  if (!enableWebSearch) return null;
+  let lastUserIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user') {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  if (lastUserIdx < 0) return null;
+  const lastUser = messages[lastUserIdx];
+  if (lastUser.imageBase64) return null;
+  if (!needsToolsForTurn(messages)) return null;
+
+  const raw = lastUser.content.trim().replace(/\s+/g, ' ');
+  if (!raw || raw.length > 140) return null;
+  if (PURE_MATH_RE.test(raw.replace(/[?!.]+$/g, ''))) return null;
+  if (SELF_QUESTION_RE.test(raw)) return null;
+  if (PC_OR_ACTION_RE.test(raw)) return null;
+  if (!FACTUAL_LOOKUP_RE.test(raw)) return null;
+
+  let cleaned = raw
+    .replace(/[?!.,~…。！？]+$/g, '')
+    .replace(/\s*(?:좀\s*)?(?:알려\s*줘요?|알려\s*주세요|설명해\s*줘요?|설명해\s*주세요|검색해\s*줘요?|검색해\s*주세요|찾아\s*줘요?|찾아\s*주세요|조회해\s*줘요?|해\s*줘요?|해\s*주세요)$/i, '')
+    .replace(/(?:이|가|은|는)\s*(?:누구|누군|뭐|뭔데|무엇|어디|언제|얼마)(?:야|예요|이에요|인가요|인지|지|죠|냐)?$/i, '')
+    .replace(/\s*(?:누구|뭐|무엇)(?:야|예요|이에요|인가요|인지)?$/i, '')
+    .replace(/(?:에\s*대해|에\s*관해)\s*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (cleaned.length < 2) {
+    cleaned = raw.replace(/[?!.,~…。！？]+$/g, '').trim();
+  }
+  return cleaned.length >= 2 ? cleaned : null;
+}
+
 export function getToolSchema(name: string): ToolSchema | undefined {
   return POKAT_TOOLS.find((t) => t.name === name);
 }

@@ -230,13 +230,13 @@ export const TurnActivity: React.FC<TurnActivityProps> = ({
   );
 
   return (
-    <div className="mb-1.5">
+    <div className="mb-1">
       <button
         type="button"
         onClick={() => canExpand && setOpen((v) => !v)}
         aria-expanded={open}
         disabled={!canExpand}
-        className="inline-flex items-center gap-1 py-0.5 text-[13px] font-medium text-left select-none transition-colors hover:opacity-85 disabled:cursor-default"
+        className="inline-flex items-center gap-1 px-1 py-0.5 text-[12.5px] font-medium text-left select-none transition-colors hover:opacity-85 disabled:cursor-default"
       >
         <span
           aria-live={isRunning ? 'polite' : undefined}
@@ -273,7 +273,7 @@ export const TurnActivity: React.FC<TurnActivityProps> = ({
             const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
             stickToBottomRef.current = dist <= 18;
           }}
-          className="anim-tab mt-2 max-h-60 overflow-y-auto border-s-2 border-base-200 dark:border-base-800 ps-3 pe-1 space-y-2.5"
+          className="anim-tab mt-1.5 mb-0.5 max-h-60 overflow-y-auto border-s-2 border-base-200/90 dark:border-base-700/80 ps-3 pe-1 space-y-2"
         >
           {steps.length === 0 && isRunning && (
             <div className="text-xs text-base-400">추론을 시작하는 중…</div>

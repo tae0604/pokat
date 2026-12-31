@@ -1,15 +1,17 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowUp,
   Camera,
   Check,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
   Cpu,
   Globe,
   MousePointerClick,
+  PanelRight,
+  PlayCircle,
   Plus,
   RotateCw,
   Shield,
@@ -51,6 +53,7 @@ declare global {
   interface Window {
     __pokatSmokeOpenEffort?: (open: boolean) => void;
     __pokatSmokeExpandActivity?: (open: boolean) => void;
+    __pokatSmokeOpenCompanion?: (open: boolean) => void;
   }
 }
 
@@ -79,6 +82,7 @@ interface ChatAreaProps {
   onStartBootstrap: (model?: string) => void;
   onCancelBootstrap: () => void;
   onOpenSettings: () => void;
+  onOpenInspector: () => void;
   onSend: (text: string, attachScreen?: { base64: string; mimeType: string } | null) => void;
   onStop: () => void;
   onApprovalDecision: (decision: 'approve' | 'approve_session' | 'deny') => void;
@@ -86,52 +90,6 @@ interface ChatAreaProps {
 
 const OTHER_PROVIDERS: ProviderId[] = ['lmstudio', 'gemini', 'openai'];
 const PRESET_OLLAMA_MODELS = ['pebble-mini', 'pebble-lite', 'pebble-pro', 'pebble-ultra'];
-
-const PokatHomeLogo: React.FC = () => (
-  <svg
-    viewBox="0 0 418 116"
-    width={166}
-    height={46}
-    fill="none"
-    aria-label="Pokat"
-    className="pokat-home-lockup select-none overflow-visible"
-  >
-    <defs>
-      <mask id="pokat-home-eyes-cutout">
-        <rect x="0" y="0" width="133" height="116" fill="white" />
-        <path
-          d="M53.2357 51.4191C51.4677 51.5907 50.1733 53.1627 50.3447 54.9307L51.2486 64.2443C51.4203 66.0125 52.993 67.3069 54.7612 67.1353C56.5292 66.9636 57.8238 65.3909 57.6521 63.6228L56.7482 54.3091C56.5763 52.5413 55.0037 51.2476 53.2357 51.4191Z"
-          fill="black"
-          className="pokat-mascot-eye-l pokat-e-blink"
-          style={{ transformOrigin: '54px 59px' }}
-        />
-        <path
-          d="M78.2656 48.9897C76.4978 49.1616 75.2041 50.7333 75.3755 52.5012L76.2795 61.8148C76.4511 63.5828 78.023 64.8773 79.791 64.7059C81.5591 64.5343 82.8536 62.9616 82.682 61.1934L81.778 51.8798C81.6062 50.1118 80.0336 48.8181 78.2656 48.9897Z"
-          fill="black"
-          className="pokat-mascot-eye-r pokat-e-blink"
-          style={{ transformOrigin: '79px 57px' }}
-        />
-      </mask>
-    </defs>
-    <g
-      className="pokat-mascot-body pokat-m-float"
-      style={{ transformOrigin: '66.5px 60px' }}
-    >
-      <path
-        d="M61.4573 5.96501C89.9798 3.19681 110.002 21.8188 115.811 45.3456C124.056 51.5963 130.199 60.4012 129.357 69.8842C129.097 79.3105 121.455 85.34 113.492 81.9998C109.779 98.2247 98.4597 108.725 84.9022 108.278C78.4428 108.318 75.2494 105.69 71.1749 106.085C67.1003 106.481 64.472 109.674 58.1256 110.877C44.9069 113.923 31.7789 105.796 25.0146 90.5874C17.8429 95.3965 9.18534 90.949 7.11704 81.7487C4.46682 72.6048 8.80137 62.7828 15.6905 55.0633C16.8667 30.8584 32.9346 8.73341 61.4573 5.96501Z"
-        fill="#FFFFFF"
-        mask="url(#pokat-home-eyes-cutout)"
-      />
-    </g>
-    <g transform="translate(146, 15.5)">
-      <path d="M53.9368 28.5981C53.9368 32.6079 53.012 36.3907 51.1623 39.9466C49.3126 43.5024 46.3531 46.4152 42.2838 48.6849C38.2145 50.879 32.9984 51.976 26.6355 51.976H12.6518V83.9786H0V5.1068H26.6355C32.5545 5.1068 37.5486 6.16599 41.6179 8.28437C45.7612 10.3271 48.8317 13.1264 50.8294 16.6822C52.901 20.2381 53.9368 24.2101 53.9368 28.5981ZM26.6355 41.4219C31.4447 41.4219 35.033 40.3249 37.4006 38.1308C39.7682 35.8611 40.952 32.6836 40.952 28.5981C40.952 19.9733 36.1799 15.6609 26.6355 15.6609H12.6518V41.4219H26.6355Z" fill="#FFFFFF" />
-      <path d="M84.7592 85C78.9882 85 73.7721 83.676 69.1109 81.028C64.4497 78.3044 60.7873 74.5216 58.1238 69.6796C55.4602 64.7619 54.1284 59.0877 54.1284 52.6569C54.1284 46.3017 55.4972 40.6653 58.2347 35.7477C60.9723 30.83 64.7086 27.0472 69.4438 24.3992C74.179 21.7512 79.4691 20.4272 85.3141 20.4272C91.1591 20.4272 96.4492 21.7512 101.184 24.3992C105.92 27.0472 109.656 30.83 112.394 35.7477C115.131 40.6653 116.5 46.3017 116.5 52.6569C116.5 59.012 115.094 64.6484 112.283 69.5661C109.471 74.4838 105.624 78.3044 100.741 81.028C95.9313 83.676 90.6042 85 84.7592 85ZM84.7592 73.765C88.0147 73.765 91.0482 72.9706 93.8597 71.3818C96.7452 69.7931 99.0758 67.4099 100.852 64.2323C102.627 61.0547 103.515 57.1963 103.515 52.6569C103.515 48.1175 102.664 44.2968 100.962 41.1949C99.2608 38.0174 97.0042 35.6342 94.1926 34.0454C91.3811 32.4566 88.3476 31.6622 85.0922 31.6622C81.8367 31.6622 78.8032 32.4566 75.9917 34.0454C73.2542 35.6342 71.0716 38.0174 69.4438 41.1949C67.8161 44.2968 67.0023 48.1175 67.0023 52.6569C67.0023 59.3903 68.667 64.6106 71.9964 68.3178C75.3998 71.9493 79.6541 73.765 84.7592 73.765Z" fill="#FFFFFF" />
-      <path d="M145.432 52.7704L173.621 83.9786H156.53L133.89 57.0828V83.9786H121.238V0H133.89V48.7984L156.086 21.4486H173.621L145.432 52.7704Z" fill="#FFFFFF" />
-      <path d="M170.704 52.4299C170.704 46.1504 171.962 40.5897 174.477 35.7477C177.067 30.9057 180.544 27.1607 184.909 24.5127C189.349 21.7891 194.232 20.4272 199.559 20.4272C204.368 20.4272 208.548 21.4108 212.1 23.3778C215.725 25.2692 218.611 27.6524 220.756 30.5274V21.4486H233.519V83.9786H220.756V74.6729C218.611 77.6235 215.688 80.0823 211.989 82.0494C208.289 84.0165 204.072 85 199.337 85C194.084 85 189.275 83.6382 184.909 80.9146C180.544 78.1153 177.067 74.2568 174.477 69.3391C171.962 64.3458 170.704 58.7094 170.704 52.4299ZM220.756 52.6569C220.756 48.3445 219.868 44.5995 218.093 41.4219C216.391 38.2443 214.134 35.8233 211.323 34.1589C208.511 32.4944 205.478 31.6622 202.222 31.6622C198.967 31.6622 195.933 32.4944 193.122 34.1589C190.31 35.7477 188.017 38.1308 186.241 41.3084C184.539 44.4103 183.689 48.1175 183.689 52.4299C183.689 56.7423 184.539 60.5251 186.241 63.7784C188.017 67.0316 190.31 69.5283 193.122 71.2684C196.007 72.9328 199.041 73.765 202.222 73.765C205.478 73.765 208.511 72.9328 211.323 71.2684C214.134 69.6039 216.391 67.1829 218.093 64.0053C219.868 60.7521 220.756 56.9693 220.756 52.6569Z" fill="#FFFFFF" />
-      <path d="M257.129 32.0027V66.6155C257.129 68.9608 257.646 70.6631 258.682 71.7223C259.792 72.7058 261.642 73.1976 264.231 73.1976H272V83.9786H262.012C256.315 83.9786 251.949 82.6168 248.916 79.8932C245.882 77.1696 244.366 72.7437 244.366 66.6155V32.0027H237.152V21.4486H244.366V5.9012H257.129V21.4486H272V32.0027H257.129Z" fill="#FFFFFF" />
-    </g>
-  </svg>
-);
 
 const APPROVAL_ITEMS: Array<{
   mode: ApprovalMode;
@@ -155,6 +113,29 @@ const APPROVAL_ITEMS: Array<{
   },
 ];
 
+const QUICK_ACTIONS = [
+  {
+    label: '내 PC 사양 확인',
+    prompt: '내 PC 사양 확인해줘',
+    icon: Cpu,
+  },
+  {
+    label: '유튜브 음악 틀기',
+    prompt: '유튜브에서 신나는 인기 음악 틀어줘',
+    icon: PlayCircle,
+  },
+  {
+    label: '오늘 날씨 검색',
+    prompt: '오늘 서울 날씨 알려줘',
+    icon: Globe,
+  },
+  {
+    label: '열린 창 보기',
+    prompt: '지금 열려 있는 창 목록 보여줘',
+    icon: PanelRight,
+  },
+] as const;
+
 function formatTime(ts: number): string {
   try {
     return new Date(ts).toLocaleTimeString('ko-KR', {
@@ -166,6 +147,38 @@ function formatTime(ts: number): string {
   }
 }
 
+function formatDateDivider(ts: number): string {
+  try {
+    return new Date(ts).toLocaleDateString('ko-KR', {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      weekday: 'short',
+    });
+  } catch {
+    return '';
+  }
+}
+
+function isSameCalendarDay(a: number, b: number): boolean {
+  const da = new Date(a);
+  const db = new Date(b);
+  return (
+    da.getFullYear() === db.getFullYear() &&
+    da.getMonth() === db.getMonth() &&
+    da.getDate() === db.getDate()
+  );
+}
+
+function shortenGpuName(raw?: string | null): string {
+  if (!raw) return '';
+  return raw
+    .replace(/^NVIDIA\s+GeForce\s+/i, '')
+    .replace(/^AMD\s+Radeon\s+/i, '')
+    .replace(/^Intel\(R\)\s+/i, '')
+    .trim();
+}
+
 function renderApprovalIcon(mode: ApprovalMode, size = 14) {
   if (mode === 'ask') return <Shield size={size} aria-hidden="true" />;
   if (mode === 'auto') return <ShieldAlert size={size} aria-hidden="true" />;
@@ -173,10 +186,11 @@ function renderApprovalIcon(mode: ApprovalMode, size = 14) {
 }
 
 type GroupedTurn =
-  | { kind: 'user'; id: string; message: ChatMessage }
+  | { kind: 'user'; id: string; timestamp: number; message: ChatMessage }
   | {
       kind: 'assistant_turn';
       id: string;
+      timestamp: number;
       steps: ActivityStep[];
       content: string;
       finalMessage: ChatMessage | null;
@@ -193,12 +207,13 @@ function groupMessagesIntoTurns(messages: ChatMessage[]): GroupedTurn[] {
   while (i < messages.length) {
     const m = messages[i];
     if (m.role === 'user') {
-      turns.push({ kind: 'user', id: m.id, message: m });
+      turns.push({ kind: 'user', id: m.id, timestamp: m.createdAt, message: m });
       i += 1;
       continue;
     }
 
     const startId = m.id;
+    const startTs = m.createdAt;
     const steps: ActivityStep[] = [];
     let content = '';
     let finalMessage: ChatMessage | null = null;
@@ -262,6 +277,7 @@ function groupMessagesIntoTurns(messages: ChatMessage[]): GroupedTurn[] {
     turns.push({
       kind: 'assistant_turn',
       id: startId,
+      timestamp: startTs,
       steps,
       content,
       finalMessage,
@@ -279,6 +295,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   messages,
   status,
   settings,
+  hardware,
   localEngineStatus,
   ollamaStatus,
   ollamaProgress,
@@ -299,6 +316,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onStartBootstrap,
   onCancelBootstrap,
   onOpenSettings,
+  onOpenInspector,
   onSend,
   onStop,
   onApprovalDecision,
@@ -310,12 +328,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [approvalOpen, setApprovalOpen] = useState(false);
   const [effortOpen, setEffortOpen] = useState(false);
   const [effortView, setEffortView] = useState<'slider' | 'models'>('slider');
+  const [companionOpen, setCompanionOpen] = useState(false);
+  const [companionView, setCompanionView] = useState<'controls' | 'models'>('controls');
   const [effortMenuLayout, setEffortMenuLayout] = useState<{
     openUp: boolean;
     listMaxHeight: number;
   }>({ openUp: false, listMaxHeight: 220 });
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [smokeExpandActivity, setSmokeExpandActivity] = useState(false);
+  const [showScrollDown, setShowScrollDown] = useState(false);
 
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatStickRef = useRef(true);
@@ -325,6 +346,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const plusRef = useRef<HTMLDivElement>(null);
   const approvalRef = useRef<HTMLDivElement>(null);
   const effortRef = useRef<HTMLDivElement>(null);
+  const companionRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const isRunning =
@@ -356,9 +378,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   const activeModelInstalled =
     settings.provider === 'local'
-      ? installedLocal.some(
-          (m) => normalizeModelId(m) === normalizeModelId(currentModel),
-        )
+      ? installedLocal.some((m) => normalizeModelId(m) === normalizeModelId(currentModel))
       : Boolean(
           ollamaStatus?.running &&
             installedOllama.some((m) => {
@@ -369,6 +389,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         );
 
   const currentModelLabel = formatModelDisplayName(currentModel);
+
+  const backendBadge = useMemo(() => {
+    if (settings.provider === 'local') {
+      const gpu = shortenGpuName(hardware?.gpuName);
+      const bk = localEngineStatus?.backend;
+      const bkLabel = bk === 'vulkan' ? 'Vulkan GPU' : bk === 'cpu' ? 'CPU' : '내장 엔진';
+      return gpu && bk !== 'cpu' ? `${bkLabel} (${gpu})` : bkLabel;
+    }
+    if (settings.provider === 'ollama') return 'Ollama 연동';
+    return PROVIDER_META[settings.provider].shortName;
+  }, [settings.provider, hardware?.gpuName, localEngineStatus?.backend]);
 
   const turns = useMemo(() => groupMessagesIntoTurns(messages), [messages]);
   const userMsgCount = useMemo(
@@ -383,7 +414,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       const el = chatScrollRef.current;
       if (el) {
         const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-        chatStickRef.current = dist <= 20;
+        chatStickRef.current = dist <= 24;
+        setShowScrollDown(dist > 140);
       }
     };
     window.addEventListener('pointerup', onPointerRelease);
@@ -405,6 +437,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     if (!chatStickRef.current || chatDraggingRef.current) return;
     chatProgScrollRef.current = true;
     el.scrollTop = el.scrollHeight;
+    setShowScrollDown(false);
     requestAnimationFrame(() => {
       chatProgScrollRef.current = false;
     });
@@ -414,15 +447,24 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     window.__pokatSmokeOpenEffort = (open: boolean) => {
       setPlusOpen(false);
       setApprovalOpen(false);
+      setCompanionOpen(false);
       setEffortView('slider');
       setEffortOpen(open);
     };
     window.__pokatSmokeExpandActivity = (open: boolean) => {
       setSmokeExpandActivity(open);
     };
+    window.__pokatSmokeOpenCompanion = (open: boolean) => {
+      setPlusOpen(false);
+      setApprovalOpen(false);
+      setEffortOpen(false);
+      setCompanionView('controls');
+      setCompanionOpen(open);
+    };
     return () => {
       delete window.__pokatSmokeOpenEffort;
       delete window.__pokatSmokeExpandActivity;
+      delete window.__pokatSmokeOpenCompanion;
     };
   }, []);
 
@@ -435,6 +477,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         setEffortOpen(false);
         setEffortView('slider');
       }
+      if (companionRef.current && !companionRef.current.contains(target)) {
+        setCompanionOpen(false);
+        setCompanionView('controls');
+      }
     };
     const closeEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -442,6 +488,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         setApprovalOpen(false);
         setEffortOpen(false);
         setEffortView('slider');
+        setCompanionOpen(false);
+        setCompanionView('controls');
       }
     };
     document.addEventListener('mousedown', closeOutside);
@@ -548,6 +596,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   };
 
+  const scrollToBottom = () => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    chatStickRef.current = true;
+    setShowScrollDown(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  };
+
   useLayoutEffect(() => {
     if (!effortOpen) return;
     const updateLayout = () => {
@@ -568,9 +624,194 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     return () => window.removeEventListener('resize', updateLayout);
   }, [effortOpen, effortView, messages.length, activeModelInstalled]);
 
+  const renderModelList = (
+    maxHeight: number,
+    onDone: () => void,
+    onBack: () => void,
+  ) => (
+    <div key="models" className="anim-tab space-y-0.5">
+      <div className="flex items-center gap-1.5 pb-1.5 mb-1 border-b border-base-100 dark:border-base-800">
+        <button
+          type="button"
+          onClick={onBack}
+          className="size-6 rounded-lg flex items-center justify-center text-base-500 hover:bg-base-100 dark:hover:bg-base-800"
+          aria-label="뒤로 가기"
+        >
+          <ChevronLeft size={14} aria-hidden="true" />
+        </button>
+        <span className="text-xs font-medium text-base-700 dark:text-base-300">모델 선택</span>
+      </div>
+      <div style={{ maxHeight }} className="overflow-y-auto space-y-0.5 pr-0.5">
+        <div className="px-2 pt-1 pb-0.5 text-[10.5px] font-medium text-base-400">
+          Pokat 내장 AI
+        </div>
+        {localChoices.map((m) => {
+          const selected =
+            settings.provider === 'local' &&
+            normalizeModelId(currentModel) === normalizeModelId(m);
+          return (
+            <button
+              key={`local_${m}`}
+              type="button"
+              onClick={() => {
+                onSelectLocalModel(m);
+                onDone();
+              }}
+              className={`w-full px-2 py-1.5 rounded-xl flex items-center justify-between text-xs transition-colors text-left ${
+                selected
+                  ? 'bg-base-100 dark:bg-base-800 font-medium text-base-900 dark:text-base-0'
+                  : 'text-base-700 dark:text-base-300 hover:bg-base-50 dark:hover:bg-base-800/60'
+              }`}
+            >
+              <span className="truncate">{formatModelDisplayName(m)}</span>
+              {selected && <Check size={12} className="text-brand shrink-0" aria-hidden="true" />}
+            </button>
+          );
+        })}
+        {ollamaChoices.length > 0 && (
+          <>
+            <div className="my-1 border-t border-base-100 dark:border-base-800" />
+            <div className="px-2 pt-0.5 pb-0.5 text-[10.5px] font-medium text-base-400">
+              Ollama
+            </div>
+            {ollamaChoices.map((m) => {
+              const selected =
+                settings.provider === 'ollama' &&
+                normalizeModelId(currentModel) === normalizeModelId(m);
+              return (
+                <button
+                  key={`ollama_${m}`}
+                  type="button"
+                  onClick={() => {
+                    onSelectOllamaModel(m);
+                    onDone();
+                  }}
+                  className={`w-full px-2 py-1.5 rounded-xl flex items-center justify-between text-xs transition-colors text-left ${
+                    selected
+                      ? 'bg-base-100 dark:bg-base-800 font-medium text-base-900 dark:text-base-0'
+                      : 'text-base-700 dark:text-base-300 hover:bg-base-50 dark:hover:bg-base-800/60'
+                  }`}
+                >
+                  <span className="truncate">{formatModelDisplayName(m)}</span>
+                  {selected && (
+                    <Check size={12} className="text-brand shrink-0" aria-hidden="true" />
+                  )}
+                </button>
+              );
+            })}
+          </>
+        )}
+        <div className="my-1 border-t border-base-100 dark:border-base-800" />
+        {OTHER_PROVIDERS.map((pid) => {
+          const selected = settings.provider === pid;
+          return (
+            <button
+              key={pid}
+              type="button"
+              onClick={() => {
+                onSelectProvider(pid);
+                onDone();
+              }}
+              className={`w-full px-2 py-1.5 rounded-xl flex items-center justify-between text-xs transition-colors text-left ${
+                selected
+                  ? 'bg-base-100 dark:bg-base-800 font-medium text-base-900 dark:text-base-0'
+                  : 'text-base-700 dark:text-base-300 hover:bg-base-50 dark:hover:bg-base-800/60'
+              }`}
+            >
+              <span>{PROVIDER_META[pid].shortName}</span>
+              {selected && <Check size={12} className="text-brand shrink-0" aria-hidden="true" />}
+            </button>
+          );
+        })}
+      </div>
+      {(settings.provider === 'local' || settings.provider === 'ollama') &&
+        !activeModelInstalled && (
+          <>
+            <div className="my-1 border-t border-base-100 dark:border-base-800" />
+            <button
+              type="button"
+              onClick={() => {
+                onDone();
+                if (settings.provider === 'local') {
+                  onStartLocalBootstrap(currentModel);
+                } else {
+                  onStartBootstrap(currentModel);
+                }
+              }}
+              className="w-full px-2 py-1.5 rounded-xl text-xs font-medium text-brand hover:bg-brand/10 text-left"
+            >
+              {currentModelLabel} 설치
+            </button>
+          </>
+        )}
+      <button
+        type="button"
+        onClick={() => {
+          onDone();
+          onOpenSettings();
+        }}
+        className="w-full px-2 py-1.5 rounded-xl text-xs text-base-500 hover:bg-base-50 dark:hover:bg-base-800/60 text-left"
+      >
+        설정에서 모델 관리
+      </button>
+    </div>
+  );
+
+  const renderBootstrapBanner = (maxWidthClass: string, glassy: boolean) => {
+    if (
+      !(settings.provider === 'local' || settings.provider === 'ollama') ||
+      !isBootstrapping ||
+      !ollamaProgress
+    ) {
+      return null;
+    }
+    const progressRatio = Math.max(0.03, Math.min(1, (ollamaProgress.percent ?? 0) / 100));
+    return (
+      <div
+        aria-live="polite"
+        className={`relative z-20 w-full ${maxWidthClass} mx-auto rounded-2xl border px-4 py-2.5 space-y-2 shadow-sm ${
+          glassy
+            ? 'border-white/70 dark:border-base-800 bg-white/80 dark:bg-base-900/80 backdrop-blur-md'
+            : 'border-base-200 dark:border-base-800 bg-base-50/95 dark:bg-base-850/95 backdrop-blur-md'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-3 text-xs text-base-700 dark:text-base-300">
+          <span className="flex items-center gap-2 min-w-0">
+            <Cpu size={13} className="shrink-0 text-brand" aria-hidden="true" />
+            <span className="truncate font-medium">{ollamaProgress.message}</span>
+          </span>
+          <span className="flex items-center gap-2 shrink-0 tabular">
+            {ollamaProgress.speedMbps > 0 && (
+              <span>
+                {ollamaProgress.speedMbps.toFixed(1)}
+                {'\u00A0'}MB/s
+              </span>
+            )}
+            <span>{Math.round(ollamaProgress.percent)}%</span>
+            <button
+              type="button"
+              onClick={onCancelBootstrap}
+              className="text-base-600 hover:text-base-900 dark:hover:text-base-100"
+            >
+              중지
+            </button>
+          </span>
+        </div>
+        <div className="w-full h-1 rounded-full bg-base-200 dark:bg-base-800 overflow-hidden">
+          <div
+            className="progress-fill"
+            style={{ '--progress': progressRatio } as React.CSSProperties}
+          />
+        </div>
+      </div>
+    );
+  };
+
   const renderComposer = (placement: 'home' | 'chat') => {
     const isHome = placement === 'home';
-    const posLeft = isHome ? 'top-full left-0 mt-2 anim-popover-down' : 'bottom-full left-0 mb-2 anim-popover-up';
+    const posLeft = isHome
+      ? 'top-full left-0 mt-2 anim-popover-down'
+      : 'bottom-full left-0 mb-2 anim-popover-up';
     const effortPosRight = effortMenuLayout.openUp
       ? 'bottom-full right-0 mb-2 anim-popover-up'
       : 'top-full right-0 mt-2 anim-popover-down';
@@ -580,7 +821,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         className={
           isHome
             ? 'relative z-30 max-w-[660px] w-full mx-auto rounded-[28px] border border-white/85 dark:border-white/10 bg-white/88 dark:bg-base-900/82 backdrop-blur-xl shadow-[0_14px_42px_-12px_rgba(0,90,210,0.18)] dark:shadow-[0_14px_42px_-10px_rgba(0,0,0,0.5)] px-5 pt-4 pb-3 min-h-[104px] flex flex-col justify-between transition-[border-color,box-shadow] duration-150 focus-within:bg-white/95 dark:focus-within:bg-base-900/90'
-            : 'relative z-20 max-w-[740px] w-full mx-auto rounded-3xl border border-base-200/85 dark:border-base-800/80 bg-base-0 dark:bg-base-850/65 shadow-[0_2px_10px_rgba(0,0,0,0.03),0_8px_28px_-8px_rgba(0,0,0,0.07)] dark:shadow-[0_8px_28px_-6px_rgba(0,0,0,0.4)] px-3.5 pt-3 pb-2 transition-[border-color,box-shadow] duration-150 focus-within:border-base-300 dark:focus-within:border-base-700'
+            : 'relative z-20 max-w-[700px] w-full mx-auto rounded-[26px] border border-base-200/85 dark:border-base-700/75 bg-base-0/95 dark:bg-base-850/92 backdrop-blur-xl shadow-[0_4px_16px_rgba(0,0,0,0.05),0_12px_32px_-10px_rgba(0,0,0,0.09)] dark:shadow-[0_10px_32px_-8px_rgba(0,0,0,0.55)] px-4 pt-3 pb-2.5 transition-[border-color,box-shadow] duration-150 focus-within:border-base-300 dark:focus-within:border-base-600'
         }
       >
         {attached && (
@@ -611,7 +852,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           autoComplete="off"
           aria-label="작업 입력"
           rows={1}
-          placeholder="무엇이든 물어보거나 Windows 작업을 시켜보세요"
+          placeholder="메시지를 보내거나 PC 작업을 맡겨보세요"
           value={text}
           onChange={(e) => {
             setText(e.target.value);
@@ -638,6 +879,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 onClick={() => {
                   setApprovalOpen(false);
                   setEffortOpen(false);
+                  setCompanionOpen(false);
                   setPlusOpen((v) => !v);
                 }}
                 aria-label="화면 첨부 및 도구"
@@ -723,6 +965,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 onClick={() => {
                   setPlusOpen(false);
                   setEffortOpen(false);
+                  setCompanionOpen(false);
                   setApprovalOpen((v) => !v);
                 }}
                 className={`h-8 px-2.5 rounded-full flex items-center gap-1.5 text-xs font-medium transition-colors ${
@@ -794,6 +1037,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 onClick={() => {
                   setPlusOpen(false);
                   setApprovalOpen(false);
+                  setCompanionOpen(false);
                   setEffortView('slider');
                   setEffortOpen((v) => !v);
                 }}
@@ -804,7 +1048,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 }`}
               >
                 <span className="inline-flex items-baseline gap-1.5 leading-none">
-                  <span className="font-medium text-base-800 dark:text-base-200 truncate max-w-[180px] leading-none">
+                  <span className="font-medium text-base-800 dark:text-base-200 truncate max-w-[168px] leading-none">
                     {currentModelLabel}
                   </span>
                   <span className="text-xs text-base-400 dark:text-base-500 leading-none">
@@ -830,147 +1074,25 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         </span>
                         <span className="inline-flex items-center gap-0.5 text-[11.5px] text-base-500 dark:text-base-400">
                           <span className="truncate max-w-[164px]">{currentModelLabel}</span>
-                          <ChevronRight size={11} className="transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+                          <ChevronRight
+                            size={11}
+                            className="transition-transform group-hover:translate-x-0.5"
+                            aria-hidden="true"
+                          />
                         </span>
                       </button>
 
                       <EffortSlider value={effort} onChange={onSelectReasoningEffort} />
                     </div>
                   ) : (
-                    <div key="models" className="anim-tab space-y-0.5">
-                      <div className="flex items-center gap-1.5 pb-1.5 mb-1 border-b border-base-100 dark:border-base-800">
-                        <button
-                          type="button"
-                          onClick={() => setEffortView('slider')}
-                          className="size-6 rounded-lg flex items-center justify-center text-base-500 hover:bg-base-100 dark:hover:bg-base-800"
-                          aria-label="추론 강도로 돌아가기"
-                        >
-                          <ChevronLeft size={14} aria-hidden="true" />
-                        </button>
-                        <span className="text-xs font-medium text-base-700 dark:text-base-300">
-                          모델 선택
-                        </span>
-                      </div>
-                      <div
-                        style={{ maxHeight: effortMenuLayout.listMaxHeight }}
-                        className="overflow-y-auto space-y-0.5 pr-0.5"
-                      >
-                        <div className="px-2 pt-1 pb-0.5 text-[10.5px] font-medium text-base-400">
-                          Pokat 내장 AI
-                        </div>
-                        {localChoices.map((m) => {
-                          const selected =
-                            settings.provider === 'local' &&
-                            normalizeModelId(currentModel) === normalizeModelId(m);
-                          return (
-                            <button
-                              key={`local_${m}`}
-                              type="button"
-                              onClick={() => {
-                                onSelectLocalModel(m);
-                                setEffortView('slider');
-                                setEffortOpen(false);
-                              }}
-                              className={`w-full px-2 py-1.5 rounded-xl flex items-center justify-between text-xs transition-colors text-left ${
-                                selected
-                                  ? 'bg-base-100 dark:bg-base-800 font-medium text-base-900 dark:text-base-0'
-                                  : 'text-base-700 dark:text-base-300 hover:bg-base-50 dark:hover:bg-base-800/60'
-                              }`}
-                            >
-                              <span className="truncate">{formatModelDisplayName(m)}</span>
-                              {selected && <Check size={12} className="text-brand shrink-0" aria-hidden="true" />}
-                            </button>
-                          );
-                        })}
-                        {ollamaChoices.length > 0 && (
-                          <>
-                            <div className="my-1 border-t border-base-100 dark:border-base-800" />
-                            <div className="px-2 pt-0.5 pb-0.5 text-[10.5px] font-medium text-base-400">
-                              Ollama
-                            </div>
-                            {ollamaChoices.map((m) => {
-                              const selected =
-                                settings.provider === 'ollama' &&
-                                normalizeModelId(currentModel) === normalizeModelId(m);
-                              return (
-                                <button
-                                  key={`ollama_${m}`}
-                                  type="button"
-                                  onClick={() => {
-                                    onSelectOllamaModel(m);
-                                    setEffortView('slider');
-                                    setEffortOpen(false);
-                                  }}
-                                  className={`w-full px-2 py-1.5 rounded-xl flex items-center justify-between text-xs transition-colors text-left ${
-                                    selected
-                                      ? 'bg-base-100 dark:bg-base-800 font-medium text-base-900 dark:text-base-0'
-                                      : 'text-base-700 dark:text-base-300 hover:bg-base-50 dark:hover:bg-base-800/60'
-                                  }`}
-                                >
-                                  <span className="truncate">{formatModelDisplayName(m)}</span>
-                                  {selected && <Check size={12} className="text-brand shrink-0" aria-hidden="true" />}
-                                </button>
-                              );
-                            })}
-                          </>
-                        )}
-                        <div className="my-1 border-t border-base-100 dark:border-base-800" />
-                        {OTHER_PROVIDERS.map((pid) => {
-                          const selected = settings.provider === pid;
-                          return (
-                            <button
-                              key={pid}
-                              type="button"
-                              onClick={() => {
-                                onSelectProvider(pid);
-                                setEffortView('slider');
-                                setEffortOpen(false);
-                              }}
-                              className={`w-full px-2 py-1.5 rounded-xl flex items-center justify-between text-xs transition-colors text-left ${
-                                selected
-                                  ? 'bg-base-100 dark:bg-base-800 font-medium text-base-900 dark:text-base-0'
-                                  : 'text-base-700 dark:text-base-300 hover:bg-base-50 dark:hover:bg-base-800/60'
-                              }`}
-                            >
-                              <span>{PROVIDER_META[pid].shortName}</span>
-                              {selected && <Check size={12} className="text-brand shrink-0" aria-hidden="true" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      {(settings.provider === 'local' || settings.provider === 'ollama') &&
-                        !activeModelInstalled && (
-                          <>
-                            <div className="my-1 border-t border-base-100 dark:border-base-800" />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEffortOpen(false);
-                                setEffortView('slider');
-                                if (settings.provider === 'local') {
-                                  onStartLocalBootstrap(currentModel);
-                                } else {
-                                  onStartBootstrap(currentModel);
-                                }
-                              }}
-                              className="w-full px-2 py-1.5 rounded-xl text-xs font-medium text-brand hover:bg-brand/10 text-left"
-                            >
-                              {currentModelLabel} 설치
-                            </button>
-                          </>
-                        )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEffortOpen(false);
-                          setEffortView('slider');
-                          onOpenSettings();
-                        }}
-                        className="w-full px-2 py-1.5 rounded-xl text-xs text-base-500 hover:bg-base-50 dark:hover:bg-base-800/60 text-left"
-                      >
-                        설정에서 모델 관리
-                      </button>
-                    </div>
+                    renderModelList(
+                      effortMenuLayout.listMaxHeight,
+                      () => {
+                        setEffortView('slider');
+                        setEffortOpen(false);
+                      },
+                      () => setEffortView('slider'),
+                    )
                   )}
                 </div>
               )}
@@ -992,11 +1114,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 onClick={submit}
                 disabled={!text.trim() && !attached}
                 aria-label="메시지 전송"
-                className={
-                  isHome
-                    ? 'size-8 rounded-full flex items-center justify-center bg-[#5BA4FF] text-white hover:bg-[#0077FF] active:scale-95 disabled:bg-[#5BA4FF]/70 disabled:text-white/80 transition-[transform,background-color,color,opacity] duration-150 shrink-0'
-                    : 'size-8 rounded-full flex items-center justify-center bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-950 hover:opacity-90 active:scale-95 disabled:bg-base-100 disabled:text-base-400 dark:disabled:bg-base-800 dark:disabled:text-base-600 transition-[transform,background-color,color,opacity] duration-150 shrink-0'
-                }
+                className="size-8 rounded-full flex items-center justify-center bg-brand text-white hover:bg-[#0066dd] active:scale-95 disabled:bg-brand/45 disabled:text-white/80 transition-[transform,background-color,color,opacity] duration-150 shrink-0"
               >
                 <ArrowUp size={16} strokeWidth={2.2} aria-hidden="true" />
               </button>
@@ -1008,67 +1126,57 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   };
 
   // ============================
-  // FIGMA HOME / EMPTY VIEW
+  // EMPTY WELCOME VIEW
   // ============================
   if (messages.length === 0) {
-    const progressRatio = Math.max(0.03, Math.min(1, (ollamaProgress?.percent ?? 0) / 100));
-
     return (
       <section
-        className="pokat-home-canvas flex-1 min-w-0 flex flex-col items-center justify-center px-6 pb-8"
-        aria-label="새 채팅"
+        className="pokat-home-canvas flex-1 min-w-0 flex flex-col items-center justify-center px-6 pt-12 pb-10"
+        aria-label="Pokat 시작"
       >
         <div className="pokat-home-orb" aria-hidden="true" />
         <div className="pokat-home-noise" aria-hidden="true" />
 
         <div className="relative z-10 w-full flex flex-col items-center">
-          <div className="mb-7 anim-msg">
-            <PokatHomeLogo />
+          <div className="mb-5 anim-msg flex flex-col items-center text-center">
+            <PokatMascot size={74} float animateIdle trackCursor glow />
+            <h1 className="mt-4 text-[24px] font-semibold tracking-tight text-base-950 dark:text-base-0">
+              무엇을 도와드릴까요?
+            </h1>
+            <p className="mt-1.5 text-[13.5px] text-base-500 dark:text-base-400">
+              내 PC에서 바로 실행되는 나만의 로컬 AI
+            </p>
           </div>
 
           {renderComposer('home')}
 
-          {(settings.provider === 'local' || settings.provider === 'ollama') &&
-            isBootstrapping &&
-            ollamaProgress && (
-            <div
-              aria-live="polite"
-              className="relative z-10 mt-4 w-full max-w-[660px] rounded-2xl border border-white/70 dark:border-base-800 bg-white/80 dark:bg-base-900/80 backdrop-blur-md px-4 py-2.5 space-y-2 shadow-sm"
-            >
-              <div className="flex items-center justify-between gap-3 text-xs text-base-700 dark:text-base-300">
-                <span className="flex items-center gap-2 min-w-0">
-                  <Cpu size={13} className="shrink-0 text-brand" aria-hidden="true" />
-                  <span className="truncate font-medium">{ollamaProgress.message}</span>
-                </span>
-                <span className="flex items-center gap-2 shrink-0 tabular">
-                  {ollamaProgress.speedMbps > 0 && (
-                    <span>{ollamaProgress.speedMbps.toFixed(1)}{'\u00A0'}MB/s</span>
-                  )}
-                  <span>{Math.round(ollamaProgress.percent)}%</span>
-                  <button
-                    type="button"
-                    onClick={onCancelBootstrap}
-                    className="text-base-600 hover:text-base-900 dark:hover:text-base-100"
-                  >
-                    중지
-                  </button>
-                </span>
-              </div>
-              <div className="w-full h-1 rounded-full bg-base-200 dark:bg-base-800 overflow-hidden">
-                <div
-                  className="progress-fill"
-                  style={{ '--progress': progressRatio } as React.CSSProperties}
-                />
-              </div>
-            </div>
-          )}
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2 max-w-[660px] anim-msg">
+            {QUICK_ACTIONS.map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => onSend(item.prompt, null)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-medium border border-white/80 dark:border-white/10 bg-white/74 hover:bg-white/94 dark:bg-base-850/75 dark:hover:bg-base-800/95 text-base-800 dark:text-base-100 backdrop-blur-md shadow-[0_2px_10px_-3px_rgba(0,60,150,0.16)] dark:shadow-[0_2px_10px_-2px_rgba(0,0,0,0.4)] transition-all active:scale-[0.98]"
+                >
+                  <Icon size={13.5} className="text-brand shrink-0" aria-hidden="true" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-4 w-full">
+            {renderBootstrapBanner('max-w-[660px]', true)}
+          </div>
         </div>
       </section>
     );
   }
 
   // ============================
-  // OPEN WEBUI ACTIVE CHAT VIEW
+  // SINGLE-STREAM DOT MESSENGER VIEW
   // ============================
   let lastTurnWithContentId: string | null = null;
   for (let i = turns.length - 1; i >= 0; i--) {
@@ -1079,14 +1187,162 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   }
   const lastTurn = turns[turns.length - 1];
-  const needsPendingAssistant =
-    isRunning && !pendingApproval && lastTurn?.kind === 'user';
+  const needsPendingAssistant = isRunning && !pendingApproval && lastTurn?.kind === 'user';
+
+  let headerMascotState: MascotState = 'idle';
+  if (status.state === 'error') {
+    headerMascotState = 'error';
+  } else if (pendingApproval || status.state === 'approval') {
+    headerMascotState = 'approval';
+  } else if (status.state === 'working') {
+    headerMascotState = 'working';
+  } else if (status.state === 'loading_model') {
+    headerMascotState = 'loading_model';
+  } else if (
+    lastTurn?.kind === 'assistant_turn' &&
+    lastTurn.isStreaming &&
+    Boolean(lastTurn.content)
+  ) {
+    headerMascotState = 'streaming';
+  } else if (status.state === 'thinking') {
+    headerMascotState = 'thinking';
+  }
 
   return (
     <section
-      className="flex-1 min-w-0 flex flex-col bg-base-0 dark:bg-base-900"
+      className="relative flex-1 min-w-0 flex flex-col bg-base-0 dark:bg-base-900 overflow-hidden"
       aria-label="대화"
     >
+      {/* Top fade behind floating mascot */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute top-0 inset-x-0 h-24 z-20 bg-gradient-to-b from-base-0 via-base-0/88 to-transparent dark:from-base-900 dark:via-base-900/88 dark:to-transparent"
+      />
+
+      {/* Floating top-center living mascot + status pill */}
+      <div
+        ref={companionRef}
+        className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center"
+      >
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            setPlusOpen(false);
+            setApprovalOpen(false);
+            setEffortOpen(false);
+            setCompanionView('controls');
+            setCompanionOpen((v) => !v);
+          }}
+          aria-expanded={companionOpen}
+          aria-label="Pokat 동반자 상태 및 빠른 설정"
+          className="group flex flex-col items-center focus-visible:outline-none"
+        >
+          <PokatMascot
+            size={46}
+            state={headerMascotState}
+            animateIdle
+            trackCursor
+            glow
+            className="transition-transform duration-150 group-hover:scale-[1.04]"
+          />
+          <span className="mt-1 inline-flex items-center gap-1.5 rounded-full px-3 py-0.5 text-[11.5px] border border-base-200/75 dark:border-base-700/70 bg-base-0/88 dark:bg-base-850/88 backdrop-blur-md shadow-[0_2px_10px_-3px_rgba(0,0,0,0.08)] dark:shadow-[0_2px_12px_-3px_rgba(0,0,0,0.45)] max-w-[260px]">
+            {isRunning ? (
+              <>
+                <span className="size-1.5 rounded-full bg-brand animate-pulse shrink-0" aria-hidden="true" />
+                <span className="thinking-shimmer font-medium truncate">{status.text}</span>
+              </>
+            ) : (
+              <>
+                <span className="font-semibold text-base-900 dark:text-base-50 shrink-0">
+                  Pokat
+                </span>
+                <span className="text-base-500 dark:text-base-400 truncate">
+                  {currentModelLabel}
+                </span>
+              </>
+            )}
+          </span>
+        </button>
+
+        {companionOpen && (
+          <div className="anim-popover-down absolute top-full left-1/2 -translate-x-1/2 mt-2 w-[276px] rounded-2xl border border-base-200 dark:border-base-700/85 bg-base-0 dark:bg-base-900 shadow-2xl p-3 z-50">
+            {companionView === 'controls' ? (
+              <div className="anim-tab space-y-3">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-base-100 dark:border-base-800">
+                  <span className="inline-flex items-center gap-1.5 min-w-0 text-[11px] font-medium text-base-600 dark:text-base-300 bg-base-100/90 dark:bg-base-800 px-2 py-1 rounded-full">
+                    <Cpu size={11.5} className="text-brand shrink-0" aria-hidden="true" />
+                    <span className="truncate">{backendBadge}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCompanionOpen(false);
+                      onOpenInspector();
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-brand hover:bg-brand/10 shrink-0 transition-colors"
+                  >
+                    <PanelRight size={12} aria-hidden="true" />
+                    <span>PC 패널</span>
+                  </button>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between px-0.5">
+                    <span className="text-[11px] font-medium text-base-500 dark:text-base-400">
+                      Reasoning effort
+                    </span>
+                    <span className="text-[11.5px] font-semibold text-brand">
+                      {EFFORT_LABELS[effort]}
+                    </span>
+                  </div>
+                  <EffortSlider value={effort} onChange={onSelectReasoningEffort} />
+                </div>
+
+                <div className="pt-2 border-t border-base-100 dark:border-base-800 space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => setCompanionView('models')}
+                    className="w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-xs bg-base-50 hover:bg-base-100 dark:bg-base-800/60 dark:hover:bg-base-800 transition-colors text-left"
+                  >
+                    <span className="min-w-0">
+                      <span className="block text-[10.5px] text-base-400 dark:text-base-500">
+                        현재 모델
+                      </span>
+                      <span className="block font-medium text-base-900 dark:text-base-100 truncate">
+                        {currentModelLabel}
+                      </span>
+                    </span>
+                    <ChevronRight size={14} className="text-base-400 shrink-0" aria-hidden="true" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCompanionOpen(false);
+                      onOpenSettings();
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-xl text-xs text-base-500 hover:bg-base-50 dark:hover:bg-base-800/60 text-left transition-colors"
+                  >
+                    설정에서 모델 관리
+                  </button>
+                </div>
+              </div>
+            ) : (
+              renderModelList(
+                240,
+                () => {
+                  setCompanionView('controls');
+                  setCompanionOpen(false);
+                },
+                () => setCompanionView('controls'),
+              )
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Continuous messenger stream */}
       <div
         ref={chatScrollRef}
         onWheel={(e) => {
@@ -1100,31 +1356,57 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           const el = chatScrollRef.current;
           if (!el) return;
           const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-          chatStickRef.current = dist <= 20;
+          chatStickRef.current = dist <= 24;
+          setShowScrollDown(dist > 140);
         }}
         className="flex-1 min-h-0 overflow-y-auto"
         onClick={handleMarkdownClick}
       >
-        <div className="max-w-3xl mx-auto w-full px-5 py-6 space-y-6">
+        <div className="max-w-[700px] mx-auto w-full px-5 pt-28 pb-6 space-y-3">
           {turns.map((turn, idx) => {
+            const prevTurn = idx > 0 ? turns[idx - 1] : null;
+            const showDateDivider =
+              !prevTurn || !isSameCalendarDay(prevTurn.timestamp, turn.timestamp);
+            const showTimeDivider =
+              Boolean(prevTurn) &&
+              !showDateDivider &&
+              turn.timestamp - prevTurn!.timestamp >= 5 * 60_000;
+
+            const dividerNode = showDateDivider ? (
+              <div className="py-2 flex justify-center">
+                <span className="px-3 py-0.5 rounded-full text-[11px] font-medium text-base-500 dark:text-base-400 bg-base-100/80 dark:bg-base-850/80">
+                  {formatDateDivider(turn.timestamp)}
+                </span>
+              </div>
+            ) : showTimeDivider ? (
+              <div className="py-1 flex justify-center">
+                <span className="text-[11px] text-base-400 dark:text-base-500 tabular">
+                  {formatTime(turn.timestamp)}
+                </span>
+              </div>
+            ) : null;
+
             if (turn.kind === 'user') {
               const m = turn.message;
               return (
-                <div key={turn.id} className="anim-msg group flex flex-col items-end gap-1">
-                  {m.imageBase64 && (
-                    <img
-                      src={`data:${m.imageMimeType ?? 'image/jpeg'};base64,${m.imageBase64}`}
-                      alt="사용자가 첨부한 화면"
-                      className="max-w-[220px] max-h-[140px] object-cover rounded-2xl border border-base-200 dark:border-base-800"
-                    />
-                  )}
-                  <div className="rounded-3xl px-4 py-2.5 bg-base-50 dark:bg-base-850 text-base-900 dark:text-base-100 max-w-[82%] text-[14.5px] leading-relaxed whitespace-pre-wrap break-words">
-                    {m.content}
+                <React.Fragment key={turn.id}>
+                  {dividerNode}
+                  <div className="anim-msg group flex flex-col items-end gap-1">
+                    {m.imageBase64 && (
+                      <img
+                        src={`data:${m.imageMimeType ?? 'image/jpeg'};base64,${m.imageBase64}`}
+                        alt="사용자가 첨부한 화면"
+                        className="max-w-[240px] max-h-[150px] object-cover rounded-2xl border border-base-200 dark:border-base-800"
+                      />
+                    )}
+                    <div className="rounded-[22px] rounded-br-[6px] px-4 py-2.5 bg-brand text-white max-w-[78%] text-[14.5px] leading-relaxed whitespace-pre-wrap break-words shadow-[0_1px_2px_rgba(0,119,255,0.2)]">
+                      {m.content}
+                    </div>
+                    <span className="hover-reveal pe-1 text-[10.5px] text-base-400 dark:text-base-500 tabular">
+                      {formatTime(m.createdAt)}
+                    </span>
                   </div>
-                  <span className="hover-reveal pe-2 text-[11px] text-base-400 tabular">
-                    {formatTime(m.createdAt)}
-                  </span>
-                </div>
+                </React.Fragment>
               );
             }
 
@@ -1135,130 +1417,139 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               (isLastTurn && isRunning && !pendingApproval);
             const showActivity = turn.steps.length > 0 || turnIsRunning;
             const isLatestWithContent = turn.id === lastTurnWithContentId;
-            const mascotState: MascotState = turn.errorText
-              ? 'error'
-              : isLastTurn && pendingApproval
-                ? 'approval'
-                : turn.activeTool
-                  ? 'working'
-                  : turn.isStreaming && turn.content
-                    ? 'streaming'
-                    : turnIsRunning
-                      ? 'thinking'
-                      : 'idle';
 
             return (
-              <div key={turn.id} className="anim-msg group flex items-start gap-3">
-                <PokatMascot
-                  size={28}
-                  state={mascotState}
-                  animateIdle={isLastTurn}
-                  className="mt-0.5"
-                />
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-baseline gap-2 mb-1">
-                    <span className="text-[13px] font-semibold text-base-900 dark:text-base-100">
-                      Pokat
-                    </span>
-                    <span className="text-[11.5px] text-base-400">{currentModelLabel}</span>
-                  </div>
-
-                  {showActivity && (
-                    <TurnActivity
-                      steps={turn.steps}
-                      isRunning={turnIsRunning}
-                      loadingModel={isLastTurn && status.state === 'loading_model'}
-                      isInstant={effort === 'instant'}
-                      activeTool={turn.activeTool}
-                      totalThinkingMs={turn.totalThinkingMs}
-                      defaultOpen={smokeExpandActivity}
-                    />
-                  )}
-
-                  {turn.content && (
-                    <div className="markdown-prose text-base-900 dark:text-base-100">
-                      <span
-                        dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(turn.content) }}
+              <React.Fragment key={turn.id}>
+                {dividerNode}
+                <div className="anim-msg group flex flex-col items-start">
+                  <div className="flex flex-col items-start w-full max-w-[88%]">
+                    {showActivity && (
+                      <TurnActivity
+                        steps={turn.steps}
+                        isRunning={turnIsRunning}
+                        loadingModel={isLastTurn && status.state === 'loading_model'}
+                        isInstant={effort === 'instant'}
+                        activeTool={turn.activeTool}
+                        totalThinkingMs={turn.totalThinkingMs}
+                        defaultOpen={smokeExpandActivity}
                       />
-                      {turn.isStreaming && <span className="stream-caret" aria-hidden="true" />}
-                    </div>
-                  )}
+                    )}
 
-                  {turn.errorText && (
-                    <div
-                      role="alert"
-                      className="mt-2 rounded-2xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 px-4 py-2.5 text-sm text-red-700 dark:text-red-300"
-                    >
-                      {turn.errorText}
-                    </div>
-                  )}
-
-                  {turn.stoppedAfterSec && (
-                    <div className="mt-1.5 text-xs text-base-400 tabular">
-                      내가 {turn.stoppedAfterSec}초 후에 중지함
-                    </div>
-                  )}
-
-                  {!turnIsRunning && turn.content && turn.finalMessage && (
-                    <div className="mt-1.5 flex items-center gap-0.5 text-base-400">
-                      <button
-                        type="button"
-                        onClick={() => handleCopyMessage(turn.finalMessage!.id, turn.content)}
-                        aria-label="응답 복사"
-                        className="size-7 rounded-lg flex items-center justify-center hover:bg-base-100 hover:text-base-800 dark:hover:bg-base-850 dark:hover:text-base-100 transition-colors"
+                    {turn.content ? (
+                      <div className="chat-bubble-ai w-fit max-w-full rounded-[22px] rounded-bl-[6px] px-4 py-3 bg-base-50 dark:bg-base-850/90 border border-base-200/70 dark:border-base-800/85 text-base-900 dark:text-base-100 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+                        <div className="markdown-prose">
+                          <span
+                            dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(turn.content) }}
+                          />
+                          {turn.isStreaming && <span className="stream-caret" aria-hidden="true" />}
+                        </div>
+                      </div>
+                    ) : turnIsRunning ? (
+                      <div
+                        className="inline-flex items-center gap-1.5 rounded-[22px] rounded-bl-[6px] px-4 py-3.5 bg-base-50 dark:bg-base-850/90 border border-base-200/70 dark:border-base-800/85"
+                        aria-label="답변 작성 중"
                       >
-                        {copiedMsgId === turn.finalMessage.id ? (
-                          <Check size={13} aria-hidden="true" />
-                        ) : (
-                          <Copy size={13} aria-hidden="true" />
-                        )}
-                      </button>
-                      {isLatestWithContent && !isRunning && (
+                        <span className="pokat-typing-dot" />
+                        <span className="pokat-typing-dot" />
+                        <span className="pokat-typing-dot" />
+                      </div>
+                    ) : null}
+
+                    {turn.errorText && (
+                      <div
+                        role="alert"
+                        className="mt-1.5 rounded-[20px] rounded-bl-[6px] border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/35 px-4 py-2.5 text-sm text-red-700 dark:text-red-300"
+                      >
+                        {turn.errorText}
+                      </div>
+                    )}
+
+                    {turn.stoppedAfterSec && (
+                      <div className="mt-1 ps-1 text-[11px] text-base-400 tabular">
+                        내가 {turn.stoppedAfterSec}초 후에 중지함
+                      </div>
+                    )}
+
+                    {!turnIsRunning && turn.content && turn.finalMessage && (
+                      <div
+                        className={`mt-1 ps-1 flex items-center gap-1 text-base-400 transition-opacity ${
+                          isLatestWithContent ? 'opacity-100' : 'hover-reveal'
+                        }`}
+                      >
                         <button
                           type="button"
-                          onClick={onRegenerateLast}
-                          aria-label="다시 생성"
-                          className="size-7 rounded-lg flex items-center justify-center hover:bg-base-100 hover:text-base-800 dark:hover:bg-base-850 dark:hover:text-base-100 transition-colors"
+                          onClick={() => handleCopyMessage(turn.finalMessage!.id, turn.content)}
+                          aria-label="응답 복사"
+                          className="size-6.5 rounded-lg flex items-center justify-center hover:bg-base-100 hover:text-base-800 dark:hover:bg-base-850 dark:hover:text-base-100 transition-colors"
                         >
-                          <RotateCw size={12.5} aria-hidden="true" />
+                          {copiedMsgId === turn.finalMessage.id ? (
+                            <Check size={12.5} aria-hidden="true" />
+                          ) : (
+                            <Copy size={12.5} aria-hidden="true" />
+                          )}
                         </button>
-                      )}
-                    </div>
-                  )}
+                        {isLatestWithContent && !isRunning && (
+                          <button
+                            type="button"
+                            onClick={onRegenerateLast}
+                            aria-label="다시 생성"
+                            className="size-6.5 rounded-lg flex items-center justify-center hover:bg-base-100 hover:text-base-800 dark:hover:bg-base-850 dark:hover:text-base-100 transition-colors"
+                          >
+                            <RotateCw size={12} aria-hidden="true" />
+                          </button>
+                        )}
+                        <span className="ms-0.5 text-[10.5px] text-base-400 dark:text-base-500 tabular">
+                          {formatTime(turn.finalMessage.createdAt)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
+              </React.Fragment>
             );
           })}
 
           {needsPendingAssistant && (
-            <div className="anim-msg flex items-start gap-3">
-              <PokatMascot size={28} state="thinking" className="mt-0.5" />
-              <div className="flex-1 min-w-0">
-                <div className="flex items-baseline gap-2 mb-1">
-                  <span className="text-[13px] font-semibold text-base-900 dark:text-base-100">
-                    Pokat
-                  </span>
-                  <span className="text-[11.5px] text-base-400">{currentModelLabel}</span>
-                </div>
-                <TurnActivity
-                  steps={[]}
-                  isRunning={true}
-                  loadingModel={status.state === 'loading_model'}
-                  isInstant={effort === 'instant'}
-                />
+            <div className="anim-msg flex flex-col items-start">
+              <TurnActivity
+                steps={[]}
+                isRunning
+                loadingModel={status.state === 'loading_model'}
+                isInstant={effort === 'instant'}
+              />
+              <div
+                className="inline-flex items-center gap-1.5 rounded-[22px] rounded-bl-[6px] px-4 py-3.5 bg-base-50 dark:bg-base-850/90 border border-base-200/70 dark:border-base-800/85"
+                aria-label="답변 작성 중"
+              >
+                <span className="pokat-typing-dot" />
+                <span className="pokat-typing-dot" />
+                <span className="pokat-typing-dot" />
               </div>
             </div>
           )}
 
           {pendingApproval && (
-            <div className="ps-9">
+            <div className="max-w-[88%]">
               <ApprovalCard request={pendingApproval} onDecision={onApprovalDecision} />
             </div>
           )}
         </div>
       </div>
 
-      <div className="shrink-0 px-4 pb-4 pt-1 bg-base-0 dark:bg-base-900">
+      {/* Bottom fade + floating composer */}
+      <div className="relative shrink-0 px-4 pb-4 pt-2 bg-gradient-to-t from-base-0 via-base-0/95 to-transparent dark:from-base-900 dark:via-base-900/95 dark:to-transparent space-y-2">
+        {showScrollDown && (
+          <button
+            type="button"
+            onClick={scrollToBottom}
+            aria-label="맨 아래로 이동"
+            className="absolute -top-10 left-1/2 -translate-x-1/2 z-30 size-8 rounded-full flex items-center justify-center border border-base-200 dark:border-base-700 bg-base-0/92 dark:bg-base-850/92 text-base-700 dark:text-base-200 shadow-md backdrop-blur-md hover:bg-base-100 dark:hover:bg-base-800 transition-colors"
+          >
+            <ArrowDown size={15} aria-hidden="true" />
+          </button>
+        )}
+
+        {renderBootstrapBanner('max-w-[700px]', false)}
         {renderComposer('chat')}
       </div>
     </section>

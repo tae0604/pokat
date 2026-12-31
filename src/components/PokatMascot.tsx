@@ -8,6 +8,8 @@ interface PokatMascotProps {
   state?: MascotState;
   float?: boolean;
   animateIdle?: boolean;
+  trackCursor?: boolean;
+  glow?: boolean;
   className?: string;
 }
 
@@ -21,7 +23,13 @@ const MASCOT_RIGHT_EYE_PATH =
   'M78.2656 48.9897C76.4978 49.1616 75.2041 50.7333 75.3755 52.5012L76.2795 61.8148C76.4511 63.5828 78.023 64.8773 79.791 64.7059C81.5591 64.5343 82.8536 62.9616 82.682 61.1934L81.778 51.8798C81.6062 50.1118 80.0336 48.8181 78.2656 48.9897Z';
 
 function isActiveState(s: MascotState): boolean {
-  return s === 'thinking' || s === 'working' || s === 'streaming' || s === 'approval';
+  return (
+    s === 'loading_model' ||
+    s === 'thinking' ||
+    s === 'working' ||
+    s === 'streaming' ||
+    s === 'approval'
+  );
 }
 
 export const PokatMascot: React.FC<PokatMascotProps> = ({
@@ -29,11 +37,15 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
   state = 'idle',
   float = false,
   animateIdle = false,
+  trackCursor = false,
+  glow = false,
   className = '',
 }) => {
   const rawId = useId();
   const gradId = `pokat-mascot-grad-${rawId.replace(/:/g, '')}`;
   const height = Math.round((116 / 133) * size);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const eyeTrackRef = useRef<SVGGElement>(null);
 
   const prevStateRef = useRef<MascotState>(state);
   const [justFinished, setJustFinished] = useState(false);
@@ -54,11 +66,68 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
 
   const effectiveState: MascotState = justFinished && state === 'idle' ? 'done' : state;
 
+  useEffect(() => {
+    if (!trackCursor || effectiveState !== 'idle') {
+      if (eyeTrackRef.current) {
+        eyeTrackRef.current.style.transform = 'translate(0px, 0px)';
+      }
+      return undefined;
+    }
+
+    let rafId: number | null = null;
+    let lastX = 0;
+    let lastY = 0;
+
+    const applyLook = () => {
+      rafId = null;
+      const svg = svgRef.current;
+      const trackEl = eyeTrackRef.current;
+      if (!svg || !trackEl) return;
+      const rect = svg.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const dx = lastX - cx;
+      const dy = lastY - cy;
+      const dist = Math.hypot(dx, dy);
+      const maxRange = 280;
+      const scale = dist > 0 ? Math.min(1, dist / maxRange) : 0;
+      const nx = dist > 0 ? (dx / dist) * scale : 0;
+      const ny = dist > 0 ? (dy / dist) * scale : 0;
+      trackEl.style.transform = `translate(${(nx * 3.8).toFixed(2)}px, ${(ny * 2.6).toFixed(2)}px)`;
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(applyLook);
+      }
+    };
+
+    const onMouseLeave = () => {
+      if (eyeTrackRef.current) {
+        eyeTrackRef.current.style.transform = 'translate(0px, 0px)';
+      }
+    };
+
+    window.addEventListener('mousemove', onMouseMove, { passive: true });
+    document.addEventListener('mouseleave', onMouseLeave);
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseleave', onMouseLeave);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [trackCursor, effectiveState]);
+
   let bodyAnimClass = 'is-idle';
   let eyesGroupClass = '';
   let eyesBlink = false;
 
   switch (effectiveState) {
+    case 'loading_model':
+      bodyAnimClass = 'pokat-m-thinking';
+      eyesGroupClass = 'pokat-e-thinking';
+      break;
     case 'thinking':
       bodyAnimClass = 'pokat-m-thinking';
       eyesGroupClass = 'pokat-e-thinking';
@@ -95,14 +164,15 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
       break;
   }
 
-  return (
+  const svgNode = (
     <svg
+      ref={svgRef}
       viewBox="0 0 133 116"
       width={size}
       height={height}
       fill="none"
       aria-hidden="true"
-      className={`pokat-mascot-svg overflow-visible shrink-0 ${className}`}
+      className={`pokat-mascot-svg relative overflow-visible shrink-0 ${className}`}
     >
       <defs>
         <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
@@ -129,19 +199,36 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
           style={{ transformOrigin: '66px 58px' }}
         >
           <g
-            className={`pokat-mascot-eye-l ${eyesBlink ? 'pokat-e-blink' : ''}`}
-            style={{ transformOrigin: '54px 59px' }}
+            ref={eyeTrackRef}
+            style={{ transition: 'transform 110ms ease-out', willChange: 'transform' }}
           >
-            <path d={MASCOT_LEFT_EYE_PATH} fill="var(--pokat-mascot-eye)" />
-          </g>
-          <g
-            className={`pokat-mascot-eye-r ${eyesBlink ? 'pokat-e-blink' : ''}`}
-            style={{ transformOrigin: '79px 57px' }}
-          >
-            <path d={MASCOT_RIGHT_EYE_PATH} fill="var(--pokat-mascot-eye)" />
+            <g
+              className={`pokat-mascot-eye-l ${eyesBlink ? 'pokat-e-blink' : ''}`}
+              style={{ transformOrigin: '54px 59px' }}
+            >
+              <path d={MASCOT_LEFT_EYE_PATH} fill="var(--pokat-mascot-eye)" />
+            </g>
+            <g
+              className={`pokat-mascot-eye-r ${eyesBlink ? 'pokat-e-blink' : ''}`}
+              style={{ transformOrigin: '79px 57px' }}
+            >
+              <path d={MASCOT_RIGHT_EYE_PATH} fill="var(--pokat-mascot-eye)" />
+            </g>
           </g>
         </g>
       </g>
     </svg>
+  );
+
+  if (!glow) return svgNode;
+
+  return (
+    <span className="relative inline-flex items-center justify-center shrink-0">
+      <span
+        aria-hidden="true"
+        className={`pokat-mascot-glow ${isActiveState(effectiveState) ? 'is-active' : ''}`}
+      />
+      {svgNode}
+    </span>
   );
 };

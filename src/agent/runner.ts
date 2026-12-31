@@ -13,7 +13,30 @@ import {
   type ToolResult,
 } from '../../shared/types';
 import { buildSystemPrompt } from './systemPrompt';
-import { filterTools, getToolSchema, needsToolsForTurn } from './tools';
+import {
+  extractAutoWebSearchQuery,
+  filterTools,
+  getToolSchema,
+  needsToolsForTurn,
+} from './tools';
+
+export function sliceRecentMessagesForLLM(
+  messages: ChatMessage[],
+  maxMessages = 24,
+): ChatMessage[] {
+  if (messages.length <= maxMessages) return messages;
+  let start = messages.length - maxMessages;
+  while (start < messages.length && messages[start].role !== 'user') {
+    start += 1;
+  }
+  if (start >= messages.length) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === 'user') return messages.slice(i);
+    }
+    return messages.slice(-maxMessages);
+  }
+  return messages.slice(start);
+}
 
 export interface RunAgentCallbacks {
   onMessagesChange: (messages: ChatMessage[]) => void;
@@ -196,6 +219,88 @@ export async function runAgentTurn(params: {
   const maxSteps = Math.max(1, Math.min(40, settings.maxAgentSteps || 15));
 
   try {
+    if (
+      (settings.provider === 'local' || settings.provider === 'ollama') &&
+      !callbacks.shouldAbort()
+    ) {
+      const autoQuery = extractAutoWebSearchQuery(messages, enableWebSearch);
+      if (autoQuery) {
+        const autoCallId = makeId('auto_ws');
+        const autoAsstId = makeId('asst_ws');
+        const autoToolId = makeId('tool_ws');
+        callbacks.onStatusChange({
+          state: 'working',
+          text: '웹 검색 중…',
+          threadId,
+          step: 0,
+          maxSteps,
+        });
+        messages = [
+          ...messages,
+          {
+            id: autoToolId,
+            role: 'tool',
+            content: '',
+            createdAt: Date.now(),
+            toolResults: [
+              {
+                callId: autoCallId,
+                name: 'web_search',
+                ok: true,
+                running: true,
+                summary: `웹 검색 중: ${autoQuery}`,
+                risk: 'safe_read',
+              },
+            ],
+          },
+        ];
+        callbacks.onMessagesChange(messages);
+        try {
+          const results = await window.pokat.webSearch({ query: autoQuery, maxResults: 5 });
+          if (!callbacks.shouldAbort() && Array.isArray(results) && results.length > 0) {
+            const autoCall: ToolCall = {
+              id: autoCallId,
+              name: 'web_search',
+              args: { query: autoQuery, maxResults: 5 },
+            };
+            const autoAsstMsg: ChatMessage = {
+              id: autoAsstId,
+              role: 'assistant',
+              content: '',
+              createdAt: Date.now(),
+              toolCalls: [autoCall],
+              status: 'done',
+            };
+            const autoToolMsg: ChatMessage = {
+              id: autoToolId,
+              role: 'tool',
+              content: '',
+              createdAt: Date.now(),
+              toolResults: [
+                {
+                  callId: autoCallId,
+                  name: 'web_search',
+                  ok: true,
+                  running: false,
+                  summary: `“${autoQuery.slice(0, 28)}” 검색 결과 ${results.length}건`,
+                  data: { query: autoQuery, results },
+                  risk: 'safe_read',
+                },
+              ],
+            };
+            messages = [...messages.filter((m) => m.id !== autoToolId), autoAsstMsg, autoToolMsg];
+            callbacks.onMessagesChange(messages);
+          } else {
+            messages = messages.filter((m) => m.id !== autoToolId);
+            callbacks.onMessagesChange(messages);
+          }
+        } catch {
+          messages = messages.filter((m) => m.id !== autoToolId);
+          callbacks.onMessagesChange(messages);
+        }
+      }
+    }
+
     for (let step = 1; step <= maxSteps; step++) {
       if (callbacks.shouldAbort()) {
         callbacks.onStatusChange({ state: 'idle', text: '중단됨', threadId });
@@ -346,7 +451,10 @@ export async function runAgentTurn(params: {
             provider: settings.provider,
             config: providerConfig,
             systemPrompt,
-            messages: streamInserted ? messages.filter((m) => m.id !== streamMsgId) : messages,
+            messages: sliceRecentMessagesForLLM(
+              streamInserted ? messages.filter((m) => m.id !== streamMsgId) : messages,
+              24,
+            ),
             tools,
             temperature: 0.25,
             reasoningEffort: effort,

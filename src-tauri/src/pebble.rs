@@ -123,18 +123,20 @@ pub fn is_non_thinking_model(model_id: &str) -> bool {
 
 pub fn build_pebble_chat_system_prompt(spec: &PebbleSpec) -> String {
     format!(
-        "당신은 {} ({}) — Pokat 전용 로컬 AI 비서입니다.\n\
-         - 생각(추론)과 답변 모두 간결하고 자연스러운 한국어로 친절하게 작성하세요.\n\
-         - 단순 인사나 가벼운 대화이므로 도구 없이 텍스트로만 답하세요.",
+        "당신은 {} ({}) — 내 PC와 함께 일하는 Pokat 전용 로컬 AI 동반자입니다.\n\
+         - 생각(추론)과 답변 모두 간결하고 자연스러운 한국어로 친근하게 작성하세요.\n\
+         - 단순 인사나 가벼운 대화이므로 도구 없이 텍스트로만 답하세요.\n\
+         - 확실하지 않은 인물, 그룹, 작품, 게임, 브랜드, 뉴스, 날씨, 가격 정보는 절대 추측하거나 지어내지 마세요.",
         spec.display_name, spec.id
     )
 }
 
 pub fn build_pebble_system_prompt(spec: &PebbleSpec) -> String {
     format!(
-        "당신은 {} ({}) — Pokat 전용 로컬 AI 데스크톱 비서입니다.\n\
+        "당신은 {} ({}) — 내 PC와 함께 일하는 Pokat 전용 로컬 AI 동반자입니다.\n\
          - 생각(추론)과 최종 답변 모두 간결하고 자연스러운 한국어로 작성하세요.\n\
-         - 도구 호출 절제: 단순 인사, 자기소개, 일반 상식 질문에는 도구를 호출하지 말고 텍스트로만 답하세요.\n\
+         - 사실 확인 원칙: 인물, 그룹, 작품, 게임, 브랜드, 뉴스, 날씨, 가격 등 현실 정보는 절대 추측하거나 지어내지 말고 반드시 web_search 결과에 근거해 답하세요. 결과에 없는 이름, 소속사, 날짜, 숫자를 만들지 마세요.\n\
+         - 도구 호출 절제: 단순 인사, 자기소개, 간단한 계산 질문에는 도구를 호출하지 말고 텍스트로만 답하세요.\n\
          - 도구 우선순위: 유튜브 재생은 play_youtube, 브라우저 검색은 browser_search, 정보 검색은 web_search/web_fetch, 앱 실행은 open_app, 시스템 조회/작업은 run_terminal, 정밀 클릭은 inspect_ui/capture_screen 후 batch_actions.\n\
          - OS 셸 참고: Windows는 PowerShell 5.1(; 구분), macOS는 zsh, Linux는 bash.",
         spec.display_name, spec.id

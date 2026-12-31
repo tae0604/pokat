@@ -23,8 +23,21 @@ marked.use({
   renderer,
 });
 
+function normalizeKoreanBold(md: string): string {
+  // CommonMark fails to close `**` after punctuation when immediately followed by a Hangul particle
+  // (e.g. `**NMIXX(엔믹스)**는`). Rewrite outside fenced/inline code spans only.
+  return md
+    .split(/(```[\s\S]*?```|`[^`\n]+`)/g)
+    .map((part, idx) =>
+      idx % 2 === 1
+        ? part
+        : part.replace(/\*\*(\S(?:[^*\n]*?\S)?)\*\*/g, '<strong>$1</strong>'),
+    )
+    .join('');
+}
+
 export function renderSafeMarkdown(md: string): string {
-  const raw = marked.parse(md || '', { async: false }) as string;
+  const raw = marked.parse(normalizeKoreanBold(md || ''), { async: false }) as string;
   return DOMPurify.sanitize(raw, {
     ADD_ATTR: ['target', 'rel', 'data-copy-code', 'type'],
   });

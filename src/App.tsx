@@ -24,32 +24,63 @@ import { FirstRunSetup } from './components/FirstRunSetup';
 import { InspectorDrawer } from './components/InspectorDrawer';
 import { RoutinesModal } from './components/RoutinesModal';
 import { SettingsModal } from './components/SettingsModal';
-import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 
 declare global {
   interface Window {
     __pokatSmokePreviewChat?: () => void;
     __pokatSmokePreviewHome?: () => void;
-    __pokatSmokePreviewSettings?: (tab?: 'general' | 'local' | 'connections' | 'assistant' | 'remote' | 'memory') => void;
+    __pokatSmokePreviewSettings?: (
+      tab?: 'general' | 'local' | 'connections' | 'assistant' | 'remote' | 'memory',
+    ) => void;
     __pokatSmokeCloseSettings?: () => void;
     __pokatSmokePreviewOnboarding?: (open: boolean) => void;
     __pokatSmokeSetTheme?: (theme: ThemeMode) => void;
   }
 }
 
-function createEmptyThread(): ChatThread {
+const MAIN_THREAD_ID = 'pokat_main';
+
+function createMainThread(seedMessages: ChatMessage[] = []): ChatThread {
+  const now = Date.now();
   return {
-    id: `th_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    title: '새 채팅',
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-    messages: [],
+    id: MAIN_THREAD_ID,
+    title: 'Pokat',
+    createdAt: now,
+    updatedAt: now,
+    messages: seedMessages,
     enableTerminal: true,
     enableComputerUse: true,
     enableWebSearch: true,
     autoApproveSession: false,
   };
+}
+
+function unifyMainThread(loaded: ChatThread[]): ChatThread {
+  const existingMain = loaded.find((t) => t.id === MAIN_THREAD_ID);
+  if (existingMain) {
+    return {
+      ...existingMain,
+      enableTerminal: existingMain.enableTerminal ?? true,
+      enableComputerUse: existingMain.enableComputerUse ?? true,
+      enableWebSearch: existingMain.enableWebSearch !== false,
+    };
+  }
+  const latestNonEmpty = [...loaded]
+    .filter((t) => t.messages.length > 0)
+    .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  if (latestNonEmpty) {
+    return {
+      ...createMainThread(latestNonEmpty.messages),
+      createdAt: latestNonEmpty.createdAt,
+      updatedAt: latestNonEmpty.updatedAt,
+      enableTerminal: latestNonEmpty.enableTerminal ?? true,
+      enableComputerUse: latestNonEmpty.enableComputerUse ?? true,
+      enableWebSearch: latestNonEmpty.enableWebSearch !== false,
+      autoApproveSession: Boolean(latestNonEmpty.autoApproveSession),
+    };
+  }
+  return createMainThread();
 }
 
 export const App: React.FC = () => {
@@ -59,14 +90,14 @@ export const App: React.FC = () => {
   const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null);
   const [ollamaProgress, setOllamaProgress] = useState<OllamaProgressEvent | null>(null);
 
-  const [threads, setThreads] = useState<ChatThread[]>([]);
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [threads, setThreads] = useState<ChatThread[]>([createMainThread()]);
   const [routines, setRoutines] = useState<PokatRoutine[]>([]);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [inspectorTab, setInspectorTab] = useState<'terminal' | 'screen' | 'files'>('screen');
+  const [inspectorTab] = useState<'terminal' | 'screen' | 'files'>('screen');
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<'general' | 'local' | 'connections' | 'assistant' | 'remote' | 'memory'>('general');
+  const [settingsInitialTab, setSettingsInitialTab] = useState<
+    'general' | 'local' | 'connections' | 'assistant' | 'remote' | 'memory'
+  >('general');
   const [bootReady, setBootReady] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [onboardingReopen, setOnboardingReopen] = useState(false);
@@ -78,19 +109,23 @@ export const App: React.FC = () => {
 
   const [status, setStatus] = useState<AgentStatusPayload>({ state: 'idle', text: '대기 중' });
   const [pendingApproval, setPendingApproval] = useState<ApprovalRequest | null>(null);
-  const approvalResolverRef = useRef<((d: 'approve' | 'approve_session' | 'deny') => void) | null>(null);
+  const approvalResolverRef = useRef<((d: 'approve' | 'approve_session' | 'deny') => void) | null>(
+    null,
+  );
   const abortRef = useRef(false);
 
   const [terminalLog, setTerminalLog] = useState('');
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
-  const [actionLogs, setActionLogs] = useState<Array<{ time: number; action: string; detail: string }>>([]);
+  const [actionLogs, setActionLogs] = useState<
+    Array<{ time: number; action: string; detail: string }>
+  >([]);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const threadsRef = useRef(threads);
   threadsRef.current = threads;
 
-  const activeThread = threads.find((t) => t.id === activeThreadId) ?? null;
+  const mainThread = threads.find((t) => t.id === MAIN_THREAD_ID) ?? threads[0] ?? createMainThread();
   const isAgentBusy =
     status.state === 'loading_model' ||
     status.state === 'thinking' ||
@@ -103,18 +138,6 @@ export const App: React.FC = () => {
     document.documentElement.setAttribute('data-theme', settings.theme);
     document.documentElement.classList.toggle('dark', settings.theme === 'dark');
   }, [settings.theme]);
-
-  // Ctrl+B toggles sidebar rail cleanly
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
-        e.preventDefault();
-        setSidebarOpen((v) => !v);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
 
   const refreshLocalEngine = useCallback(async () => {
     try {
@@ -139,7 +162,10 @@ export const App: React.FC = () => {
       try {
         const st = await window.pokat.localEngineBootstrap({
           targetModel: targetModel ?? settingsRef.current.providers.local?.model,
-          storageDir: storageDir ?? settingsRef.current.localStorageDir ?? settingsRef.current.ollamaStorageDir,
+          storageDir:
+            storageDir ??
+            settingsRef.current.localStorageDir ??
+            settingsRef.current.ollamaStorageDir,
         });
         setLocalEngineStatus(st);
         const refreshedSettings = await window.pokat.getSettings();
@@ -169,6 +195,115 @@ export const App: React.FC = () => {
     [refreshOllama],
   );
 
+  const saveThreadsTimerRef = useRef<number | null>(null);
+
+  const persistThreads = useCallback((next: ChatThread[], immediate = true) => {
+    threadsRef.current = next;
+    setThreads(next);
+    if (immediate) {
+      if (saveThreadsTimerRef.current !== null) {
+        window.clearTimeout(saveThreadsTimerRef.current);
+        saveThreadsTimerRef.current = null;
+      }
+      void window.pokat.saveThreads(next);
+      return;
+    }
+    if (saveThreadsTimerRef.current === null) {
+      saveThreadsTimerRef.current = window.setTimeout(() => {
+        saveThreadsTimerRef.current = null;
+        void window.pokat.saveThreads(threadsRef.current);
+      }, 1200);
+    }
+  }, []);
+
+  const updateSettings = useCallback(
+    async (next: PokatSettings) => {
+      const saved = await window.pokat.saveSettings(next);
+      setSettings(saved);
+      if (saved.provider === 'ollama') {
+        void refreshOllama(saved.providers.ollama.baseUrl);
+      } else if (saved.provider === 'local') {
+        void refreshLocalEngine();
+      }
+    },
+    [refreshLocalEngine, refreshOllama],
+  );
+
+  const handleSendInMain = useCallback(
+    async (
+      text: string,
+      attachScreen: { base64: string; mimeType: string } | null,
+      overrides?: { enableTerminal?: boolean; enableComputerUse?: boolean },
+    ) => {
+      const current =
+        threadsRef.current.find((t) => t.id === MAIN_THREAD_ID) ??
+        threadsRef.current[0] ??
+        createMainThread();
+      const useTerminal = overrides?.enableTerminal ?? current.enableTerminal;
+      const useComputerUse = overrides?.enableComputerUse ?? current.enableComputerUse;
+      const useWebSearch = current.enableWebSearch !== false;
+
+      const userMsg: ChatMessage = {
+        id: `usr_${Date.now()}`,
+        role: 'user',
+        content: text,
+        createdAt: Date.now(),
+        imageBase64: attachScreen?.base64,
+        imageMimeType: attachScreen?.mimeType,
+      };
+
+      const baseMessages = [...current.messages, userMsg];
+      const nextThread: ChatThread = {
+        ...current,
+        id: MAIN_THREAD_ID,
+        title: 'Pokat',
+        messages: baseMessages,
+        updatedAt: Date.now(),
+      };
+      persistThreads([nextThread], true);
+
+      abortRef.current = false;
+
+      try {
+        const result = await runAgentTurn({
+          threadId: MAIN_THREAD_ID,
+          initialMessages: baseMessages,
+          settings: settingsRef.current,
+          enableTerminal: useTerminal,
+          enableComputerUse: useComputerUse,
+          enableWebSearch: useWebSearch,
+          autoApproveSession: Boolean(current.autoApproveSession),
+          callbacks: {
+            onMessagesChange: (msgs) => {
+              const latest = threadsRef.current[0] ?? nextThread;
+              persistThreads([{ ...latest, id: MAIN_THREAD_ID, messages: msgs, updatedAt: Date.now() }], false);
+            },
+            onStatusChange: (st) => {
+              setStatus(st);
+            },
+            requestApproval: (req) =>
+              new Promise<'approve' | 'approve_session' | 'deny'>((resolve) => {
+                approvalResolverRef.current = resolve;
+                setPendingApproval(req);
+                void window.pokat.windowShowMain();
+              }),
+            shouldAbort: () => abortRef.current,
+          },
+        });
+
+        if (result.autoApproveSession) {
+          const latest = threadsRef.current[0] ?? nextThread;
+          persistThreads([{ ...latest, id: MAIN_THREAD_ID, autoApproveSession: true }], true);
+        } else {
+          persistThreads(threadsRef.current, true);
+        }
+      } finally {
+        persistThreads(threadsRef.current, true);
+      }
+    },
+    [persistThreads],
+  );
+
   useEffect(() => {
     let mounted = true;
     void (async () => {
@@ -189,17 +324,9 @@ export const App: React.FC = () => {
       setRoutines(loadedRoutines);
       setIsMaximized(isMax);
 
-      if (loadedThreads.length > 0) {
-        const nonEmpty = loadedThreads.filter((t) => t.messages.length > 0);
-        const firstEmpty = loadedThreads.find((t) => t.messages.length === 0) ?? createEmptyThread();
-        const deduped = [firstEmpty, ...nonEmpty];
-        setThreads(deduped);
-        setActiveThreadId(firstEmpty.id);
-      } else {
-        const first = createEmptyThread();
-        setThreads([first]);
-        setActiveThreadId(first.id);
-      }
+      const unified = unifyMainThread(loadedThreads);
+      threadsRef.current = [unified];
+      setThreads([unified]);
 
       const [olStatus, lcStatus] = await Promise.all([
         window.pokat.ollamaGetStatus(loadedSettings.providers.ollama.baseUrl),
@@ -218,7 +345,11 @@ export const App: React.FC = () => {
             .then((res) => {
               if (!mounted || !res?.updateAvailable) return;
               setUpdateInfo(res);
-              if (loadedSettings.onboardingCompleted && res.downloadUrl && !isAgentBusyRef.current) {
+              if (
+                loadedSettings.onboardingCompleted &&
+                res.downloadUrl &&
+                !isAgentBusyRef.current
+              ) {
                 void window.pokat
                   .updateDownloadAndInstall({
                     downloadUrl: res.downloadUrl,
@@ -232,11 +363,14 @@ export const App: React.FC = () => {
         }, 2500);
       }
 
-      // Open standalone full-window first-run setup before mounting main chat shell (zero flash)
       if (!smoke && !loadedSettings.onboardingCompleted) {
         setOnboardingReopen(false);
         setOnboardingOpen(true);
-      } else if (!smoke && loadedSettings.provider === 'local' && loadedSettings.autoBootstrapOllama) {
+      } else if (
+        !smoke &&
+        loadedSettings.provider === 'local' &&
+        loadedSettings.autoBootstrapOllama
+      ) {
         const curModel = loadedSettings.providers.local?.model || hw.recommendedModel;
         const alreadyHas = Boolean(
           lcStatus?.installedModels.some((m) => m.toLowerCase() === curModel.toLowerCase()),
@@ -244,10 +378,16 @@ export const App: React.FC = () => {
         if (!alreadyHas) {
           void startLocalBootstrap(
             curModel,
-            loadedSettings.localStorageDir || loadedSettings.ollamaStorageDir || hw.recommendedStorageDir,
+            loadedSettings.localStorageDir ||
+              loadedSettings.ollamaStorageDir ||
+              hw.recommendedStorageDir,
           );
         }
-      } else if (!smoke && loadedSettings.provider === 'ollama' && loadedSettings.autoBootstrapOllama) {
+      } else if (
+        !smoke &&
+        loadedSettings.provider === 'ollama' &&
+        loadedSettings.autoBootstrapOllama
+      ) {
         const curModel = loadedSettings.providers.ollama.model || hw.recommendedModel;
         const alreadyHas =
           olStatus.running &&
@@ -257,7 +397,11 @@ export const App: React.FC = () => {
             return ml === tl || ml === `${tl}:latest` || ml.replace(/:latest$/, '') === tl;
           });
         if (!alreadyHas) {
-          void startBootstrap(curModel, loadedSettings.ollamaStorageDir || hw.recommendedStorageDir, loadedSettings.providers.ollama.baseUrl);
+          void startBootstrap(
+            curModel,
+            loadedSettings.ollamaStorageDir || hw.recommendedStorageDir,
+            loadedSettings.providers.ollama.baseUrl,
+          );
         }
       }
       setBootReady(true);
@@ -272,80 +416,91 @@ export const App: React.FC = () => {
 
     window.__pokatSmokePreviewChat = () => {
       const now = Date.now();
-      const demo: ChatThread = {
-        id: 'smoke_preview',
-        title: '내 PC 로컬 AI 환경 구성 및 터미널 제어',
-        createdAt: now,
-        updatedAt: now,
-        enableTerminal: true,
-        enableComputerUse: true,
-        messages: [
-          {
-            id: 'sm_u0',
-            role: 'user',
-            content: '안녕 내 PC 그래픽카드 확인하고 메모장 열어줘',
-            createdAt: now - 45_000,
-          },
-          {
-            id: 'sm_asst_pre',
-            role: 'assistant',
-            content: '',
-            thinking: 'nvidia-smi로 GPU 모델과 VRAM을 확인한 뒤 메모장을 실행하겠습니다.',
-            thinkingMs: 4000,
-            createdAt: now - 42_000,
-            status: 'done',
-          },
-          {
-            id: 'sm_t1',
-            role: 'tool',
-            content: '',
-            createdAt: now - 40_000,
-            toolResults: [
-              {
-                callId: 'c1',
-                name: 'run_terminal',
-                ok: true,
-                command: 'nvidia-smi --query-gpu=name,memory.total --format=csv,noheader',
-                summary: '종료 코드 0 (42\u00A0ms)',
-                stdout: 'NVIDIA GeForce RTX 5070, 12227 MiB\n',
-                exitCode: 0,
-              },
-              {
-                callId: 'c2',
-                name: 'open_app',
-                ok: true,
-                summary: 'notepad.exe 실행했습니다',
-              },
-            ],
-          },
-          {
-            id: 'sm_a1',
-            role: 'assistant',
-            content:
-              '현재 PC의 **RTX 5070 (12\u00A0GB VRAM)** 사양을 감지해 로컬 비전 모델 `qwen3-vl:8b`을 연결하고 메모장을 실행했습니다.\n\n```powershell\nollama run qwen3-vl:8b\n```',
-            createdAt: now - 35_000,
-            status: 'done',
-          },
-          {
-            id: 'sm_u1',
-            role: 'user',
-            content: 'HDD에 깔아도 괜찮을까?',
-            createdAt: now - 15_000,
-          },
-          {
-            id: 'sm_a2',
-            role: 'assistant',
-            thinking: 'GPU VRAM 추론 특성과 첫 로딩 차이를 간단히 정리해 안내합니다.',
-            thinkingMs: 2000,
-            content:
-              'GPU VRAM에서 추론하므로 답변 생성 속도는 HDD와 SSD가 동일합니다. 첫 모델 로딩 시간만 차이가 나며 Pokat이 모델을 30분간 메모리에 유지해 쾌적하게 동작합니다.',
-            createdAt: now - 10_000,
-            status: 'done',
-          },
-        ],
-      };
+      const demo = createMainThread([
+        {
+          id: 'sm_u0',
+          role: 'user',
+          content: '엔믹스가 누구야?',
+          createdAt: now - 12 * 60_000,
+        },
+        {
+          id: 'sm_asst_ws',
+          role: 'assistant',
+          content: '',
+          createdAt: now - 12 * 60_000 + 800,
+          toolCalls: [
+            {
+              id: 'ws_1',
+              name: 'web_search',
+              args: { query: '엔믹스', maxResults: 5 },
+            },
+          ],
+          status: 'done',
+        },
+        {
+          id: 'sm_tool_ws',
+          role: 'tool',
+          content: '',
+          createdAt: now - 12 * 60_000 + 1800,
+          toolResults: [
+            {
+              callId: 'ws_1',
+              name: 'web_search',
+              ok: true,
+              summary: '“엔믹스” 검색 결과 5건',
+            },
+          ],
+        },
+        {
+          id: 'sm_a0',
+          role: 'assistant',
+          thinking: '검색 결과에서 소속사와 데뷔 시점, 멤버 구성을 정확히 확인해 정리합니다.',
+          thinkingMs: 2000,
+          content:
+            '웹 검색 결과 기준으로 **NMIXX(엔믹스)**는 **JYP엔터테인먼트** 소속 6인조 걸그룹입니다. 2022년 2월 데뷔했으며 **릴리, 해원, 설윤, 배이, 지우, 규진**으로 구성되어 있습니다.',
+          createdAt: now - 12 * 60_000 + 3500,
+          status: 'done',
+        },
+        {
+          id: 'sm_u1',
+          role: 'user',
+          content: '내 PC 그래픽카드 확인하고 메모장 열어줘',
+          createdAt: now - 45_000,
+        },
+        {
+          id: 'sm_t1',
+          role: 'tool',
+          content: '',
+          createdAt: now - 40_000,
+          toolResults: [
+            {
+              callId: 'c1',
+              name: 'run_terminal',
+              ok: true,
+              command: 'nvidia-smi --query-gpu=name,memory.total --format=csv,noheader',
+              summary: '종료 코드 0 (42\u00A0ms)',
+              stdout: 'NVIDIA GeForce RTX 5070, 12227 MiB\n',
+              exitCode: 0,
+            },
+            {
+              callId: 'c2',
+              name: 'open_app',
+              ok: true,
+              summary: 'notepad.exe 실행했습니다',
+            },
+          ],
+        },
+        {
+          id: 'sm_a1',
+          role: 'assistant',
+          content:
+            '현재 PC의 **RTX 5070 (12\u00A0GB VRAM)** 사양을 확인하고 메모장을 열었습니다. 지금은 내장 `Pebble 1.0 Pro` 모델로 빠르게 실행 중입니다.',
+          createdAt: now - 35_000,
+          status: 'done',
+        },
+      ]);
+      threadsRef.current = [demo];
       setThreads([demo]);
-      setActiveThreadId(demo.id);
       setInspectorOpen(false);
     };
 
@@ -360,9 +515,9 @@ export const App: React.FC = () => {
     };
 
     window.__pokatSmokePreviewHome = () => {
-      const empty = createEmptyThread();
+      const empty = createMainThread();
+      threadsRef.current = [empty];
       setThreads([empty]);
-      setActiveThreadId(empty.id);
       setInspectorOpen(false);
     };
 
@@ -407,14 +562,10 @@ export const App: React.FC = () => {
     });
     const uRoutine = window.pokat.onRoutineTrigger((rt) => {
       if (isAgentBusyRef.current) return;
-      const nt = createEmptyThread();
-      nt.title = `[예약] ${rt.name}`;
-      nt.routineId = rt.id;
-      nt.enableTerminal = rt.enableTerminal ?? true;
-      nt.enableComputerUse = rt.enableComputerUse ?? false;
-      setThreads((prev) => [nt, ...prev]);
-      setActiveThreadId(nt.id);
-      void handleSendInThread(nt, rt.prompt, null);
+      void handleSendInMain(`[예약: ${rt.name}] ${rt.prompt}`, null, {
+        enableTerminal: rt.enableTerminal ?? true,
+        enableComputerUse: rt.enableComputerUse ?? false,
+      });
     });
 
     return () => {
@@ -438,140 +589,16 @@ export const App: React.FC = () => {
       uLog();
       uRoutine();
     };
-  }, [refreshLocalEngine, refreshOllama, startBootstrap, startLocalBootstrap]);
+  }, [handleSendInMain, refreshLocalEngine, refreshOllama, startBootstrap, startLocalBootstrap]);
 
-  const saveThreadsTimerRef = useRef<number | null>(null);
-
-  const persistThreads = useCallback((next: ChatThread[], immediate = true) => {
-    threadsRef.current = next;
-    setThreads(next);
-    if (immediate) {
-      if (saveThreadsTimerRef.current !== null) {
-        window.clearTimeout(saveThreadsTimerRef.current);
-        saveThreadsTimerRef.current = null;
-      }
-      void window.pokat.saveThreads(next);
-      return;
+  const handleClearTimeline = () => {
+    if (isAgentBusy) {
+      abortRef.current = true;
+      void window.pokat.emergencyStop();
     }
-    if (saveThreadsTimerRef.current === null) {
-      saveThreadsTimerRef.current = window.setTimeout(() => {
-        saveThreadsTimerRef.current = null;
-        void window.pokat.saveThreads(threadsRef.current);
-      }, 1200);
-    }
-  }, []);
-
-  const updateSettings = useCallback(
-    async (next: PokatSettings) => {
-      const saved = await window.pokat.saveSettings(next);
-      setSettings(saved);
-      if (saved.provider === 'ollama') {
-        void refreshOllama(saved.providers.ollama.baseUrl);
-      } else if (saved.provider === 'local') {
-        void refreshLocalEngine();
-      }
-    },
-    [refreshLocalEngine, refreshOllama],
-  );
-
-  const handleSendInThread = async (
-    targetThread: ChatThread,
-    text: string,
-    attachScreen: { base64: string; mimeType: string } | null,
-  ) => {
-    const userMsg: ChatMessage = {
-      id: `usr_${Date.now()}`,
-      role: 'user',
-      content: text,
-      createdAt: Date.now(),
-      imageBase64: attachScreen?.base64,
-      imageMimeType: attachScreen?.mimeType,
-    };
-
-    const nextTitle =
-      targetThread.messages.length === 0 ? text.replace(/\s+/g, ' ').slice(0, 32) : targetThread.title;
-    const baseMessages = [...targetThread.messages, userMsg];
-
-    const updatedInit = threadsRef.current.some((t) => t.id === targetThread.id)
-      ? threadsRef.current.map((t) =>
-          t.id === targetThread.id
-            ? { ...t, title: nextTitle, messages: baseMessages, updatedAt: Date.now() }
-            : t,
-        )
-      : [{ ...targetThread, title: nextTitle, messages: baseMessages, updatedAt: Date.now() }, ...threadsRef.current];
-    persistThreads(updatedInit);
-
-    abortRef.current = false;
-
-    try {
-      const result = await runAgentTurn({
-        threadId: targetThread.id,
-        initialMessages: baseMessages,
-        settings: settingsRef.current,
-        enableTerminal: targetThread.enableTerminal,
-        enableComputerUse: targetThread.enableComputerUse,
-        enableWebSearch: targetThread.enableWebSearch !== false,
-        autoApproveSession: Boolean(targetThread.autoApproveSession),
-        callbacks: {
-          onMessagesChange: (msgs) => {
-            const nextList = threadsRef.current.map((t) =>
-              t.id === targetThread.id ? { ...t, messages: msgs, updatedAt: Date.now() } : t,
-            );
-            persistThreads(nextList, false);
-          },
-          onStatusChange: (st) => {
-            setStatus(st);
-          },
-          requestApproval: (req) =>
-            new Promise<'approve' | 'approve_session' | 'deny'>((resolve) => {
-              approvalResolverRef.current = resolve;
-              setPendingApproval(req);
-              void window.pokat.windowShowMain();
-            }),
-          shouldAbort: () => abortRef.current,
-        },
-      });
-
-      if (result.autoApproveSession) {
-        persistThreads(
-          threadsRef.current.map((t) =>
-            t.id === targetThread.id ? { ...t, autoApproveSession: true } : t,
-          ),
-          true,
-        );
-      } else {
-        persistThreads(threadsRef.current, true);
-      }
-    } finally {
-      persistThreads(threadsRef.current, true);
-    }
-  };
-
-  const handleNewChat = () => {
-    const existingEmpty = threads.find((t) => t.messages.length === 0);
-    if (existingEmpty) {
-      setActiveThreadId(existingEmpty.id);
-      return;
-    }
-    const nt = createEmptyThread();
-    persistThreads([nt, ...threads]);
-    setActiveThreadId(nt.id);
-  };
-
-  const handleDeleteThread = (id: string) => {
-    const remaining = threads.filter((t) => t.id !== id);
-    if (remaining.length === 0) {
-      const nt = createEmptyThread();
-      persistThreads([nt]);
-      setActiveThreadId(nt.id);
-    } else {
-      persistThreads(remaining);
-      if (activeThreadId === id) setActiveThreadId(remaining[0].id);
-    }
-  };
-
-  const handleRenameThread = (id: string, title: string) => {
-    persistThreads(threads.map((t) => (t.id === id ? { ...t, title } : t)));
+    const cleared = createMainThread();
+    persistThreads([cleared], true);
+    setStatus({ state: 'idle', text: '대기 중' });
   };
 
   const handleRunManualCommand = async (command: string) => {
@@ -681,88 +708,39 @@ export const App: React.FC = () => {
         isMaximized ? '' : 'border border-base-200/70 dark:border-base-850'
       }`}
     >
-      <div
-        inert={!sidebarOpen}
-        className={`w-[256px] shrink-0 h-full transition-[margin-left,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          sidebarOpen ? 'ml-0 opacity-100' : '-ml-[256px] opacity-0 pointer-events-none'
-        }`}
-      >
-        <Sidebar
-          threads={threads}
-          activeThreadId={activeThreadId}
+      <main className="flex-1 min-w-0 h-full flex flex-col bg-base-0 dark:bg-base-900 relative overflow-hidden">
+        <TopBar
           settings={settings}
-          runningThreadId={isAgentBusy ? status.threadId ?? null : null}
-          onNewChat={handleNewChat}
-          onSelectThread={setActiveThreadId}
-          onDeleteThread={handleDeleteThread}
-          onRenameThread={handleRenameThread}
+          inspectorOpen={inspectorOpen}
+          isMaximized={isMaximized}
+          isAgentBusy={isAgentBusy}
+          hasMessages={mainThread.messages.length > 0}
+          availableUpdate={
+            !updateDismissed && updateInfo?.updateAvailable ? updateInfo.latestVersion : null
+          }
           onOpenRoutines={() => setRoutinesOpen(true)}
           onPickWorkspace={async () => {
             const picked = await window.pokat.pickFolder();
             if (picked) void updateSettings({ ...settings, workspaceDir: picked });
           }}
-          onOpenSettings={() => setSettingsOpen(true)}
-          availableUpdate={
-            !updateDismissed && updateInfo?.updateAvailable ? updateInfo.latestVersion : null
-          }
+          onClearTimeline={handleClearTimeline}
           onOpenUpdate={() => {
             setSettingsInitialTab('general');
             setSettingsOpen(true);
           }}
-          onDismissUpdate={() => setUpdateDismissed(true)}
+          onToggleInspector={() => setInspectorOpen((v) => !v)}
           onToggleTheme={() =>
             void updateSettings({
               ...settings,
               theme: settings.theme === 'light' ? 'dark' : 'light',
             })
           }
-          onCollapse={() => setSidebarOpen(false)}
-        />
-      </div>
-
-      <main className="flex-1 min-w-0 h-full flex flex-col bg-base-0 dark:bg-base-900 relative overflow-hidden">
-        <TopBar
-          settings={settings}
-          localEngineStatus={localEngineStatus}
-          ollamaStatus={ollamaStatus}
-          sidebarOpen={sidebarOpen}
-          inspectorOpen={inspectorOpen}
-          isMaximized={isMaximized}
-          isHomeView={(activeThread?.messages.length ?? 0) === 0}
-          onExpandSidebar={() => setSidebarOpen(true)}
-          onToggleInspector={() => setInspectorOpen((v) => !v)}
-          onSelectLocalModel={(model: string) =>
-            void updateSettings({
-              ...settings,
-              provider: 'local',
-              providers: {
-                ...settings.providers,
-                local: { ...settings.providers.local, model },
-              },
-            })
-          }
-          onStartLocalBootstrap={(m) => void startLocalBootstrap(m)}
-          onSelectOllamaModel={(model: string) =>
-            void updateSettings({
-              ...settings,
-              provider: 'ollama',
-              providers: {
-                ...settings.providers,
-                ollama: { ...settings.providers.ollama, model },
-              },
-            })
-          }
-          onSelectProvider={(pid: ProviderId) => void updateSettings({ ...settings, provider: pid })}
-          onStartBootstrap={(m) => void startBootstrap(m)}
-          onOpenSettings={() => {
-            setSettingsInitialTab('local');
-            setSettingsOpen(true);
-          }}
+          onOpenSettings={() => setSettingsOpen(true)}
         />
 
         <div className="flex-1 min-h-0 flex">
           <ChatArea
-            messages={activeThread?.messages ?? []}
+            messages={mainThread.messages}
             status={status}
             settings={settings}
             hardware={hardware}
@@ -770,36 +748,27 @@ export const App: React.FC = () => {
             ollamaStatus={ollamaStatus}
             ollamaProgress={ollamaProgress}
             pendingApproval={pendingApproval}
-            enableTerminal={activeThread?.enableTerminal ?? true}
-            enableComputerUse={activeThread?.enableComputerUse ?? true}
-            enableWebSearch={activeThread?.enableWebSearch !== false}
+            enableTerminal={mainThread.enableTerminal}
+            enableComputerUse={mainThread.enableComputerUse}
+            enableWebSearch={mainThread.enableWebSearch !== false}
             onToggleTerminal={() => {
-              if (!activeThread) return;
-              persistThreads(
-                threads.map((t) =>
-                  t.id === activeThread.id ? { ...t, enableTerminal: !t.enableTerminal } : t,
-                ),
-              );
+              persistThreads([
+                { ...mainThread, enableTerminal: !mainThread.enableTerminal },
+              ]);
             }}
             onToggleComputerUse={() => {
-              if (!activeThread) return;
-              persistThreads(
-                threads.map((t) =>
-                  t.id === activeThread.id ? { ...t, enableComputerUse: !t.enableComputerUse } : t,
-                ),
-              );
+              persistThreads([
+                { ...mainThread, enableComputerUse: !mainThread.enableComputerUse },
+              ]);
             }}
             onToggleWebSearch={() => {
-              if (!activeThread) return;
-              persistThreads(
-                threads.map((t) =>
-                  t.id === activeThread.id
-                    ? { ...t, enableWebSearch: t.enableWebSearch === false }
-                    : t,
-                ),
-              );
+              persistThreads([
+                { ...mainThread, enableWebSearch: mainThread.enableWebSearch === false },
+              ]);
             }}
-            onSelectProvider={(pid: ProviderId) => void updateSettings({ ...settings, provider: pid })}
+            onSelectProvider={(pid: ProviderId) =>
+              void updateSettings({ ...settings, provider: pid })
+            }
             onSelectLocalModel={(model: string) =>
               void updateSettings({
                 ...settings,
@@ -828,27 +797,25 @@ export const App: React.FC = () => {
               void updateSettings({ ...settings, approvalMode: mode })
             }
             onRegenerateLast={() => {
-              if (!activeThread || isAgentBusy) return;
+              if (isAgentBusy) return;
               let lastUserIdx = -1;
-              for (let i = activeThread.messages.length - 1; i >= 0; i--) {
-                if (activeThread.messages[i].role === 'user') {
+              for (let i = mainThread.messages.length - 1; i >= 0; i--) {
+                if (mainThread.messages[i].role === 'user') {
                   lastUserIdx = i;
                   break;
                 }
               }
               if (lastUserIdx < 0) return;
-              const lastUser = activeThread.messages[lastUserIdx];
-              const trimmedThread: ChatThread = {
-                ...activeThread,
-                messages: activeThread.messages.slice(0, lastUserIdx),
+              const lastUser = mainThread.messages[lastUserIdx];
+              const trimmed: ChatThread = {
+                ...mainThread,
+                messages: mainThread.messages.slice(0, lastUserIdx),
               };
-              persistThreads(
-                threadsRef.current.map((t) => (t.id === activeThread.id ? trimmedThread : t)),
-              );
+              persistThreads([trimmed], true);
               const attach = lastUser.imageBase64
                 ? { base64: lastUser.imageBase64, mimeType: lastUser.imageMimeType ?? 'image/jpeg' }
                 : null;
-              void handleSendInThread(trimmedThread, lastUser.content, attach);
+              void handleSendInMain(lastUser.content, attach);
             }}
             onStartBootstrap={(m) => void startBootstrap(m)}
             onCancelBootstrap={() => {
@@ -856,10 +823,9 @@ export const App: React.FC = () => {
               void window.pokat.ollamaCancelBootstrap();
             }}
             onOpenSettings={() => setSettingsOpen(true)}
+            onOpenInspector={() => setInspectorOpen(true)}
             onSend={(text, attach) => {
-              const target = activeThread ?? createEmptyThread();
-              if (!activeThread) setActiveThreadId(target.id);
-              void handleSendInThread(target, text, attach ?? null);
+              void handleSendInMain(text, attach ?? null);
             }}
             onStop={() => void window.pokat.emergencyStop()}
             onApprovalDecision={(decision) => {
@@ -998,13 +964,10 @@ export const App: React.FC = () => {
           }}
           onRunNow={(rt) => {
             if (isAgentBusyRef.current) return;
-            const nt = createEmptyThread();
-            nt.title = `[예약] ${rt.name}`;
-            nt.enableTerminal = rt.enableTerminal ?? true;
-            nt.enableComputerUse = rt.enableComputerUse ?? false;
-            setThreads((prev) => [nt, ...prev]);
-            setActiveThreadId(nt.id);
-            void handleSendInThread(nt, rt.prompt, null);
+            void handleSendInMain(`[예약: ${rt.name}] ${rt.prompt}`, null, {
+              enableTerminal: rt.enableTerminal ?? true,
+              enableComputerUse: rt.enableComputerUse ?? false,
+            });
           }}
           onClose={() => setRoutinesOpen(false)}
         />
