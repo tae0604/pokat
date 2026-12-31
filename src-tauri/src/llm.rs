@@ -1485,15 +1485,16 @@ pub fn build_local_llama_payload(
     let (enable_thinking, effort_str, reasoning_budget, max_tokens) =
         map_local_llama_thinking(reasoning_effort);
     let eff_temp = if enable_thinking {
-        0.55
+        0.6
     } else {
-        spec.map(|s| s.temperature).unwrap_or(temperature)
+        spec.map(|s| s.temperature).unwrap_or(0.25)
     };
     let eff_top_p = if enable_thinking {
         0.95
     } else {
         spec.map(|s| s.top_p).unwrap_or(0.9)
     };
+    let eff_presence_penalty = if enable_thinking { 0.35 } else { 0.25 };
     let mut payload = build_openai_payload(model, &effective_sys, msg_slice, tools, eff_temp);
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("stream".to_string(), json!(true));
@@ -1502,12 +1503,16 @@ pub fn build_local_llama_payload(
         obj.insert("reasoning_budget".to_string(), json!(reasoning_budget));
         obj.insert("reasoning_budget_tokens".to_string(), json!(reasoning_budget));
         obj.insert("top_p".to_string(), json!(eff_top_p));
+        obj.insert("top_k".to_string(), json!(20));
+        obj.insert("presence_penalty".to_string(), json!(eff_presence_penalty));
         obj.insert(
             "chat_template_kwargs".to_string(),
             json!({ "enable_thinking": enable_thinking }),
         );
         if let Some(sp) = spec {
             obj.insert("repeat_penalty".to_string(), json!(sp.repeat_penalty));
+        } else {
+            obj.insert("repeat_penalty".to_string(), json!(1.0));
         }
     }
     payload

@@ -540,7 +540,7 @@ const SELF_QUESTION_RE =
 const PURE_MATH_RE = /^[0-9+\-*/%^().\s=]+(?:이|가|은|는)?\s*(?:얼마|뭐야|몇)?$/;
 
 const FACTUAL_LOOKUP_RE =
-  /(?:누구|누가|뭐야|뭔데|무엇|어디(?:야|야\?|에|서|인지)|언제(?:야|였|인지|나와|출시|데뷔)|몇\s*(?:명|살|년|월|일|시|분|원|달러|도|개|회)|얼마(?:야|나|인지)|알려\s*줘|알려\s*주세요|설명해\s*줘|설명해\s*주세요|검색해\s*줘|찾아\s*줘|조회해\s*줘|날씨|뉴스|최신|최근|근황|가격|주가|환율|일정|순위|멤버|데뷔|소속사|발매일|출시일|뜻이|의미가|정체가|정보|추천해|who\s+is|what\s+is|when\s+(?:is|was|did)|where\s+is|weather|news|price|latest)/i;
+  /(?:누구|누가|뭐야|뭔데|무엇|무슨|어떤|어느|어디(?:야|야\?|에|서|인지)|언제(?:야|였|인지|나와|출시|데뷔)|몇\s*(?:명|살|년|월|일|시|분|원|달러|도|개|회|년도)|얼마(?:야|나|인지)|알려\s*줘|알려\s*주세요|설명해\s*줘|설명해\s*주세요|검색해\s*줘|찾아\s*줘|조회해\s*줘|날씨|뉴스|최신|최근|근황|가격|주가|환율|일정|순위|멤버|데뷔|소속사|발매일|출시일|뜻이|의미가|정체가|정보|추천해|띠(?:야|인가|인지)?|동물의\s*해|설날|추석|공휴일|who\s+is|what\s+is|when\s+(?:is|was|did)|where\s+is|weather|news|price|latest)/i;
 
 export function extractAutoWebSearchQuery(
   messages: ChatMessage[],
@@ -559,12 +559,17 @@ export function extractAutoWebSearchQuery(
   if (lastUser.imageBase64) return null;
   if (!needsToolsForTurn(messages)) return null;
 
-  const raw = lastUser.content.trim().replace(/\s+/g, ' ');
+  const raw = lastUser.content
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/(^|\s)[ㄱ-ㅎ](?=[가-힣])/g, '$1');
   if (!raw || raw.length > 140) return null;
   if (PURE_MATH_RE.test(raw.replace(/[?!.]+$/g, ''))) return null;
   if (SELF_QUESTION_RE.test(raw)) return null;
   if (PC_OR_ACTION_RE.test(raw)) return null;
   if (!FACTUAL_LOOKUP_RE.test(raw)) return null;
+
+  const curYear = new Date().getFullYear();
 
   let cleaned = raw
     .replace(/[?!.,~…。！？]+$/g, '')
@@ -572,8 +577,21 @@ export function extractAutoWebSearchQuery(
     .replace(/(?:이|가|은|는)\s*(?:누구|누군|뭐|뭔데|무엇|어디|언제|얼마)(?:야|예요|이에요|인가요|인지|지|죠|냐)?$/i, '')
     .replace(/\s*(?:누구|뭐|무엇)(?:야|예요|이에요|인가요|인지)?$/i, '')
     .replace(/(?:에\s*대해|에\s*관해)\s*$/i, '')
+    .replace(/이번\s*년도|이번\s*해|올해|올\s*해|금년/g, `${curYear}년`)
+    .replace(/내년|다음\s*해/g, `${curYear + 1}년`)
+    .replace(/작년|지난\s*해/g, `${curYear - 1}년`)
+    .replace(/\s*해야$/i, ' 해')
+    .replace(/\s*띠야$/i, ' 띠')
+    .replace(/(\d{4}년)(?:은|는|이|가)\s+/g, '$1 ')
     .replace(/\s+/g, ' ')
     .trim();
+
+  if (
+    /(?:동물의\s*해|무슨\s*띠|무슨\s*해|설날|추석)/.test(cleaned) &&
+    !/\b20\d{2}\b/.test(cleaned)
+  ) {
+    cleaned = `${curYear}년 ${cleaned.replace(/^(?:이제|지금)\s+/i, '')}`.trim();
+  }
 
   if (cleaned.length < 2) {
     cleaned = raw.replace(/[?!.,~…。！？]+$/g, '').trim();

@@ -161,6 +161,26 @@ fn strip_cdata_and_tags(raw: &str, tag_re: &Regex) -> String {
         .join(" ")
 }
 
+fn slice_after_utf8(src: &str, start: usize, max_bytes: usize) -> &str {
+    if start >= src.len() {
+        return "";
+    }
+    let mut s = start;
+    while s < src.len() && !src.is_char_boundary(s) {
+        s += 1;
+    }
+    let mut e = (s + max_bytes).min(src.len());
+    while e > s && !src.is_char_boundary(e) {
+        e -= 1;
+    }
+    &src[s..e]
+}
+
+fn clean_html_text(raw: &str, tag_re: &Regex) -> String {
+    strip_cdata_and_tags(raw, tag_re)
+}
+
+#[cfg(test)]
 pub fn parse_bing_rss(xml: &str, max_results: usize) -> Vec<WebSearchResult> {
     let item_re = Regex::new(r"(?is)<item[^>]*>(.*?)</item>").unwrap();
     let title_re = Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap();
@@ -286,10 +306,244 @@ fn parse_ddg_lite(body: &str, max_results: usize) -> Vec<WebSearchResult> {
 
 fn build_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(8))
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .build()
         .map_err(|e| format!("HTTP 클라이언트 오류: {e}"))
+}
+
+pub fn parse_naver_instant(html: &str) -> Vec<WebSearchResult> {
+    let mut results = Vec::new();
+    let tag_re = Regex::new(r"<[^>]+>").unwrap();
+    let md_link_re = Regex::new(r"\[([^\]]+)\]\([^\)]+\)").unwrap();
+
+    // 1. Naver AI Briefing instant answer summary
+    if let Ok(aib_re) = Regex::new(
+        r#"(?s)"templateId":"aibAnswer".*?"summary":\{"markdown":"((?:\\.|[^"\\])+)""#,
+    ) {
+        if let Some(cap) = aib_re.captures(html) {
+            let escaped = format!("\"{}\"", &cap[1]);
+            if let Ok(decoded) = serde_json::from_str::<String>(&escaped) {
+                let no_tags = tag_re.replace_all(&decoded, "");
+                let no_links = md_link_re.replace_all(&no_tags, "$1");
+                let cleaned = decode_html_entities(&no_links)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !cleaned.is_empty() {
+                    let snippet: String = cleaned.chars().take(420).collect();
+                    results.push(WebSearchResult {
+                        title: "네이버 요약".to_string(),
+                        url: "https://search.naver.com".to_string(),
+                        snippet,
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Naver live weather summary card
+    if let Ok(weather_re) = Regex::new(
+        r#"(?is)<div[^>]*class="temperature_text"[^>]*>(.*?)</div>.*?<p[^>]*class="summary"[^>]*>(.*?)</p>"#,
+    ) {
+        if let Some(cap) = weather_re.captures(html) {
+            let temp = clean_html_text(&cap[1], &tag_re);
+            let sum = clean_html_text(&cap[2], &tag_re);
+            let snippet = format!("{temp} {sum}").trim().to_string();
+            if !snippet.is_empty() {
+                results.push(WebSearchResult {
+                    title: "네이버 실시간 날씨".to_string(),
+                    url: "https://search.naver.com".to_string(),
+                    snippet,
+                });
+            }
+        }
+    }
+
+    results
+}
+
+pub fn parse_naver_web_links(html: &str, max_results: usize) -> Vec<WebSearchResult> {
+    let patterns = [
+        r#"(?is)<a[^>]*href="(https?://[^"]+)"[^>]*class="[^"]*(?:link_tit|title_link|news_tit|total_tit)[^"]*"[^>]*>(.*?)</a>"#,
+        r#"(?is)<a[^>]*class="[^"]*(?:link_tit|title_link|news_tit|total_tit)[^"]*"[^>]*href="(https?://[^"]+)"[^>]*>(.*?)</a>"#,
+    ];
+    let desc_re = Regex::new(
+        r#"(?is)<(?:div|a|span|p)[^>]*class="[^"]*(?:dsc_txt|api_txt_lines|total_dsc|dsc_wrap|dsc)[^"]*"[^>]*>(.*?)</(?:div|a|span|p)>"#,
+    )
+    .unwrap();
+    let tag_re = Regex::new(r"<[^>]+>").unwrap();
+
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for pat in patterns {
+        let re = Regex::new(pat).unwrap();
+        for cap in re.captures_iter(html) {
+            if out.len() >= max_results {
+                return out;
+            }
+            let url = decode_html_entities(&cap[1]);
+            if url.contains("adcr.naver.com") || url.contains("search.naver.com") || seen.contains(&url) {
+                continue;
+            }
+            let title = clean_html_text(&cap[2], &tag_re);
+            if title.chars().count() < 3 {
+                continue;
+            }
+            let after = cap
+                .get(0)
+                .map(|m| slice_after_utf8(html, m.end(), 1200))
+                .unwrap_or("");
+            let snippet: String = desc_re
+                .captures(after)
+                .map(|c| clean_html_text(&c[1], &tag_re))
+                .unwrap_or_default()
+                .chars()
+                .take(240)
+                .collect();
+            seen.insert(url.clone());
+            out.push(WebSearchResult { title, url, snippet });
+        }
+    }
+    out
+}
+
+pub fn parse_daum_knowledge_card(html: &str) -> Option<WebSearchResult> {
+    let card_re = Regex::new(r"(?is)<c-list-grid-desc[^>]*>(.*?)</c-list-grid-desc>").unwrap();
+    let pair_re = Regex::new(r"(?is)<dt[^>]*>(.*?)</dt>\s*<dd[^>]*>(.*?)</dd>").unwrap();
+    let tag_re = Regex::new(r"<[^>]+>").unwrap();
+
+    let block = card_re.captures(html)?;
+    let mut pairs = Vec::new();
+    for cap in pair_re.captures_iter(&block[1]) {
+        if pairs.len() >= 6 {
+            break;
+        }
+        let k = clean_html_text(&cap[1], &tag_re);
+        let v = clean_html_text(&cap[2], &tag_re);
+        if !k.is_empty() && !v.is_empty() {
+            pairs.push(format!("{k}: {v}"));
+        }
+    }
+    if pairs.is_empty() {
+        return None;
+    }
+    Some(WebSearchResult {
+        title: "다음 요약 정보".to_string(),
+        url: "https://search.daum.net".to_string(),
+        snippet: pairs.join(", "),
+    })
+}
+
+pub fn parse_daum_results(html: &str, max_results: usize) -> Vec<WebSearchResult> {
+    let title_re =
+        Regex::new(r#"(?is)<c-title[^>]*data-href="(https?://[^"]+)"[^>]*>(.*?)</c-title>"#)
+            .unwrap();
+    let desc_re =
+        Regex::new(r"(?is)<c-contents-desc[^>]*>(.*?)</c-contents-desc>").unwrap();
+    let fallback_re = Regex::new(
+        r#"(?is)<a[^>]*href="(https?://[^"]+)"[^>]*class="[^"]*(?:tit_main|f_link_b|link_txt)[^"]*"[^>]*>(.*?)</a>"#,
+    )
+    .unwrap();
+    let fallback_desc_re = Regex::new(r#"(?is)<p[^>]*class="[^"]*desc[^"]*"[^>]*>(.*?)</p>"#).unwrap();
+    let tag_re = Regex::new(r"<[^>]+>").unwrap();
+
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for cap in title_re.captures_iter(html) {
+        if out.len() >= max_results {
+            return out;
+        }
+        let url = decode_html_entities(&cap[1]);
+        if url.contains("ad.daum") || url.contains("search.daum.net") || seen.contains(&url) {
+            continue;
+        }
+        let title = clean_html_text(&cap[2], &tag_re);
+        if title.is_empty() {
+            continue;
+        }
+        let after = cap
+            .get(0)
+            .map(|m| slice_after_utf8(html, m.end(), 1600))
+            .unwrap_or("");
+        let snippet: String = desc_re
+            .captures(after)
+            .map(|c| clean_html_text(&c[1], &tag_re))
+            .unwrap_or_default()
+            .chars()
+            .take(240)
+            .collect();
+        seen.insert(url.clone());
+        out.push(WebSearchResult { title, url, snippet });
+    }
+
+    if out.len() < max_results {
+        for cap in fallback_re.captures_iter(html) {
+            if out.len() >= max_results {
+                break;
+            }
+            let url = decode_html_entities(&cap[1]);
+            if url.contains("daum.net") || seen.contains(&url) {
+                continue;
+            }
+            let title = clean_html_text(&cap[2], &tag_re);
+            if title.chars().count() < 3 {
+                continue;
+            }
+            let after = cap
+                .get(0)
+                .map(|m| slice_after_utf8(html, m.end(), 1000))
+                .unwrap_or("");
+            let snippet: String = fallback_desc_re
+                .captures(after)
+                .map(|c| clean_html_text(&c[1], &tag_re))
+                .unwrap_or_default()
+                .chars()
+                .take(240)
+                .collect();
+            seen.insert(url.clone());
+            out.push(WebSearchResult { title, url, snippet });
+        }
+    }
+
+    out
+}
+
+pub fn parse_google_news_rss(xml: &str, max_results: usize) -> Vec<WebSearchResult> {
+    let item_re = Regex::new(r"(?is)<item[^>]*>(.*?)</item>").unwrap();
+    let title_re = Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap();
+    let link_re = Regex::new(r"(?is)<link[^>]*>(.*?)</link>").unwrap();
+    let pub_re = Regex::new(r"(?is)<pubDate[^>]*>(.*?)</pubDate>").unwrap();
+    let tag_re = Regex::new(r"<[^>]+>").unwrap();
+
+    let mut out = Vec::new();
+    for cap in item_re.captures_iter(xml) {
+        if out.len() >= max_results {
+            break;
+        }
+        let block = &cap[1];
+        let url = link_re
+            .captures(block)
+            .map(|c| clean_html_text(&c[1], &tag_re))
+            .unwrap_or_default();
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            continue;
+        }
+        let title = title_re
+            .captures(block)
+            .map(|c| clean_html_text(&c[1], &tag_re))
+            .unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        let snippet = pub_re
+            .captures(block)
+            .map(|c| clean_html_text(&c[1], &tag_re))
+            .unwrap_or_default();
+        out.push(WebSearchResult { title, url, snippet });
+    }
+    out
 }
 
 fn extract_json_object(src: &str, start_brace: usize) -> Option<&str> {
@@ -538,27 +792,81 @@ pub async fn web_search(query: &str, max_results: usize) -> Result<Vec<WebSearch
         return Err("검색어가 비어 있습니다.".to_string());
     }
     let limit = max_results.clamp(1, 10);
+    let enc = percent_encode(q);
     let client = build_client()?;
 
-    // Primary: Bing RSS (live Korean results without bot blocking)
-    let bing_url = format!(
-        "https://www.bing.com/search?format=rss&cc=KR&setlang=ko-KR&q={}",
-        percent_encode(q)
+    let naver_url = format!("https://search.naver.com/search.naver?where=nexearch&query={enc}");
+    let daum_url = format!("https://search.daum.net/search?w=tot&q={enc}");
+    let gnews_url = format!(
+        "https://news.google.com/rss/search?q={enc}&hl=ko&gl=KR&ceid=KR:ko"
     );
-    if let Ok(res) = client
-        .get(&bing_url)
-        .header("Accept-Language", "ko-KR,ko;q=0.9,en-US;q=0.8")
-        .send()
-        .await
-    {
-        if res.status().is_success() {
-            if let Ok(xml) = res.text().await {
-                let parsed = parse_bing_rss(&xml, limit);
-                if !parsed.is_empty() {
-                    return Ok(parsed);
-                }
+
+    let fetch_text = |url: String| {
+        let c = client.clone();
+        async move {
+            let res = c
+                .get(&url)
+                .header("Accept-Language", "ko-KR,ko;q=0.9,en-US;q=0.8")
+                .send()
+                .await
+                .ok()?;
+            if !res.status().is_success() {
+                return None;
             }
+            res.text().await.ok()
         }
+    };
+
+    // Fetch Naver, Daum, and Google News RSS in parallel (no Bing spam)
+    let (naver_html, daum_html, gnews_xml) = tokio::join!(
+        fetch_text(naver_url),
+        fetch_text(daum_url),
+        fetch_text(gnews_url)
+    );
+
+    let mut merged: Vec<WebSearchResult> = Vec::new();
+    let mut seen_keys = std::collections::HashSet::new();
+    let mut push_unique = |item: WebSearchResult| {
+        if merged.len() >= limit {
+            return;
+        }
+        let is_instant = item.url == "https://search.naver.com" || item.url == "https://search.daum.net";
+        let key = if is_instant {
+            format!("{}::{}", item.url, item.title)
+        } else {
+            item.url.clone()
+        };
+        if seen_keys.insert(key) {
+            merged.push(item);
+        }
+    };
+
+    if let Some(ref nh) = naver_html {
+        for item in parse_naver_instant(nh) {
+            push_unique(item);
+        }
+    }
+    if let Some(ref dh) = daum_html {
+        if let Some(card) = parse_daum_knowledge_card(dh) {
+            push_unique(card);
+        }
+        for item in parse_daum_results(dh, limit) {
+            push_unique(item);
+        }
+    }
+    if let Some(ref nh) = naver_html {
+        for item in parse_naver_web_links(nh, limit) {
+            push_unique(item);
+        }
+    }
+    if let Some(ref gx) = gnews_xml {
+        for item in parse_google_news_rss(gx, limit) {
+            push_unique(item);
+        }
+    }
+
+    if !merged.is_empty() {
+        return Ok(merged);
     }
 
     // Fallback 1: DuckDuckGo HTML
@@ -773,6 +1081,53 @@ mod tests {
             build_browser_search_url("test", "google").unwrap(),
             "https://www.google.com/search?q=test"
         );
+    }
+
+    #[test]
+    fn parses_naver_instant_and_weather() {
+        let html = r#"
+        {"templateId":"aibAnswer","props":{"summary":{"markdown":"2027년은 **정미년(丁未年)**으로 [붉은 양의 해](https://example.com)입니다."}}}
+        <div class="temperature_text"><strong>현재 온도 -8.9°</strong></div><p class="summary">어제보다 8.5° 낮아요 맑음</p>
+        "#;
+        let items = parse_naver_instant(html);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "네이버 요약");
+        assert!(items[0].snippet.contains("정미년(丁未年)"));
+        assert!(items[0].snippet.contains("붉은 양의 해"));
+        assert!(!items[0].snippet.contains("https://example.com"));
+        assert_eq!(items[1].title, "네이버 실시간 날씨");
+        assert!(items[1].snippet.contains("-8.9°"));
+    }
+
+    #[test]
+    fn parses_daum_results_and_knowledge_card() {
+        let html = r#"
+        <c-list-grid-desc slot="contents">
+            <dt>소속사</dt><dd>JYP엔터테인먼트</dd>
+            <dt>데뷔</dt><dd>2022년 2월 22일</dd>
+        </c-list-grid-desc>
+        <c-title data-href="https://example.com/sheep">2027년 무슨 해</c-title>
+        <c-contents-desc>정미년 <b>붉은 양의 해</b>입니다.</c-contents-desc>
+        <c-title data-href="https://search.daum.net/skip">내부 링크</c-title>
+        "#;
+        let card = parse_daum_knowledge_card(html).expect("card must exist");
+        assert!(card.snippet.contains("소속사: JYP엔터테인먼트"));
+        assert!(card.snippet.contains("데뷔: 2022년 2월 22일"));
+        let results = parse_daum_results(html, 5);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].title, "2027년 무슨 해");
+        assert_eq!(results[0].snippet, "정미년 붉은 양의 해입니다.");
+    }
+
+    #[test]
+    fn parses_google_news_rss() {
+        let xml = r#"<rss><channel>
+            <item><title>2027년 정미년 뜻 - 뉴스</title><link>https://news.google.com/articles/1</link><pubDate>Thu, 31 Dec 2026 15:00:00 GMT</pubDate></item>
+        </channel></rss>"#;
+        let items = parse_google_news_rss(xml, 3);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "2027년 정미년 뜻 - 뉴스");
+        assert!(items[0].snippet.contains("2026"));
     }
 
     #[test]

@@ -29,9 +29,9 @@ pub const PEBBLE_SPECS: &[PebbleSpec] = &[
         thinking: true,
         size_gb: 0.7,
         min_vram_gb: 1.5,
-        temperature: 0.2,
+        temperature: 0.25,
         top_p: 0.9,
-        repeat_penalty: 1.05,
+        repeat_penalty: 1.0,
         num_ctx: 16384,
         subtitle: "보급형 PC와 스마트폰에서 동일하게 동작하는 초경량 모델",
     },
@@ -46,9 +46,9 @@ pub const PEBBLE_SPECS: &[PebbleSpec] = &[
         thinking: true,
         size_gb: 1.8,
         min_vram_gb: 3.0,
-        temperature: 0.2,
+        temperature: 0.25,
         top_p: 0.9,
-        repeat_penalty: 1.05,
+        repeat_penalty: 1.0,
         num_ctx: 16384,
         subtitle: "일반 노트북과 중급 스마트폰에서 균형 있게 동작하는 경량 모델",
     },
@@ -66,9 +66,9 @@ pub const PEBBLE_SPECS: &[PebbleSpec] = &[
         thinking: true,
         size_gb: 3.2,
         min_vram_gb: 5.0,
-        temperature: 0.2,
+        temperature: 0.25,
         top_p: 0.9,
-        repeat_penalty: 1.05,
+        repeat_penalty: 1.0,
         num_ctx: 16384,
         subtitle: "PC 기본 올라운더이자 스마트폰과 동일한 가중치를 공유하는 추론 모델",
     },
@@ -88,11 +88,11 @@ pub const PEBBLE_SPECS: &[PebbleSpec] = &[
         thinking: true,
         size_gb: 6.3,
         min_vram_gb: 9.0,
-        temperature: 0.2,
+        temperature: 0.25,
         top_p: 0.9,
-        repeat_penalty: 1.05,
+        repeat_penalty: 1.0,
         num_ctx: 16384,
-        subtitle: "복잡한 추론과 멀티모달 작업을 위한 최상위 PC 전용 모델 (VRAM 9 GB 이상 추천)",
+        subtitle: "차세대 고성능 PC 전용 모델 (현재 개발 준비 중)",
     },
 ];
 
@@ -135,7 +135,8 @@ pub fn build_pebble_system_prompt(spec: &PebbleSpec) -> String {
     format!(
         "당신은 {} ({}) — 내 PC와 함께 일하는 Pokat 전용 로컬 AI 동반자입니다.\n\
          - 생각(추론)과 최종 답변 모두 간결하고 자연스러운 한국어로 작성하세요.\n\
-         - 사실 확인 원칙: 인물, 그룹, 작품, 게임, 브랜드, 뉴스, 날씨, 가격 등 현실 정보는 절대 추측하거나 지어내지 말고 반드시 web_search 결과에 근거해 답하세요. 결과에 없는 이름, 소속사, 날짜, 숫자를 만들지 마세요.\n\
+         - 사실 확인 원칙: 현실 정보는 절대 추측하거나 지어내지 말고 web_search 결과에 근거해 답하세요. 검색 결과에 답이 이미 있으면 추가 검색을 반복하지 말고 즉시 답변하세요.\n\
+         - 사용자가 \"?\" 등으로 의문을 보이면 이전 답변을 복붙하지 말고 검색으로 다시 확인해 정정하세요.\n\
          - 도구 호출 절제: 단순 인사, 자기소개, 간단한 계산 질문에는 도구를 호출하지 말고 텍스트로만 답하세요.\n\
          - 도구 우선순위: 유튜브 재생은 play_youtube, 브라우저 검색은 browser_search, 정보 검색은 web_search/web_fetch, 앱 실행은 open_app, 시스템 조회/작업은 run_terminal, 정밀 클릭은 inspect_ui/capture_screen 후 batch_actions.\n\
          - OS 셸 참고: Windows는 PowerShell 5.1(; 구분), macOS는 zsh, Linux는 bash.",

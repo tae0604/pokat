@@ -443,25 +443,34 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
   };
 
   const renderModelRow = (card: RecommendedModelCard, badgeOverride?: string) => {
+    const isComingSoon = normalizeModelId(card.id) === 'pebble-ultra';
     const isCustomOverriding = modelTab === 'opensource' && customOllamaTag.trim().length > 0;
     const selected =
-      !isCustomOverriding && normalizeModelId(selectedLocalModel) === normalizeModelId(card.id);
-    const ready = matchesInstalled(installed, card.id);
-    const badge = badgeOverride ?? (card.recommended ? '내 PC 추천' : undefined);
+      !isComingSoon &&
+      !isCustomOverriding &&
+      normalizeModelId(selectedLocalModel) === normalizeModelId(card.id);
+    const ready = !isComingSoon && matchesInstalled(installed, card.id);
+    const badge = isComingSoon
+      ? '준비 중'
+      : (badgeOverride ?? (card.recommended ? '내 PC 추천' : undefined));
 
     return (
       <button
         key={card.id}
         type="button"
+        disabled={isComingSoon}
         onClick={() => {
+          if (isComingSoon) return;
           modelManuallyPickedRef.current = true;
           setCustomOllamaTag('');
           setSelectedLocalModel(card.id);
         }}
         className={`w-full px-4 py-3 rounded-2xl border text-left transition-colors flex items-center gap-3.5 ${
-          selected
-            ? 'border-brand bg-brand/[0.06] dark:bg-brand/15'
-            : 'border-base-200 dark:border-base-800 hover:bg-base-50 dark:hover:bg-base-850/60'
+          isComingSoon
+            ? 'border-base-200/80 dark:border-base-800/80 bg-base-50/60 dark:bg-base-900/40 opacity-60 cursor-not-allowed'
+            : selected
+              ? 'border-brand bg-brand/[0.06] dark:bg-brand/15'
+              : 'border-base-200 dark:border-base-800 hover:bg-base-50 dark:hover:bg-base-850/60'
         }`}
       >
         <div className="flex-1 min-w-0">
@@ -470,7 +479,13 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
               {card.label}
             </span>
             {badge && (
-              <span className="px-1.5 py-0.5 rounded-md bg-brand/12 text-brand text-[10.5px] font-medium">
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[10.5px] font-medium ${
+                  isComingSoon
+                    ? 'bg-base-200/80 dark:bg-base-800 text-base-500 dark:text-base-400'
+                    : 'bg-brand/12 text-brand'
+                }`}
+              >
                 {badge}
               </span>
             )}
@@ -482,12 +497,12 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
             )}
           </div>
           <p className="mt-1 text-xs text-base-500 dark:text-base-400 truncate">
-            {card.subtitle}
+            {isComingSoon ? '차세대 고성능 PC 전용 모델 (현재 개발 준비 중)' : card.subtitle}
           </p>
         </div>
 
         <div className="shrink-0 flex items-center gap-3">
-          {card.sizeGb > 0 && (
+          {!isComingSoon && card.sizeGb > 0 && (
             <span className="text-[11.5px] text-base-400 tabular">
               {card.sizeGb.toFixed(1)}{'\u00A0'}GB
             </span>
@@ -1031,14 +1046,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
 
                     <div className="space-y-2.5">
                       {pebbleCards.map((card) =>
-                        renderModelRow(
-                          card,
-                          card.id === 'pebble-ultra' && (hardware?.vramGb ?? 0) >= 10
-                            ? '고성능 PC 최적'
-                            : card.recommended
-                              ? '내 PC 추천'
-                              : undefined,
-                        ),
+                        renderModelRow(card, card.recommended ? '내 PC 추천' : undefined),
                       )}
                     </div>
                   </div>

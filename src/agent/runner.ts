@@ -62,6 +62,15 @@ function makeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function buildSearchDigest(
+  results: Array<{ title: string; snippet?: string; url: string }>,
+): string {
+  return results
+    .slice(0, 5)
+    .map((r, i) => `${i + 1}. ${r.title}: ${(r.snippet || r.url).slice(0, 260)}`)
+    .join('\n');
+}
+
 function workingStatusText(title: string): string {
   return title.endsWith('실행') ? `${title} 중…` : `${title} 실행 중…`;
 }
@@ -213,6 +222,8 @@ export async function runAgentTurn(params: {
   let lastClickPoint: { x: number; y: number } | null = null;
   let inspectedSinceClick = false;
   let consecutiveFailures = 0;
+  let webSearchCount = 0;
+  let completedWithAnswer = false;
 
   await window.pokat.clearEmergencyStop();
 
@@ -283,11 +294,12 @@ export async function runAgentTurn(params: {
                   ok: true,
                   running: false,
                   summary: `“${autoQuery.slice(0, 28)}” 검색 결과 ${results.length}건`,
-                  data: { query: autoQuery, results },
+                  data: { query: autoQuery, digest: buildSearchDigest(results), results },
                   risk: 'safe_read',
                 },
               ],
             };
+            webSearchCount = 1;
             messages = [...messages.filter((m) => m.id !== autoToolId), autoAsstMsg, autoToolMsg];
             callbacks.onMessagesChange(messages);
           } else {
@@ -390,7 +402,9 @@ export async function runAgentTurn(params: {
         callbacks.onMessagesChange(messages);
       };
 
-      const runLLMOnce = async (effort: ReasoningEffort) => {
+      const stepTools = webSearchCount >= 3 ? [] : tools;
+
+      const runLLMOnce = async (effort: ReasoningEffort, overrideTools?: typeof tools) => {
         const requestId = makeId('req');
         const unlistenStage = window.pokat.onLLMStage((ev) => {
           if (ev.requestId !== requestId || callbacks.shouldAbort()) return;
@@ -455,7 +469,7 @@ export async function runAgentTurn(params: {
               streamInserted ? messages.filter((m) => m.id !== streamMsgId) : messages,
               24,
             ),
-            tools,
+            tools: overrideTools ?? stepTools,
             temperature: 0.25,
             reasoningEffort: effort,
           });
@@ -562,6 +576,7 @@ export async function runAgentTurn(params: {
       callbacks.onMessagesChange(messages);
 
       if (resp.toolCalls.length === 0) {
+        completedWithAnswer = Boolean(resp.content.trim());
         callbacks.onStatusChange({ state: 'idle', text: '완료', threadId });
         break;
       }
@@ -598,6 +613,26 @@ export async function runAgentTurn(params: {
         if (callbacks.shouldAbort()) {
           abortedDuringTools = true;
           break;
+        }
+
+        if (tc.name === 'web_search') {
+          if (webSearchCount >= 3) {
+            toolResults.push({
+              callId: tc.id,
+              name: tc.name,
+              ok: false,
+              running: false,
+              summary: '웹 검색 횟수 제한(3회) 도달',
+              data: {
+                recoveryHint:
+                  '이미 충분한 웹 검색을 완료했습니다. 추가 검색 없이 지금까지 확보한 검색 결과를 바탕으로 즉시 한국어 최종 답변을 작성하세요.',
+              },
+              risk: 'safe_read',
+            });
+            upsertToolMessage();
+            continue;
+          }
+          webSearchCount += 1;
         }
 
         const schema = getToolSchema(tc.name);
@@ -806,7 +841,100 @@ export async function runAgentTurn(params: {
       }
 
       if (step === maxSteps) {
-        callbacks.onStatusChange({ state: 'idle', text: `최대 단계(${maxSteps}) 도달`, threadId });
+        callbacks.onStatusChange({ state: 'working', text: '최종 답변 정리 중…', threadId, step, maxSteps });
+      }
+    }
+
+    // Guaranteed final synthesis turn so a user turn never ends with zero assistant answer
+    if (!completedWithAnswer && !callbacks.shouldAbort()) {
+      let lastUserIdx = -1;
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role === 'user') {
+          lastUserIdx = i;
+          break;
+        }
+      }
+      const hasFinalAsst = messages
+        .slice(lastUserIdx + 1)
+        .some(
+          (m) =>
+            m.role === 'assistant' &&
+            ((m.content && m.content.trim().length > 0 && (!m.toolCalls || m.toolCalls.length === 0)) ||
+              m.status === 'error' ||
+              m.status === 'stopped'),
+        );
+      if (!hasFinalAsst && lastUserIdx >= 0) {
+        callbacks.onStatusChange({ state: 'thinking', text: '최종 답변 정리 중…', threadId });
+        const synthId = makeId('asst_synth');
+        const synthReqId = makeId('req_synth');
+        let synthText = '';
+        let synthInserted = false;
+        const unlistenDelta = window.pokat.onLLMDelta((ev) => {
+          if (ev.requestId !== synthReqId || callbacks.shouldAbort()) return;
+          synthText += ev.delta;
+          if (!synthInserted) {
+            synthInserted = true;
+            messages = [
+              ...messages,
+              {
+                id: synthId,
+                role: 'assistant',
+                content: synthText,
+                createdAt: Date.now(),
+                status: 'streaming',
+              },
+            ];
+          } else {
+            messages = messages.map((m) =>
+              m.id === synthId ? { ...m, content: synthText, status: 'streaming' } : m,
+            );
+          }
+          callbacks.onMessagesChange(messages);
+        });
+        try {
+          const synthPrompt = `${systemPrompt}\n\n[최종 정리 요청]\n도구 실행 단계가 모두 종료되었습니다. 추가 도구를 호출하지 말고 지금까지 확보한 결과만 바탕으로 간결하고 정확한 한국어 최종 답변을 작성하세요.`;
+          const synthResp = await window.pokat.llmChat({
+            requestId: synthReqId,
+            provider: settings.provider,
+            config: providerConfig,
+            systemPrompt: synthPrompt,
+            messages: sliceRecentMessagesForLLM(
+              synthInserted ? messages.filter((m) => m.id !== synthId) : messages,
+              24,
+            ),
+            tools: [],
+            temperature: 0.25,
+            reasoningEffort: 'instant',
+          });
+          const finalText = (synthResp.content || synthText).trim();
+          const finalMsg: ChatMessage = finalText
+            ? {
+                id: synthId,
+                role: 'assistant',
+                content: finalText,
+                createdAt: Date.now(),
+                status: 'done',
+              }
+            : {
+                id: synthId,
+                role: 'assistant',
+                content: '',
+                createdAt: Date.now(),
+                status: 'error',
+                errorText: '수집한 결과로 최종 답변을 정리하지 못했습니다. 질문을 조금 더 구체적으로 다시 물어봐 주세요.',
+              };
+          messages = synthInserted
+            ? messages.map((m) => (m.id === synthId ? finalMsg : m))
+            : [...messages, finalMsg];
+          callbacks.onMessagesChange(messages);
+          callbacks.onStatusChange({
+            state: finalText ? 'idle' : 'error',
+            text: finalText ? '완료' : '응답 생성 실패',
+            threadId,
+          });
+        } finally {
+          unlistenDelta();
+        }
       }
     }
   } catch (err) {
@@ -1268,7 +1396,7 @@ async function executeToolCall(
         name: tc.name,
         ok: true,
         summary: `“${query.slice(0, 28)}” 검색 결과 ${results.length}건`,
-        data: { query, results },
+        data: { query, digest: buildSearchDigest(results), results },
       };
     }
 

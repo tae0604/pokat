@@ -770,7 +770,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <option value="pebble-mini">Pebble 1.0 Mini (초경량 공통)</option>
                           <option value="pebble-lite">Pebble 1.0 Lite (노트북 경량 공통)</option>
                           <option value="pebble-pro">Pebble 1.0 Pro (기본 올라운더 추천)</option>
-                          <option value="pebble-ultra">Pebble 1.0 Ultra (고성능 PC)</option>
+                          <option value="pebble-ultra" disabled>Pebble 1.0 Ultra (준비 중)</option>
                           {installedLocal
                             .filter(
                               (m) =>
@@ -841,7 +841,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   : '설치 필요'}
                               </span>
                             </span>
-                            {!builtInModelReady && (
+                            {!builtInModelReady &&
+                              normalizeModelId(selectedBuiltInModel) !== 'pebble-ultra' && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -1057,7 +1058,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <option value="pebble-mini">Pebble 1.0 Mini (초경량 공통)</option>
                       <option value="pebble-lite">Pebble 1.0 Lite (노트북 경량 공통)</option>
                       <option value="pebble-pro">Pebble 1.0 Pro (기본 올라운더 추천)</option>
-                      <option value="pebble-ultra">Pebble 1.0 Ultra (고성능 PC)</option>
+                      <option value="pebble-ultra" disabled>Pebble 1.0 Ultra (준비 중)</option>
                       {visibleInstalled
                         .filter((m) => {
                           const n = normalizeModelId(m);
@@ -1133,7 +1134,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           />
                           <span>{localModelReady ? '준비됨' : '설치 필요'}</span>
                         </span>
-                        {!localModelReady && (
+                        {!localModelReady &&
+                          normalizeModelId(selectedLocalModel) !== 'pebble-ultra' && (
                           <button
                             type="button"
                             onClick={() =>

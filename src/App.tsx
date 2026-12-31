@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_SETTINGS,
+  normalizeModelId,
   type AgentStatusPayload,
   type ApprovalMode,
   type ApprovalRequest,
@@ -317,9 +318,29 @@ export const App: React.FC = () => {
           window.pokat.isSmokeMode(),
         ]);
       if (!mounted) return;
-      document.documentElement.setAttribute('data-theme', loadedSettings.theme);
-      document.documentElement.classList.toggle('dark', loadedSettings.theme === 'dark');
-      setSettings(loadedSettings);
+      let effectiveSettings = loadedSettings;
+      if (
+        (loadedSettings.provider === 'local' || loadedSettings.provider === 'ollama') &&
+        normalizeModelId(loadedSettings.providers[loadedSettings.provider].model) === 'pebble-ultra'
+      ) {
+        const prov = loadedSettings.provider;
+        effectiveSettings = {
+          ...loadedSettings,
+          providers: {
+            ...loadedSettings.providers,
+            [prov]: {
+              ...loadedSettings.providers[prov],
+              model: 'pebble-pro',
+            },
+          },
+        };
+        if (!smoke) {
+          void window.pokat.saveSettings(effectiveSettings).catch(() => {});
+        }
+      }
+      document.documentElement.setAttribute('data-theme', effectiveSettings.theme);
+      document.documentElement.classList.toggle('dark', effectiveSettings.theme === 'dark');
+      setSettings(effectiveSettings);
       setHardware(hw);
       setRoutines(loadedRoutines);
       setIsMaximized(isMax);
@@ -329,7 +350,7 @@ export const App: React.FC = () => {
       setThreads([unified]);
 
       const [olStatus, lcStatus] = await Promise.all([
-        window.pokat.ollamaGetStatus(loadedSettings.providers.ollama.baseUrl),
+        window.pokat.ollamaGetStatus(effectiveSettings.providers.ollama.baseUrl),
         window.pokat.localEngineGetStatus().catch(() => null),
       ]);
       if (!mounted) return;
@@ -769,7 +790,8 @@ export const App: React.FC = () => {
             onSelectProvider={(pid: ProviderId) =>
               void updateSettings({ ...settings, provider: pid })
             }
-            onSelectLocalModel={(model: string) =>
+            onSelectLocalModel={(model: string) => {
+              if (normalizeModelId(model) === 'pebble-ultra') return;
               void updateSettings({
                 ...settings,
                 provider: 'local',
@@ -777,10 +799,14 @@ export const App: React.FC = () => {
                   ...settings.providers,
                   local: { ...settings.providers.local, model },
                 },
-              })
-            }
-            onStartLocalBootstrap={(m) => void startLocalBootstrap(m)}
-            onSelectOllamaModel={(model: string) =>
+              });
+            }}
+            onStartLocalBootstrap={(m) => {
+              if (m && normalizeModelId(m) === 'pebble-ultra') return;
+              void startLocalBootstrap(m);
+            }}
+            onSelectOllamaModel={(model: string) => {
+              if (normalizeModelId(model) === 'pebble-ultra') return;
               void updateSettings({
                 ...settings,
                 provider: 'ollama',
@@ -788,8 +814,8 @@ export const App: React.FC = () => {
                   ...settings.providers,
                   ollama: { ...settings.providers.ollama, model },
                 },
-              })
-            }
+              });
+            }}
             onSelectReasoningEffort={(effort: ReasoningEffort) =>
               void updateSettings({ ...settings, reasoningEffort: effort })
             }

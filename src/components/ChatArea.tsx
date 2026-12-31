@@ -647,25 +647,37 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           Pokat 내장 AI
         </div>
         {localChoices.map((m) => {
+          const isUltra = normalizeModelId(m) === 'pebble-ultra';
           const selected =
+            !isUltra &&
             settings.provider === 'local' &&
             normalizeModelId(currentModel) === normalizeModelId(m);
           return (
             <button
               key={`local_${m}`}
               type="button"
+              disabled={isUltra}
               onClick={() => {
+                if (isUltra) return;
                 onSelectLocalModel(m);
                 onDone();
               }}
-              className={`w-full px-2 py-1.5 rounded-xl flex items-center justify-between text-xs transition-colors text-left ${
-                selected
-                  ? 'bg-base-100 dark:bg-base-800 font-medium text-base-900 dark:text-base-0'
-                  : 'text-base-700 dark:text-base-300 hover:bg-base-50 dark:hover:bg-base-800/60'
+              className={`w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-xs transition-colors text-left ${
+                isUltra
+                  ? 'text-base-400 dark:text-base-500 opacity-60 cursor-not-allowed'
+                  : selected
+                    ? 'bg-base-100 dark:bg-base-800 font-medium text-base-900 dark:text-base-0'
+                    : 'text-base-700 dark:text-base-300 hover:bg-base-50 dark:hover:bg-base-800/60'
               }`}
             >
               <span className="truncate">{formatModelDisplayName(m)}</span>
-              {selected && <Check size={12} className="text-brand shrink-0" aria-hidden="true" />}
+              {isUltra ? (
+                <span className="px-1.5 py-0.5 rounded-md bg-base-100 dark:bg-base-800 text-[10px] font-medium text-base-500 dark:text-base-400 shrink-0">
+                  준비 중
+                </span>
+              ) : selected ? (
+                <Check size={12} className="text-brand shrink-0" aria-hidden="true" />
+              ) : null}
             </button>
           );
         })}
@@ -676,27 +688,37 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               Ollama
             </div>
             {ollamaChoices.map((m) => {
+              const isUltra = normalizeModelId(m) === 'pebble-ultra';
               const selected =
+                !isUltra &&
                 settings.provider === 'ollama' &&
                 normalizeModelId(currentModel) === normalizeModelId(m);
               return (
                 <button
                   key={`ollama_${m}`}
                   type="button"
+                  disabled={isUltra}
                   onClick={() => {
+                    if (isUltra) return;
                     onSelectOllamaModel(m);
                     onDone();
                   }}
-                  className={`w-full px-2 py-1.5 rounded-xl flex items-center justify-between text-xs transition-colors text-left ${
-                    selected
-                      ? 'bg-base-100 dark:bg-base-800 font-medium text-base-900 dark:text-base-0'
-                      : 'text-base-700 dark:text-base-300 hover:bg-base-50 dark:hover:bg-base-800/60'
+                  className={`w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-xs transition-colors text-left ${
+                    isUltra
+                      ? 'text-base-400 dark:text-base-500 opacity-60 cursor-not-allowed'
+                      : selected
+                        ? 'bg-base-100 dark:bg-base-800 font-medium text-base-900 dark:text-base-0'
+                        : 'text-base-700 dark:text-base-300 hover:bg-base-50 dark:hover:bg-base-800/60'
                   }`}
                 >
                   <span className="truncate">{formatModelDisplayName(m)}</span>
-                  {selected && (
+                  {isUltra ? (
+                    <span className="px-1.5 py-0.5 rounded-md bg-base-100 dark:bg-base-800 text-[10px] font-medium text-base-500 dark:text-base-400 shrink-0">
+                      준비 중
+                    </span>
+                  ) : selected ? (
                     <Check size={12} className="text-brand shrink-0" aria-hidden="true" />
-                  )}
+                  ) : null}
                 </button>
               );
             })}
@@ -726,6 +748,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         })}
       </div>
       {(settings.provider === 'local' || settings.provider === 'ollama') &&
+        normalizeModelId(currentModel) !== 'pebble-ultra' &&
         !activeModelInstalled && (
           <>
             <div className="my-1 border-t border-base-100 dark:border-base-800" />
