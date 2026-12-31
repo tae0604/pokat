@@ -1,10 +1,15 @@
 use chrono::{Datelike, Local, Timelike};
+use serde::Serialize;
 use serde_json::json;
 use std::mem::size_of;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
+use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows_sys::Win32::System::Threading::GetSystemTimes;
 
 use crate::{storage, win32};
 
@@ -19,6 +24,122 @@ pub struct SystemHealthSnapshot {
     pub total_ram_gb: f64,
     pub free_disk_gb: f64,
     pub total_disk_gb: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemTelemetry {
+    pub cpu_percent: u32,
+    pub memory_load_pct: u32,
+    pub used_ram_gb: f64,
+    pub total_ram_gb: f64,
+    pub avail_ram_gb: f64,
+    pub free_disk_gb: f64,
+    pub total_disk_gb: f64,
+    pub disk_used_pct: u32,
+    pub has_battery: bool,
+    pub battery_percent: Option<u32>,
+    pub is_charging: bool,
+    pub open_window_count: usize,
+}
+
+fn filetime_to_u64(ft: FILETIME) -> u64 {
+    ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
+}
+
+fn sample_cpu_times() -> Option<(u64, u64, u64)> {
+    let mut idle = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let mut kernel = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let mut user = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+    if ok == 0 {
+        return None;
+    }
+    Some((
+        filetime_to_u64(idle),
+        filetime_to_u64(kernel),
+        filetime_to_u64(user),
+    ))
+}
+
+fn read_cpu_percent() -> u32 {
+    static PREV_CPU: OnceLock<Mutex<Option<(u64, u64, u64)>>> = OnceLock::new();
+    let lock = PREV_CPU.get_or_init(|| Mutex::new(None));
+    let mut guard = match lock.lock() {
+        Ok(g) => g,
+        Err(_) => return 0,
+    };
+
+    let (prev_idle, prev_kernel, prev_user) = match *guard {
+        Some(prev) => prev,
+        None => {
+            let Some(first) = sample_cpu_times() else {
+                return 0;
+            };
+            std::thread::sleep(Duration::from_millis(60));
+            first
+        }
+    };
+
+    let Some(cur) = sample_cpu_times() else {
+        return 0;
+    };
+    *guard = Some(cur);
+
+    let idle_delta = cur.0.saturating_sub(prev_idle);
+    let kernel_delta = cur.1.saturating_sub(prev_kernel);
+    let user_delta = cur.2.saturating_sub(prev_user);
+    let total = kernel_delta.saturating_add(user_delta);
+    if total == 0 {
+        return 0;
+    }
+    let busy = total.saturating_sub(idle_delta);
+    (((busy as f64) / (total as f64)) * 100.0).round().clamp(0.0, 100.0) as u32
+}
+
+pub fn read_system_telemetry() -> SystemTelemetry {
+    let cpu_percent = read_cpu_percent();
+    let snap = read_system_health().unwrap_or(SystemHealthSnapshot {
+        memory_load_pct: 0,
+        avail_ram_gb: 0.0,
+        total_ram_gb: 0.0,
+        free_disk_gb: 0.0,
+        total_disk_gb: 0.0,
+    });
+    let used_ram_gb = (snap.total_ram_gb - snap.avail_ram_gb).max(0.0);
+    let disk_used_pct = if snap.total_disk_gb > 0.0 && snap.total_disk_gb < 900_000.0 {
+        (((snap.total_disk_gb - snap.free_disk_gb).max(0.0) / snap.total_disk_gb) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u32
+    } else {
+        0
+    };
+
+    let mut power: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    let power_ok = unsafe { GetSystemPowerStatus(&mut power) } != 0;
+    let has_battery = power_ok && (power.BatteryFlag & 128) == 0 && power.BatteryLifePercent <= 100;
+    let battery_percent = if has_battery {
+        Some(power.BatteryLifePercent as u32)
+    } else {
+        None
+    };
+    let is_charging = power_ok && power.ACLineStatus == 1;
+    let open_window_count = win32::list_visible_windows().len();
+
+    SystemTelemetry {
+        cpu_percent,
+        memory_load_pct: snap.memory_load_pct,
+        used_ram_gb: (used_ram_gb * 10.0).round() / 10.0,
+        total_ram_gb: (snap.total_ram_gb * 10.0).round() / 10.0,
+        avail_ram_gb: (snap.avail_ram_gb * 10.0).round() / 10.0,
+        free_disk_gb: (snap.free_disk_gb * 10.0).round() / 10.0,
+        total_disk_gb: (snap.total_disk_gb * 10.0).round() / 10.0,
+        disk_used_pct,
+        has_battery,
+        battery_percent,
+        is_charging,
+        open_window_count,
+    }
 }
 
 pub fn read_system_health() -> Option<SystemHealthSnapshot> {
@@ -219,5 +340,13 @@ mod tests {
         let d_alert = evaluate_health_alerts(low_disk, now, 0, now).unwrap();
         assert_eq!(d_alert.2, "disk");
         assert!(evaluate_health_alerts(low_disk, 0, now - 10_000, now).is_none());
+    }
+
+    #[test]
+    fn system_telemetry_reads_valid_values() {
+        let t = read_system_telemetry();
+        assert!(t.total_ram_gb > 0.0);
+        assert!(t.cpu_percent <= 100);
+        assert!(t.disk_used_pct <= 100);
     }
 }

@@ -6,6 +6,7 @@ import {
   Minus,
   Moon,
   PanelRight,
+  Search,
   Settings,
   Square,
   Sun,
@@ -28,6 +29,7 @@ interface TopBarProps {
   onPickWorkspace: () => void;
   onClearTimeline: () => void;
   onOpenUpdate?: () => void;
+  onOpenCommandPalette?: () => void;
   onToggleInspector: () => void;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
@@ -46,6 +48,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onPickWorkspace,
   onClearTimeline,
   onOpenUpdate,
+  onOpenCommandPalette,
   onToggleInspector,
   onToggleTheme,
   onOpenSettings,
@@ -87,15 +90,15 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={onOpenRoutines}
           title={
             dotPaused
-              ? 'Dot 일시 중지됨 (클릭하여 관리, Ctrl+Alt+U)'
-              : 'Dot 활동 및 예약 (Ctrl+Alt+U)'
+              ? '백그라운드 일시 중지됨 (Ctrl+Alt+U)'
+              : '활동 및 예약 (Ctrl+Alt+U)'
           }
           aria-label={
             unreadActivityCount > 0
-              ? `Dot 활동 및 예약 (새 활동 ${unreadActivityCount}건)`
+              ? `활동 및 예약 (새 알림 ${unreadActivityCount}건)`
               : dotPaused
-                ? 'Dot 활동 및 예약 (일시 중지됨)'
-                : 'Dot 활동 및 예약'
+                ? '활동 및 예약 (일시 중지됨)'
+                : '활동 및 예약'
           }
           className="relative size-8 rounded-lg flex items-center justify-center text-base-600 hover:bg-base-100/80 hover:text-base-900 dark:text-base-400 dark:hover:bg-base-850/80 dark:hover:text-base-100 transition-colors"
         >
@@ -179,6 +182,19 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="me-1 h-6.5 px-2.5 rounded-full bg-brand/10 hover:bg-brand/18 text-brand text-[11px] font-medium whitespace-nowrap transition-colors"
           >
             v{availableUpdate} 업데이트
+          </button>
+        )}
+
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={onOpenCommandPalette}
+            title="빠른 명령 (Ctrl+K)"
+            aria-label="빠른 명령 열기"
+            className="size-8 rounded-lg flex items-center justify-center text-base-600 hover:bg-base-100/80 hover:text-base-900 dark:text-base-400 dark:hover:bg-base-850/80 dark:hover:text-base-100 transition-colors"
+          >
+            <Search size={15} aria-hidden="true" />
           </button>
         )}
 

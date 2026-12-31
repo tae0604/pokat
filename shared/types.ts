@@ -75,6 +75,7 @@ export interface PokatSettings {
   dotPaused?: boolean;
   notificationMode?: 'background' | 'always' | 'never';
   computerHistoryEnabled?: boolean;
+  clipboardHistoryEnabled?: boolean;
   proactiveHealthWatch?: boolean;
   proactiveDailyBriefing?: boolean;
   proactiveBriefingTime?: string;
@@ -303,6 +304,36 @@ export interface PcHistoryResult {
   topApps: PcAppUsage[];
   totalTrackedSec: number;
   enabled: boolean;
+}
+
+export interface SystemTelemetry {
+  cpuPercent: number;
+  memoryLoadPct: number;
+  usedRamGb: number;
+  totalRamGb: number;
+  availRamGb: number;
+  freeDiskGb: number;
+  totalDiskGb: number;
+  diskUsedPct: number;
+  hasBattery: boolean;
+  batteryPercent?: number | null;
+  isCharging: boolean;
+  openWindowCount: number;
+}
+
+export interface ClipboardHistoryItem {
+  id: string;
+  text: string;
+  preview: string;
+  copiedAt: number;
+  charCount: number;
+}
+
+export interface AttachedFileItem {
+  id: string;
+  name: string;
+  size: number;
+  content: string;
 }
 
 export interface ProactiveEventPayload {
@@ -544,6 +575,9 @@ export interface PokatBridge {
   clearActivity: () => Promise<void>;
   getPcHistory: (opts?: { hours?: number; query?: string }) => Promise<PcHistoryResult>;
   clearPcHistory: () => Promise<void>;
+  getSystemTelemetry: () => Promise<SystemTelemetry>;
+  getClipboardHistory: () => Promise<ClipboardHistoryItem[]>;
+  clearClipboardHistory: () => Promise<void>;
   pickFolder: () => Promise<string | null>;
 
   getHardwareProfile: () => Promise<HardwareProfile>;
@@ -620,6 +654,7 @@ export interface PokatBridge {
   onRoutineTrigger: (cb: (routine: PokatRoutine) => void) => () => void;
   onRoutinesUpdated: (cb: (routines: PokatRoutine[]) => void) => () => void;
   onActivityUpdated: (cb: (items: DotActivityItem[]) => void) => () => void;
+  onClipboardUpdated: (cb: (items: ClipboardHistoryItem[]) => void) => () => void;
   onProactiveEvent: (cb: (ev: ProactiveEventPayload) => void) => () => void;
   onDotPauseToggled: (cb: (paused: boolean) => void) => () => void;
   onOpenActivityRequested: (cb: () => void) => () => void;
@@ -747,6 +782,7 @@ export const DEFAULT_SETTINGS: PokatSettings = {
   dotPaused: false,
   notificationMode: 'background',
   computerHistoryEnabled: true,
+  clipboardHistoryEnabled: true,
   proactiveHealthWatch: true,
   proactiveDailyBriefing: false,
   proactiveBriefingTime: '09:00',

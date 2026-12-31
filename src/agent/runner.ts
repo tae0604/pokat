@@ -168,7 +168,7 @@ function describeToolAction(call: ToolCall): { title: string; detail: string } {
     case 'create_schedule':
       return { title: '예약 등록', detail: `${String(a.name ?? '')} (${String(a.kind ?? '')})` };
     case 'list_schedules':
-      return { title: '예약 목록 조회', detail: '등록된 Dot 예약 및 리마인더 확인' };
+      return { title: '예약 목록 조회', detail: '등록된 예약 및 리마인더 확인' };
     case 'toggle_schedule':
       return {
         title: a.enabled ? '예약 재개' : '예약 일시 중지',

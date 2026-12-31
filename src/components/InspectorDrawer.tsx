@@ -1,15 +1,35 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowUp, FileText, Folder, Grid3X3, Play, RefreshCw, Square, X } from 'lucide-react';
-import type { FileEntry, WindowInfo } from '../../shared/types';
+import {
+  ArrowUp,
+  Clipboard,
+  Copy,
+  FileText,
+  Folder,
+  Grid3X3,
+  Play,
+  RefreshCw,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type {
+  ClipboardHistoryItem,
+  FileEntry,
+  SystemTelemetry,
+  WindowInfo,
+} from '../../shared/types';
 
 interface InspectorDrawerProps {
   open: boolean;
-  initialTab?: 'terminal' | 'screen' | 'files';
+  initialTab?: 'terminal' | 'screen' | 'system' | 'files';
   workspaceDir: string;
   terminalLog: string;
   activeRunId: string | null;
   isAgentBusy: boolean;
+  clipboardItems?: ClipboardHistoryItem[];
   actionLogs: Array<{ time: number; action: string; detail: string }>;
+  onAskPrompt?: (prompt: string) => void;
+  onClearClipboard?: () => void;
   onRunCommand: (cmd: string) => void;
   onKillTerminal: () => void;
   onEmergencyStop: () => void;
@@ -23,14 +43,19 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   terminalLog,
   activeRunId,
   isAgentBusy,
+  clipboardItems = [],
   actionLogs,
+  onAskPrompt,
+  onClearClipboard,
   onRunCommand,
   onKillTerminal,
   onEmergencyStop,
   onClose,
 }) => {
-  const [tab, setTab] = useState<'terminal' | 'screen' | 'files'>(initialTab);
+  const [tab, setTab] = useState<'terminal' | 'screen' | 'system' | 'files'>(initialTab);
   const [cmd, setCmd] = useState('');
+  const [telemetry, setTelemetry] = useState<SystemTelemetry | null>(null);
+  const [copiedClipId, setCopiedClipId] = useState<string | null>(null);
 
   const [preview, setPreview] = useState<{ base64: string; mime: string } | null>(null);
   const [showGrid, setShowGrid] = useState(true);
@@ -86,6 +111,25 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   }, [open, tab]);
 
   useEffect(() => {
+    if (!open || tab !== 'system') return;
+    let alive = true;
+    const poll = () => {
+      void window.pokat
+        .getSystemTelemetry()
+        .then((res) => {
+          if (alive && res) setTelemetry(res);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = window.setInterval(poll, 3000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [open, tab]);
+
+  useEffect(() => {
     if (!open || tab !== 'screen') return;
     const t = setInterval(async () => {
       try {
@@ -100,24 +144,24 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   return (
     <aside
       aria-label="보조 작업 패널"
-      className="w-[300px] shrink-0 h-full flex flex-col border-s border-base-100 dark:border-base-850/50 bg-base-50/70 dark:bg-base-950"
+      className="w-[300px] shrink-0 h-full pt-12 flex flex-col border-s border-base-100 dark:border-base-850/50 bg-base-50/70 dark:bg-base-950"
     >
-      <div className="h-12 shrink-0 px-2.5 flex items-center justify-between border-b border-base-100 dark:border-base-850/50">
+      <div className="h-11 shrink-0 px-2.5 flex items-center justify-between border-t border-b border-base-100 dark:border-base-850/50">
         <div className="flex items-center gap-0.5" role="tablist">
-          {(['screen', 'terminal', 'files'] as const).map((id) => (
+          {(['screen', 'system', 'terminal', 'files'] as const).map((id) => (
             <button
               key={id}
               type="button"
               role="tab"
               aria-selected={tab === id}
               onClick={() => setTab(id)}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
+              className={`px-2 py-1 rounded-lg text-xs font-medium transition-colors ${
                 tab === id
                   ? 'bg-base-200/80 dark:bg-base-850 text-base-900 dark:text-base-50'
                   : 'text-base-500 hover:text-base-800 dark:hover:text-base-200'
               }`}
             >
-              {id === 'screen' ? '화면' : id === 'terminal' ? '터미널' : '파일'}
+              {id === 'screen' ? '화면' : id === 'system' ? '시스템' : id === 'terminal' ? '터미널' : '파일'}
             </button>
           ))}
         </div>
@@ -146,6 +190,177 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-base-100 dark:divide-base-850/50">
+        {tab === 'system' && (
+          <>
+            <div className="p-3 space-y-3">
+              <div className="flex items-center justify-between text-xs text-base-500">
+                <span>실시간 시스템 상태</span>
+                {telemetry && (
+                  <span className="tabular text-[11px]">창 {telemetry.openWindowCount}개</span>
+                )}
+              </div>
+
+              {telemetry ? (
+                <div className="space-y-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-base-600 dark:text-base-300 font-medium">CPU</span>
+                      <span className="tabular text-base-900 dark:text-base-100 font-medium">
+                        {telemetry.cpuPercent}%
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-base-200/80 dark:bg-base-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-[width] duration-300 ${
+                          telemetry.cpuPercent >= 90 ? 'bg-red-500' : 'bg-brand'
+                        }`}
+                        style={{ width: `${Math.max(2, telemetry.cpuPercent)}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-base-600 dark:text-base-300 font-medium">메모리</span>
+                      <span className="tabular text-base-900 dark:text-base-100 font-medium">
+                        {telemetry.usedRamGb} / {telemetry.totalRamGb} GB ({telemetry.memoryLoadPct}%)
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-base-200/80 dark:bg-base-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-[width] duration-300 ${
+                          telemetry.memoryLoadPct >= 92 ? 'bg-amber-500' : 'bg-brand'
+                        }`}
+                        style={{ width: `${Math.max(2, telemetry.memoryLoadPct)}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-base-600 dark:text-base-300 font-medium">디스크 C:</span>
+                      <span className="tabular text-base-900 dark:text-base-100 font-medium">
+                        {telemetry.freeDiskGb} GB 여유 ({telemetry.diskUsedPct}%)
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-base-200/80 dark:bg-base-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-[width] duration-300 ${
+                          telemetry.freeDiskGb < 8 ? 'bg-amber-500' : 'bg-emerald-500'
+                        }`}
+                        style={{ width: `${Math.max(2, telemetry.diskUsedPct)}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {telemetry.hasBattery && telemetry.batteryPercent !== null && telemetry.batteryPercent !== undefined && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-base-600 dark:text-base-300 font-medium">
+                          배터리 {telemetry.isCharging ? '(충전 중)' : ''}
+                        </span>
+                        <span className="tabular text-base-900 dark:text-base-100 font-medium">
+                          {telemetry.batteryPercent}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-base-200/80 dark:bg-base-800 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-emerald-500 transition-[width] duration-300"
+                          style={{ width: `${Math.max(2, telemetry.batteryPercent)}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="py-4 text-center text-xs text-base-400">
+                  시스템 상태 불러오는 중…
+                </div>
+              )}
+
+              {onAskPrompt && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onAskPrompt(
+                      '현재 CPU, 메모리 점유율 상위 프로세스와 C 드라이브 여유 공간을 분석하고 정리할 점이 있는지 알려줘.',
+                    )
+                  }
+                  className="w-full h-8 rounded-lg border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-900 hover:bg-base-100 dark:hover:bg-base-800 text-xs font-medium text-base-800 dark:text-base-200 transition-colors"
+                >
+                  AI에게 PC 상태 분석 맡기기
+                </button>
+              )}
+            </div>
+
+            <div className="p-3 space-y-2">
+              <div className="flex items-center justify-between text-xs text-base-500">
+                <span className="inline-flex items-center gap-1.5">
+                  <Clipboard size={12} aria-hidden="true" />
+                  <span>최근 클립보드 (메모리 전용)</span>
+                </span>
+                {clipboardItems.length > 0 && onClearClipboard && (
+                  <button
+                    type="button"
+                    onClick={onClearClipboard}
+                    className="inline-flex items-center gap-0.5 text-[11px] text-base-400 hover:text-base-700 dark:hover:text-base-200"
+                  >
+                    <Trash2 size={11} aria-hidden="true" />
+                    <span>비우기</span>
+                  </button>
+                )}
+              </div>
+
+              {clipboardItems.length === 0 ? (
+                <p className="py-2 text-xs text-base-400">
+                  복사한 텍스트가 아직 없습니다. 비밀번호와 시크릿 창은 저장하지 않습니다.
+                </p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {clipboardItems.slice(0, 6).map((clip) => (
+                    <li
+                      key={clip.id}
+                      className="rounded-xl border border-base-200/80 dark:border-base-800 bg-base-0 dark:bg-base-900 p-2 space-y-1.5"
+                    >
+                      <p className="text-[11.5px] leading-snug text-base-800 dark:text-base-200 line-clamp-2 break-all">
+                        {clip.preview}
+                      </p>
+                      <div className="flex items-center justify-between gap-2 text-[10.5px] text-base-400">
+                        <span className="tabular">{clip.charCount}자</span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void window.pokat.clipboardWrite(clip.text);
+                              setCopiedClipId(clip.id);
+                              setTimeout(() => setCopiedClipId(null), 1400);
+                            }}
+                            className="px-1.5 py-0.5 rounded-md hover:bg-base-100 dark:hover:bg-base-800 text-base-600 dark:text-base-300 inline-flex items-center gap-1"
+                          >
+                            <Copy size={10} aria-hidden="true" />
+                            <span>{copiedClipId === clip.id ? '복사됨' : '복사'}</span>
+                          </button>
+                          {onAskPrompt && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onAskPrompt(`아래 내용을 정리하거나 도와줘:\n\n${clip.text}`)
+                              }
+                              className="px-1.5 py-0.5 rounded-md bg-brand/10 hover:bg-brand/18 text-brand font-medium"
+                            >
+                              질문
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </>
+        )}
+
         {tab === 'terminal' && (
           <div className="p-3 flex flex-col gap-2.5 h-full">
             <div className="flex items-center justify-between text-xs text-base-500">

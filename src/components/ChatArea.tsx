@@ -10,16 +10,20 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  Clipboard,
   Copy,
   Cpu,
+  FileText,
   Globe,
   History,
   MousePointerClick,
   PanelRight,
-  Pause,
-  Play,
+  Paperclip,
   Plus,
   RotateCw,
+  Search,
+  Settings,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -32,6 +36,7 @@ import type {
   AgentStatusPayload,
   ApprovalMode,
   ApprovalRequest,
+  AttachedFileItem,
   ChatMessage,
   HardwareProfile,
   LocalEngineStatus,
@@ -79,6 +84,9 @@ interface ChatAreaProps {
   dotPaused?: boolean;
   activeScheduleCount?: number;
   unreadActivityCount?: number;
+  chatSearchOpen?: boolean;
+  onCloseChatSearch?: () => void;
+  onOpenCommandPalette?: () => void;
   onToggleDotPaused?: (paused: boolean) => void;
   onOpenDotActivity?: (tab?: 'activity' | 'schedules' | 'history') => void;
   onToggleTerminal: () => void;
@@ -338,6 +346,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   dotPaused = false,
   activeScheduleCount = 0,
   unreadActivityCount = 0,
+  chatSearchOpen = false,
+  onCloseChatSearch,
+  onOpenCommandPalette,
   onToggleDotPaused,
   onOpenDotActivity,
   onToggleTerminal,
@@ -360,7 +371,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 }) => {
   const [text, setText] = useState('');
   const [attached, setAttached] = useState<{ base64: string; mimeType: string } | null>(null);
+  const [attachedFiles, setAttachedFiles] = useState<AttachedFileItem[]>([]);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [capturing, setCapturing] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchMatchIdx, setSearchMatchIdx] = useState(0);
   const [plusOpen, setPlusOpen] = useState(false);
   const [approvalOpen, setApprovalOpen] = useState(false);
   const [effortOpen, setEffortOpen] = useState(false);
@@ -385,6 +400,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const effortRef = useRef<HTMLDivElement>(null);
   const companionRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const dragCounterRef = useRef(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   const isRunning =
     status.state === 'loading_model' ||
@@ -439,6 +457,45 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   }, [settings.provider, hardware?.gpuName, localEngineStatus?.backend]);
 
   const turns = useMemo(() => groupMessagesIntoTurns(messages), [messages]);
+  const searchMatches = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!chatSearchOpen || !q) return [] as string[];
+    const ids: string[] = [];
+    for (const t of turns) {
+      if (t.kind === 'user' && t.message.content.toLowerCase().includes(q)) {
+        ids.push(t.id);
+      } else if (t.kind === 'assistant_turn' && t.content.toLowerCase().includes(q)) {
+        ids.push(t.id);
+      }
+    }
+    return ids;
+  }, [chatSearchOpen, searchQuery, turns]);
+
+  useEffect(() => {
+    setSearchMatchIdx(0);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (chatSearchOpen) {
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    }
+  }, [chatSearchOpen]);
+
+  useEffect(() => {
+    if (!chatSearchOpen || searchMatches.length === 0) return;
+    const safeIdx = Math.min(searchMatchIdx, searchMatches.length - 1);
+    const id = searchMatches[safeIdx];
+    const el = chatScrollRef.current?.querySelector(`[data-turn-id="${id}"]`);
+    if (el instanceof HTMLElement) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [chatSearchOpen, searchMatchIdx, searchMatches]);
+
+  const activeSearchId =
+    chatSearchOpen && searchMatches.length > 0
+      ? searchMatches[Math.min(searchMatchIdx, searchMatches.length - 1)]
+      : null;
+
   const userMsgCount = useMemo(
     () => messages.reduce((acc, m) => acc + (m.role === 'user' ? 1 : 0), 0),
     [messages],
@@ -575,12 +632,109 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   };
 
+  const formatBytes = (bytes: number): string => {
+    if (bytes < 1024) return `${bytes} B`;
+    return `${(bytes / 1024).toFixed(bytes < 10240 ? 1 : 0)} KB`;
+  };
+
+  const handleFilesSelected = (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    Array.from(fileList).forEach((file) => {
+      if (file.type.startsWith('image/')) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+          const idx = dataUrl.indexOf(',');
+          if (idx > 0) {
+            setAttached({
+              base64: dataUrl.slice(idx + 1),
+              mimeType: file.type || 'image/png',
+            });
+          }
+        };
+        reader.readAsDataURL(file);
+        return;
+      }
+      if (file.size > 64 * 1024) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const content = typeof reader.result === 'string' ? reader.result : '';
+        if (!content) return;
+        setAttachedFiles((prev) => {
+          if (prev.length >= 4) return prev;
+          return [
+            ...prev,
+            {
+              id: `f_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              name: file.name,
+              size: file.size,
+              content,
+            },
+          ];
+        });
+      };
+      reader.readAsText(file, 'utf-8');
+    });
+  };
+
+  const handleDragEnter = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    dragCounterRef.current += 1;
+    setIsDragOver(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) setIsDragOver(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    dragCounterRef.current = 0;
+    setIsDragOver(false);
+    handleFilesSelected(e.dataTransfer.files);
+  };
+
+  const handlePasteClipboardText = async () => {
+    setPlusOpen(false);
+    try {
+      const clip = await window.pokat.clipboardRead();
+      if (!clip || !clip.trim()) return;
+      setText((prev) => (prev ? `${prev}\n${clip}` : clip));
+      requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          textareaRef.current.focus();
+          textareaRef.current.style.height = 'auto';
+          textareaRef.current.style.height = `${Math.min(160, textareaRef.current.scrollHeight)}px`;
+        }
+      });
+    } catch {
+      // ignore clipboard error
+    }
+  };
+
   const submit = () => {
     const trimmed = text.trim();
-    if ((!trimmed && !attached) || isRunning) return;
-    onSend(trimmed || '첨부된 화면을 확인하고 도와줘.', attached);
+    if ((!trimmed && !attached && attachedFiles.length === 0) || isRunning) return;
+    const fileBlock =
+      attachedFiles.length > 0
+        ? `${attachedFiles
+            .map((f) => `[첨부 파일: ${f.name}]\n\`\`\`\n${f.content}\n\`\`\``)
+            .join('\n\n')}\n\n`
+        : '';
+    const prompt = trimmed || (attachedFiles.length > 0 ? '첨부한 파일을 확인하고 설명해줘.' : '첨부된 화면을 확인하고 도와줘.');
+    onSend(`${fileBlock}${prompt}`, attached);
     setText('');
     setAttached(null);
+    setAttachedFiles([]);
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
   };
 
@@ -884,26 +1038,60 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             : 'relative z-20 max-w-[700px] w-full mx-auto rounded-[26px] border border-base-200/85 dark:border-base-700/75 bg-base-0/95 dark:bg-base-850/92 backdrop-blur-xl shadow-[0_4px_16px_rgba(0,0,0,0.05),0_12px_32px_-10px_rgba(0,0,0,0.09)] dark:shadow-[0_10px_32px_-8px_rgba(0,0,0,0.55)] px-4 pt-3 pb-2.5 transition-[border-color,box-shadow] duration-150 focus-within:border-base-300 dark:focus-within:border-base-600'
         }
       >
-        {attached && (
-          <div className="mb-2 flex items-center gap-2">
-            <span className="inline-flex items-center gap-2 ps-1 pe-2 py-1 rounded-xl bg-base-100 dark:bg-base-800 text-xs text-base-700 dark:text-base-200">
-              <img
-                src={`data:${attached.mimeType};base64,${attached.base64}`}
-                alt="첨부된 화면 미리보기"
-                className="w-8 h-6 rounded-lg object-cover"
-              />
-              <span>화면 첨부됨</span>
-              <button
-                type="button"
-                onClick={() => setAttached(null)}
-                className="size-4 rounded flex items-center justify-center text-base-500 hover:text-base-900 dark:hover:text-base-100"
-                aria-label="첨부 화면 제거"
+        {(attached || attachedFiles.length > 0) && (
+          <div className="mb-2 flex flex-wrap items-center gap-1.5">
+            {attached && (
+              <span className="inline-flex items-center gap-2 ps-1 pe-2 py-1 rounded-xl bg-base-100 dark:bg-base-800 text-xs text-base-700 dark:text-base-200">
+                <img
+                  src={`data:${attached.mimeType};base64,${attached.base64}`}
+                  alt="첨부된 화면 미리보기"
+                  className="w-8 h-6 rounded-lg object-cover"
+                />
+                <span>화면 첨부됨</span>
+                <button
+                  type="button"
+                  onClick={() => setAttached(null)}
+                  className="size-4 rounded flex items-center justify-center text-base-500 hover:text-base-900 dark:hover:text-base-100"
+                  aria-label="첨부 화면 제거"
+                >
+                  <X size={11} aria-hidden="true" />
+                </button>
+              </span>
+            )}
+            {attachedFiles.map((f) => (
+              <span
+                key={f.id}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-base-100 dark:bg-base-800 text-xs text-base-700 dark:text-base-200 max-w-[220px]"
               >
-                <X size={11} aria-hidden="true" />
-              </button>
-            </span>
+                <FileText size={12.5} className="text-brand shrink-0" aria-hidden="true" />
+                <span className="truncate">{f.name}</span>
+                <span className="text-[10.5px] text-base-400 shrink-0 tabular">
+                  ({formatBytes(f.size)})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAttachedFiles((prev) => prev.filter((item) => item.id !== f.id))}
+                  className="size-4 rounded flex items-center justify-center text-base-500 hover:text-base-900 dark:hover:text-base-100 shrink-0"
+                  aria-label={`${f.name} 제거`}
+                >
+                  <X size={11} aria-hidden="true" />
+                </button>
+              </span>
+            ))}
           </div>
         )}
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          accept="image/*,.txt,.md,.json,.csv,.log,.ts,.tsx,.js,.jsx,.py,.rs,.toml,.yaml,.yml,.html,.css,.xml,.sql,.ps1,.sh,.bat,.ini"
+          onChange={(e) => {
+            handleFilesSelected(e.target.files);
+            e.target.value = '';
+          }}
+        />
 
         <textarea
           ref={textareaRef}
@@ -959,6 +1147,25 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   >
                     <Camera size={14} aria-hidden="true" />
                     <span>{capturing ? '화면 캡처 중…' : '현재 화면 첨부'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlusOpen(false);
+                      fileInputRef.current?.click();
+                    }}
+                    className="w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-[13px] text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-800 transition-colors text-left"
+                  >
+                    <Paperclip size={14} aria-hidden="true" />
+                    <span>파일 또는 이미지 첨부</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handlePasteClipboardText()}
+                    className="w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-[13px] text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-800 transition-colors text-left"
+                  >
+                    <Clipboard size={14} aria-hidden="true" />
+                    <span>클립보드 붙여넣기</span>
                   </button>
                   <div className="my-1 border-t border-base-100 dark:border-base-800" />
                   <button
@@ -1191,9 +1398,20 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   if (messages.length === 0) {
     return (
       <section
-        className="pokat-home-canvas flex-1 min-w-0 flex flex-col items-center justify-center px-6 pt-12 pb-10"
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className="pokat-home-canvas relative flex-1 min-w-0 flex flex-col items-center justify-center px-6 pt-12 pb-10"
         aria-label="Pokat 시작"
       >
+        {isDragOver && (
+          <div className="pointer-events-none absolute inset-4 z-50 rounded-3xl border-2 border-dashed border-brand bg-base-0/80 dark:bg-base-900/80 backdrop-blur-sm flex items-center justify-center">
+            <span className="text-sm font-medium text-brand">
+              파일이나 이미지를 놓아 첨부하세요
+            </span>
+          </div>
+        )}
         <div className="pokat-home-orb" aria-hidden="true" />
         <div className="pokat-home-noise" aria-hidden="true" />
 
@@ -1278,9 +1496,85 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   return (
     <section
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
       className="relative flex-1 min-w-0 flex flex-col bg-base-0 dark:bg-base-900 overflow-hidden"
       aria-label="대화"
     >
+      {isDragOver && (
+        <div className="pointer-events-none absolute inset-4 z-50 rounded-3xl border-2 border-dashed border-brand bg-base-0/80 dark:bg-base-900/80 backdrop-blur-sm flex items-center justify-center">
+          <span className="text-sm font-medium text-brand">
+            파일이나 이미지를 놓아 첨부하세요
+          </span>
+        </div>
+      )}
+
+      {chatSearchOpen && (
+        <div className="anim-popover-down absolute top-14 right-4 z-40 w-[284px] rounded-xl border border-base-200 dark:border-base-700 bg-base-0/95 dark:bg-base-850/95 backdrop-blur-md shadow-lg px-2.5 py-1.5 flex items-center gap-1.5">
+          <Search size={13} className="text-base-400 shrink-0" aria-hidden="true" />
+          <input
+            ref={searchInputRef}
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                onCloseChatSearch?.();
+              } else if (e.key === 'Enter' && searchMatches.length > 0) {
+                e.preventDefault();
+                setSearchMatchIdx((prev) =>
+                  e.shiftKey
+                    ? (prev - 1 + searchMatches.length) % searchMatches.length
+                    : (prev + 1) % searchMatches.length,
+                );
+              }
+            }}
+            placeholder="대화 내용 검색"
+            aria-label="대화 내용 검색"
+            className="no-focus-ring flex-1 min-w-0 bg-transparent text-xs text-base-900 dark:text-base-100 placeholder:text-base-400"
+          />
+          {searchQuery.trim() && (
+            <span className="text-[11px] text-base-400 tabular shrink-0">
+              {searchMatches.length === 0
+                ? '0 / 0'
+                : `${Math.min(searchMatchIdx, searchMatches.length - 1) + 1} / ${searchMatches.length}`}
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={searchMatches.length === 0}
+            onClick={() =>
+              setSearchMatchIdx((prev) => (prev - 1 + searchMatches.length) % searchMatches.length)
+            }
+            aria-label="이전 검색 결과"
+            className="size-6 rounded-md flex items-center justify-center text-base-500 hover:bg-base-100 dark:hover:bg-base-800 disabled:opacity-30"
+          >
+            <ChevronUp size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            disabled={searchMatches.length === 0}
+            onClick={() => setSearchMatchIdx((prev) => (prev + 1) % searchMatches.length)}
+            aria-label="다음 검색 결과"
+            className="size-6 rounded-md flex items-center justify-center text-base-500 hover:bg-base-100 dark:hover:bg-base-800 disabled:opacity-30"
+          >
+            <ChevronDown size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSearchQuery('');
+              onCloseChatSearch?.();
+            }}
+            aria-label="대화 검색 닫기"
+            className="size-6 rounded-md flex items-center justify-center text-base-500 hover:bg-base-100 dark:hover:bg-base-800"
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        </div>
+      )}
       {/* Top fade behind floating mascot */}
       <div
         aria-hidden="true"
@@ -1319,7 +1613,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             setCompanionOpen((v) => !v);
           }}
           aria-expanded={companionOpen}
-          aria-label="Pokat 동반자 상태 및 빠른 설정"
+          aria-label="Pokat 빠른 설정"
           className="pointer-events-auto mt-1.5 inline-flex items-center gap-1.5 rounded-full px-3 py-0.5 text-[11.5px] border border-base-200/75 dark:border-base-700/70 bg-base-0/90 dark:bg-base-850/90 hover:bg-base-50 dark:hover:bg-base-800 backdrop-blur-md shadow-[0_2px_10px_-3px_rgba(0,0,0,0.08)] dark:shadow-[0_2px_12px_-3px_rgba(0,0,0,0.45)] max-w-[300px] transition-colors focus-visible:outline-2 focus-visible:outline-brand"
         >
           {isRunning ? (
@@ -1354,12 +1648,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </button>
 
         {companionOpen && (
-          <div className="pointer-events-auto anim-popover-down absolute top-full left-1/2 -translate-x-1/2 mt-2 w-[288px] rounded-2xl border border-base-200 dark:border-base-700/85 bg-base-0 dark:bg-base-900 shadow-2xl p-3 z-50">
+          <div className="pointer-events-auto anim-popover-down absolute top-full left-1/2 -translate-x-1/2 mt-2 w-[272px] rounded-2xl border border-base-200 dark:border-base-700/85 bg-base-0 dark:bg-base-900 shadow-2xl overflow-hidden z-50">
             {companionView === 'controls' ? (
-              <div className="anim-tab space-y-3">
-                <div className="flex items-center justify-between gap-2 pb-2 border-b border-base-100 dark:border-base-800">
-                  <span className="inline-flex items-center gap-1.5 min-w-0 text-[11px] font-medium text-base-600 dark:text-base-300 bg-base-100/90 dark:bg-base-800 px-2 py-1 rounded-full">
-                    <Cpu size={11.5} className="text-brand shrink-0" aria-hidden="true" />
+              <div className="anim-tab">
+                <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-base-100 dark:border-base-800">
+                  <span className="inline-flex items-center gap-1.5 min-w-0 text-[11px] text-base-500 dark:text-base-400">
+                    <Cpu size={12} className="shrink-0" aria-hidden="true" />
                     <span className="truncate">{backendBadge}</span>
                   </span>
                   <button
@@ -1368,47 +1662,75 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       setCompanionOpen(false);
                       onOpenInspector();
                     }}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-brand hover:bg-brand/10 shrink-0 transition-colors"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-medium text-base-600 hover:text-base-900 hover:bg-base-100 dark:text-base-300 dark:hover:text-base-100 dark:hover:bg-base-800 shrink-0 transition-colors"
                   >
                     <PanelRight size={12} aria-hidden="true" />
                     <span>PC 패널</span>
                   </button>
                 </div>
 
-                <div className="rounded-xl bg-base-50/90 dark:bg-base-850/75 border border-base-100 dark:border-base-800 p-2.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <span className="block text-[11px] font-semibold text-base-800 dark:text-base-100">
-                        Dot 상태
+                <div className="px-2 py-2 border-b border-base-100 dark:border-base-800 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => setCompanionView('models')}
+                    className="w-full px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 text-xs hover:bg-base-100 dark:hover:bg-base-800/80 transition-colors text-left"
+                  >
+                    <span className="text-base-500 dark:text-base-400 shrink-0">모델</span>
+                    <span className="inline-flex items-center gap-1 min-w-0">
+                      <span className="font-medium text-base-900 dark:text-base-100 truncate">
+                        {currentModelLabel}
                       </span>
-                      <span className="block text-[10.5px] text-base-500 dark:text-base-400 tabular">
-                        예약 {activeScheduleCount}개 / 새 활동 {unreadActivityCount}건
+                      <ChevronRight size={13} className="text-base-400 shrink-0" aria-hidden="true" />
+                    </span>
+                  </button>
+
+                  <div className="px-2 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-medium text-base-500 dark:text-base-400">
+                        Reasoning effort
+                      </span>
+                      <span className="text-[11px] font-semibold text-brand">
+                        {EFFORT_LABELS[effort]}
                       </span>
                     </div>
-                    {onToggleDotPaused && (
+                    <EffortSlider value={effort} onChange={onSelectReasoningEffort} />
+                  </div>
+                </div>
+
+                <div className="p-1.5 space-y-0.5">
+                  {onToggleDotPaused && (
+                    <div className="px-2 py-1.5 rounded-lg flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="block text-xs font-medium text-base-800 dark:text-base-100">
+                          백그라운드 실행
+                        </span>
+                        <span className="block text-[10.5px] text-base-400 dark:text-base-500 tabular">
+                          {dotPaused
+                            ? '일시 중지됨'
+                            : `예약 ${activeScheduleCount}개, 새 알림 ${unreadActivityCount}건`}
+                        </span>
+                      </div>
                       <button
                         type="button"
+                        role="switch"
+                        aria-checked={!dotPaused}
+                        aria-label="백그라운드 실행 전환"
                         onClick={() => onToggleDotPaused(!dotPaused)}
-                        className={`h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium transition-colors shrink-0 ${
+                        className={`relative w-8 h-[18px] rounded-full transition-colors shrink-0 ${
                           dotPaused
-                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25'
-                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25'
+                            ? 'bg-base-300 dark:bg-base-700'
+                            : 'bg-brand'
                         }`}
                       >
-                        {dotPaused ? (
-                          <>
-                            <Play size={10.5} aria-hidden="true" />
-                            <span>재개</span>
-                          </>
-                        ) : (
-                          <>
-                            <Pause size={10.5} aria-hidden="true" />
-                            <span>일시 중지</span>
-                          </>
-                        )}
+                        <span
+                          className={`block size-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                            dotPaused ? 'translate-x-0.5' : 'translate-x-[16px]'
+                          }`}
+                        />
                       </button>
-                    )}
-                  </div>
+                    </div>
+                  )}
+
                   {onOpenDotActivity && (
                     <button
                       type="button"
@@ -1416,42 +1738,41 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         setCompanionOpen(false);
                         onOpenDotActivity('activity');
                       }}
-                      className="w-full h-7 rounded-lg border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-900 hover:bg-base-100 dark:hover:bg-base-800 text-[11px] font-medium text-base-700 dark:text-base-200 inline-flex items-center justify-center gap-1.5 transition-colors"
+                      className="w-full px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 text-xs text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-800/80 transition-colors text-left"
                     >
-                      <Activity size={12} className="text-brand" aria-hidden="true" />
-                      <span>Dot 활동 및 예약 센터</span>
+                      <span className="inline-flex items-center gap-2 min-w-0">
+                        <Activity size={13.5} className="text-base-500 shrink-0" aria-hidden="true" />
+                        <span>활동 및 예약</span>
+                        {unreadActivityCount > 0 && (
+                          <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-brand text-white text-[10px] font-semibold inline-flex items-center justify-center tabular">
+                            {unreadActivityCount}
+                          </span>
+                        )}
+                      </span>
+                      <span className="text-[10.5px] font-mono text-base-400 shrink-0">
+                        Ctrl+Alt+U
+                      </span>
                     </button>
                   )}
-                </div>
 
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between px-0.5">
-                    <span className="text-[11px] font-medium text-base-500 dark:text-base-400">
-                      Reasoning effort
-                    </span>
-                    <span className="text-[11.5px] font-semibold text-brand">
-                      {EFFORT_LABELS[effort]}
-                    </span>
-                  </div>
-                  <EffortSlider value={effort} onChange={onSelectReasoningEffort} />
-                </div>
-
-                <div className="pt-2 border-t border-base-100 dark:border-base-800 space-y-1">
-                  <button
-                    type="button"
-                    onClick={() => setCompanionView('models')}
-                    className="w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-xs bg-base-50 hover:bg-base-100 dark:bg-base-800/60 dark:hover:bg-base-800 transition-colors text-left"
-                  >
-                    <span className="min-w-0">
-                      <span className="block text-[10.5px] text-base-400 dark:text-base-500">
-                        현재 모델
+                  {onOpenCommandPalette && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCompanionOpen(false);
+                        onOpenCommandPalette();
+                      }}
+                      className="w-full px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 text-xs text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-800/80 transition-colors text-left"
+                    >
+                      <span className="inline-flex items-center gap-2 min-w-0">
+                        <Search size={13.5} className="text-base-500 shrink-0" aria-hidden="true" />
+                        <span>빠른 명령</span>
                       </span>
-                      <span className="block font-medium text-base-900 dark:text-base-100 truncate">
-                        {currentModelLabel}
+                      <span className="text-[10.5px] font-mono text-base-400 shrink-0">
+                        Ctrl+K
                       </span>
-                    </span>
-                    <ChevronRight size={14} className="text-base-400 shrink-0" aria-hidden="true" />
-                  </button>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -1459,21 +1780,24 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       setCompanionOpen(false);
                       onOpenSettings();
                     }}
-                    className="w-full px-2.5 py-1.5 rounded-xl text-xs text-base-500 hover:bg-base-50 dark:hover:bg-base-800/60 text-left transition-colors"
+                    className="w-full px-2 py-1.5 rounded-lg flex items-center gap-2 text-xs text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-800/80 transition-colors text-left"
                   >
-                    설정에서 모델 관리
+                    <Settings size={13.5} className="text-base-500 shrink-0" aria-hidden="true" />
+                    <span>설정</span>
                   </button>
                 </div>
               </div>
             ) : (
-              renderModelList(
-                240,
-                () => {
-                  setCompanionView('controls');
-                  setCompanionOpen(false);
-                },
-                () => setCompanionView('controls'),
-              )
+              <div className="p-2.5">
+                {renderModelList(
+                  240,
+                  () => {
+                    setCompanionView('controls');
+                    setCompanionOpen(false);
+                  },
+                  () => setCompanionView('controls'),
+                )}
+              </div>
             )}
           </div>
         )}
@@ -1539,7 +1863,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         <span>
                           {m.source === 'schedule'
                             ? `예약 실행 (${m.sourceLabel || '자동 작업'})`
-                            : `선제 알림 (${m.sourceLabel || 'Dot 체크인'})`}
+                            : `자동 브리핑 (${m.sourceLabel || '정기 알림'})`}
                         </span>
                       </div>
                       <p className="ps-1 text-xs text-base-500 dark:text-base-400">
@@ -1552,7 +1876,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               return (
                 <React.Fragment key={turn.id}>
                   {dividerNode}
-                  <div className="anim-msg group flex flex-col items-end gap-1">
+                  <div
+                    data-turn-id={turn.id}
+                    className="anim-msg group flex flex-col items-end gap-1"
+                  >
                     {m.imageBase64 && (
                       <img
                         src={`data:${m.imageMimeType ?? 'image/jpeg'};base64,${m.imageBase64}`}
@@ -1560,7 +1887,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         className="max-w-[240px] max-h-[150px] object-cover rounded-2xl border border-base-200 dark:border-base-800"
                       />
                     )}
-                    <div className="rounded-[22px] rounded-br-[6px] px-4 py-2.5 bg-brand text-white max-w-[78%] text-[14.5px] leading-relaxed whitespace-pre-wrap break-words shadow-[0_1px_2px_rgba(0,119,255,0.2)]">
+                    <div
+                      className={`rounded-[22px] rounded-br-[6px] px-4 py-2.5 bg-brand text-white max-w-[78%] text-[14.5px] leading-relaxed whitespace-pre-wrap break-words shadow-[0_1px_2px_rgba(0,119,255,0.2)] ${
+                        activeSearchId === turn.id ? 'ring-2 ring-brand/60 ring-offset-2 ring-offset-base-0 dark:ring-offset-base-900' : ''
+                      }`}
+                    >
                       {m.content}
                     </div>
                     <span className="hover-reveal pe-1 text-[10.5px] text-base-400 dark:text-base-500 tabular">
@@ -1582,12 +1913,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             return (
               <React.Fragment key={turn.id}>
                 {dividerNode}
-                <div className="anim-msg group flex flex-col items-start">
+                <div data-turn-id={turn.id} className="anim-msg group flex flex-col items-start">
                   <div className="flex flex-col items-start w-full max-w-[88%]">
                     {turn.source === 'proactive' && (
                       <div className="mb-1 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/12 text-amber-700 dark:text-amber-300 text-[10.5px] font-medium">
                         <Bell size={11} aria-hidden="true" />
-                        <span>선제 감지 ({turn.sourceLabel || 'PC 알림'})</span>
+                        <span>PC 알림 ({turn.sourceLabel || '시스템 상태'})</span>
                       </div>
                     )}
                     {showActivity && (
@@ -1603,7 +1934,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     )}
 
                     {turn.content ? (
-                      <div className="chat-bubble-ai w-fit max-w-full rounded-[22px] rounded-bl-[6px] px-4 py-3 bg-base-50 dark:bg-base-850/90 border border-base-200/70 dark:border-base-800/85 text-base-900 dark:text-base-100 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+                      <div
+                        className={`chat-bubble-ai w-fit max-w-full rounded-[22px] rounded-bl-[6px] px-4 py-3 bg-base-50 dark:bg-base-850/90 border border-base-200/70 dark:border-base-800/85 text-base-900 dark:text-base-100 shadow-[0_1px_2px_rgba(0,0,0,0.03)] ${
+                          activeSearchId === turn.id ? 'ring-2 ring-brand/60' : ''
+                        }`}
+                      >
                         <div className="markdown-prose">
                           <span
                             dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(turn.content) }}

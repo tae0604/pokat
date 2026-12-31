@@ -483,7 +483,7 @@ export const POKAT_TOOLS: ToolSchema[] = [
   {
     name: 'create_schedule',
     description:
-      '대화에서 요청한 일회성 리마인더(once), 분 단위 반복(interval), 매일 예약(daily), 매주 요일별 예약(weekly)을 Dot 백그라운드 작업으로 등록합니다.',
+      '대화에서 요청한 일회성 리마인더(once), 분 단위 반복(interval), 매일 예약(daily), 매주 요일별 예약(weekly)을 Pokat 백그라운드 예약 작업으로 등록합니다.',
     group: 'dot',
     mutating: false,
     parameters: {
@@ -512,7 +512,7 @@ export const POKAT_TOOLS: ToolSchema[] = [
   },
   {
     name: 'list_schedules',
-    description: '등록된 모든 Dot 예약 작업 및 리마인더(활성/일시 중지 포함) 목록을 조회합니다.',
+    description: '등록된 모든 예약 작업 및 리마인더(활성/일시 중지 포함) 목록을 조회합니다.',
     group: 'dot',
     mutating: false,
     parameters: {

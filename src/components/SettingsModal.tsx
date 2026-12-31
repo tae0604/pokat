@@ -1474,7 +1474,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     />
                   </SettingRow>
 
-                  <SettingRow label="브리지 상태">
+                  <SettingRow label="연결 상태">
                     <span
                       className={`inline-flex items-center gap-1.5 text-xs font-medium ${
                         remoteStatus?.running && remoteStatus?.enabled
@@ -1610,14 +1610,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </SettingRow>
                 </Section>
 
-                <Section title="Dot 프로액티브 및 알림">
+                <Section title="자동 실행 및 알림">
                   <SettingRow
-                    label="Dot 백그라운드 활동 일시 중지"
+                    label="백그라운드 실행 일시 중지"
                     description="켜면 예약 작업, 리마인더, 리소스 감지와 PC 활동 기록이 잠시 멈춥니다."
                   >
                     <OpenWebUISwitch
                       checked={Boolean(draft.dotPaused)}
-                      label="Dot 백그라운드 활동 일시 중지"
+                      label="백그라운드 실행 일시 중지"
                       onChange={(v) => setDraft((p) => ({ ...p, dotPaused: v }))}
                     />
                   </SettingRow>
@@ -1655,12 +1655,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </SettingRow>
 
                   <SettingRow
-                    label="PC 리소스 이상 선제 감지"
-                    description="메모리 92% 이상 또는 디스크 여유 공간 8GB 미만일 때 먼저 알려줍니다."
+                    label="클립보드 기록 (메모리 전용)"
+                    description="최근 복사한 텍스트를 메모리에만 임시 보관해 빠른 명령과 PC 패널에서 바로 쓸 수 있습니다. 비밀번호와 시크릿 창은 제외됩니다."
+                  >
+                    <OpenWebUISwitch
+                      checked={draft.clipboardHistoryEnabled !== false}
+                      label="클립보드 기록 (메모리 전용)"
+                      onChange={(v) => setDraft((p) => ({ ...p, clipboardHistoryEnabled: v }))}
+                    />
+                  </SettingRow>
+
+                  <SettingRow
+                    label="PC 리소스 경고 알림"
+                    description="메모리 92% 이상 또는 디스크 여유 공간 8GB 미만일 때 알려줍니다."
                   >
                     <OpenWebUISwitch
                       checked={draft.proactiveHealthWatch !== false}
-                      label="PC 리소스 이상 선제 감지"
+                      label="PC 리소스 경고 알림"
                       onChange={(v) => setDraft((p) => ({ ...p, proactiveHealthWatch: v }))}
                     />
                   </SettingRow>

@@ -7,6 +7,7 @@ import {
   type ApprovalRequest,
   type ChatMessage,
   type ChatThread,
+  type ClipboardHistoryItem,
   type DotActivityItem,
   type HardwareProfile,
   type LocalEngineStatus,
@@ -22,6 +23,7 @@ import {
 } from '../shared/types';
 import { runAgentTurn } from './agent/runner';
 import { ChatArea } from './components/ChatArea';
+import { CommandPalette } from './components/CommandPalette';
 import { DotActivityModal, type DotActivityTab } from './components/DotActivityModal';
 import { FirstRunSetup } from './components/FirstRunSetup';
 import { InspectorDrawer } from './components/InspectorDrawer';
@@ -39,6 +41,9 @@ declare global {
     __pokatSmokePreviewOnboarding?: (open: boolean) => void;
     __pokatSmokePreviewActivity?: (tab?: DotActivityTab) => void;
     __pokatSmokeSetDotPaused?: (paused: boolean) => void;
+    __pokatSmokePreviewPalette?: (open: boolean) => void;
+    __pokatSmokePreviewInspector?: (tab?: 'screen' | 'system' | 'terminal' | 'files') => void;
+    __pokatSmokePreviewChatSearch?: (open: boolean) => void;
     __pokatSmokeSetTheme?: (theme: ThemeMode) => void;
   }
 }
@@ -97,8 +102,11 @@ export const App: React.FC = () => {
   const [threads, setThreads] = useState<ChatThread[]>([createMainThread()]);
   const [routines, setRoutines] = useState<PokatRoutine[]>([]);
   const [activity, setActivity] = useState<DotActivityItem[]>([]);
+  const [clipboardItems, setClipboardItems] = useState<ClipboardHistoryItem[]>([]);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [chatSearchOpen, setChatSearchOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [inspectorTab] = useState<'terminal' | 'screen' | 'files'>('screen');
+  const [inspectorTab, setInspectorTab] = useState<'terminal' | 'screen' | 'system' | 'files'>('screen');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<
     'general' | 'local' | 'connections' | 'assistant' | 'remote' | 'memory'
@@ -377,12 +385,13 @@ export const App: React.FC = () => {
   useEffect(() => {
     let mounted = true;
     void (async () => {
-      const [loadedSettings, loadedThreads, loadedRoutines, loadedActivity, isMax, hw, smoke] =
+      const [loadedSettings, loadedThreads, loadedRoutines, loadedActivity, loadedClips, isMax, hw, smoke] =
         await Promise.all([
           window.pokat.getSettings(),
           window.pokat.getThreads(),
           window.pokat.getRoutines(),
           window.pokat.getActivity().catch(() => []),
+          window.pokat.getClipboardHistory().catch(() => []),
           window.pokat.windowIsMaximized(),
           window.pokat.getHardwareProfile(),
           window.pokat.isSmokeMode(),
@@ -414,6 +423,7 @@ export const App: React.FC = () => {
       setHardware(hw);
       setRoutines(loadedRoutines);
       setActivity(Array.isArray(loadedActivity) ? loadedActivity : []);
+      setClipboardItems(Array.isArray(loadedClips) ? loadedClips : []);
       setIsMaximized(isMax);
 
       const unified = unifyMainThread(loadedThreads);
@@ -631,11 +641,43 @@ export const App: React.FC = () => {
       setSettings((prev) => ({ ...prev, dotPaused: paused }));
     };
 
+    window.__pokatSmokePreviewPalette = (open: boolean) => {
+      setSettingsOpen(false);
+      setRoutinesOpen(false);
+      setPaletteOpen(open);
+    };
+
+    window.__pokatSmokePreviewInspector = (tab) => {
+      setSettingsOpen(false);
+      setRoutinesOpen(false);
+      setPaletteOpen(false);
+      setInspectorTab(tab ?? 'system');
+      setInspectorOpen(true);
+    };
+
+    window.__pokatSmokePreviewChatSearch = (open: boolean) => {
+      setChatSearchOpen(open);
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.altKey && (e.key === 'u' || e.key === 'U')) {
+      const key = e.key.toLowerCase();
+      if (e.ctrlKey && e.altKey && key === 'u') {
         e.preventDefault();
+        setPaletteOpen(false);
         setActivityInitialTab('activity');
         setRoutinesOpen((v) => !v);
+      } else if (e.ctrlKey && !e.altKey && !e.shiftKey && key === 'k') {
+        e.preventDefault();
+        setSettingsOpen(false);
+        setRoutinesOpen(false);
+        setPaletteOpen((v) => !v);
+      } else if (e.ctrlKey && !e.altKey && !e.shiftKey && key === 'f') {
+        const curMsgs = threadsRef.current[0]?.messages ?? [];
+        const hasModal = Boolean(document.querySelector('[role="dialog"]'));
+        if (curMsgs.length > 0 && !hasModal) {
+          e.preventDefault();
+          setChatSearchOpen(true);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -686,6 +728,9 @@ export const App: React.FC = () => {
     });
     const uActivityUpdated = window.pokat.onActivityUpdated((items) => {
       if (Array.isArray(items)) setActivity(items);
+    });
+    const uClipboardUpdated = window.pokat.onClipboardUpdated((items) => {
+      if (Array.isArray(items)) setClipboardItems(items);
     });
     const uProactive = window.pokat.onProactiveEvent((ev) => {
       if (settingsRef.current.dotPaused) return;
@@ -744,6 +789,9 @@ export const App: React.FC = () => {
       delete window.__pokatSmokePreviewOnboarding;
       delete window.__pokatSmokePreviewActivity;
       delete window.__pokatSmokeSetDotPaused;
+      delete window.__pokatSmokePreviewPalette;
+      delete window.__pokatSmokePreviewInspector;
+      delete window.__pokatSmokePreviewChatSearch;
       delete window.__pokatSmokeSetTheme;
       uProgress();
       uUpdate();
@@ -754,6 +802,7 @@ export const App: React.FC = () => {
       uRoutine();
       uRoutinesUpdated();
       uActivityUpdated();
+      uClipboardUpdated();
       uProactive();
       uDotPause();
       uOpenAct();
@@ -902,6 +951,11 @@ export const App: React.FC = () => {
             setSettingsInitialTab('general');
             setSettingsOpen(true);
           }}
+          onOpenCommandPalette={() => {
+            setSettingsOpen(false);
+            setRoutinesOpen(false);
+            setPaletteOpen(true);
+          }}
           onToggleInspector={() => setInspectorOpen((v) => !v)}
           onToggleTheme={() =>
             void updateSettings({
@@ -928,6 +982,13 @@ export const App: React.FC = () => {
             dotPaused={Boolean(settings.dotPaused)}
             activeScheduleCount={routines.filter((r) => r.enabled).length}
             unreadActivityCount={activity.reduce((acc, item) => acc + (item.read ? 0 : 1), 0)}
+            chatSearchOpen={chatSearchOpen}
+            onCloseChatSearch={() => setChatSearchOpen(false)}
+            onOpenCommandPalette={() => {
+              setSettingsOpen(false);
+              setRoutinesOpen(false);
+              setPaletteOpen(true);
+            }}
             onToggleDotPaused={(paused) =>
               void updateSettings({ ...settings, dotPaused: paused })
             }
@@ -1038,7 +1099,14 @@ export const App: React.FC = () => {
               terminalLog={terminalLog}
               activeRunId={activeRunId}
               isAgentBusy={isAgentBusy}
+              clipboardItems={clipboardItems}
               actionLogs={actionLogs}
+              onAskPrompt={(prompt) => {
+                if (!isAgentBusyRef.current) void handleSendInMain(prompt, null);
+              }}
+              onClearClipboard={() => {
+                void window.pokat.clearClipboardHistory().then(() => setClipboardItems([])).catch(() => {});
+              }}
               onRunCommand={(cmd) => void handleRunManualCommand(cmd)}
               onKillTerminal={() => {
                 if (activeRunId) void window.pokat.terminalKill(activeRunId);
@@ -1188,6 +1256,85 @@ export const App: React.FC = () => {
             void handleSendInMain(prompt, null);
           }}
           onClose={() => setRoutinesOpen(false)}
+        />
+      )}
+
+      {paletteOpen && (
+        <CommandPalette
+          settings={settings}
+          routines={routines}
+          localModels={localEngineStatus?.installedModels ?? ['pebble-pro']}
+          clipboardItems={clipboardItems}
+          dotPaused={Boolean(settings.dotPaused)}
+          inspectorOpen={inspectorOpen}
+          hasMessages={mainThread.messages.length > 0}
+          onClose={() => setPaletteOpen(false)}
+          onSendPrompt={(prompt) => {
+            if (!isAgentBusyRef.current) void handleSendInMain(prompt, null);
+          }}
+          onCaptureAndFocus={() => {
+            void window.pokat
+              .captureScreen({
+                hidePokat: settings.hideMainOnCapture,
+                restoreAfter: true,
+                drawGrid: settings.sendCoordGrid,
+              })
+              .then((cap) => {
+                if (!isAgentBusyRef.current) {
+                  void handleSendInMain('현재 화면을 보고 필요한 내용을 설명하거나 도와줘.', {
+                    base64: cap.imageBase64,
+                    mimeType: cap.mimeType,
+                  });
+                }
+              })
+              .catch(() => {});
+          }}
+          onOpenActivity={(tab) => {
+            setActivityInitialTab(tab ?? 'activity');
+            setRoutinesOpen(true);
+          }}
+          onTogglePause={(paused) =>
+            void updateSettings({ ...settings, dotPaused: paused })
+          }
+          onToggleInspector={() => setInspectorOpen((v) => !v)}
+          onToggleTheme={() =>
+            void updateSettings({
+              ...settings,
+              theme: settings.theme === 'light' ? 'dark' : 'light',
+            })
+          }
+          onOpenSettings={() => setSettingsOpen(true)}
+          onPickWorkspace={() => {
+            void window.pokat.pickFolder().then((picked) => {
+              if (picked) void updateSettings({ ...settings, workspaceDir: picked });
+            });
+          }}
+          onClearTimeline={handleClearTimeline}
+          onOpenChatSearch={() => setChatSearchOpen(true)}
+          onSelectModel={(model) => {
+            if (normalizeModelId(model) === 'pebble-ultra') return;
+            void updateSettings({
+              ...settings,
+              provider: 'local',
+              providers: {
+                ...settings.providers,
+                local: { ...settings.providers.local, model },
+              },
+            });
+          }}
+          onSelectEffort={(effort) =>
+            void updateSettings({ ...settings, reasoningEffort: effort })
+          }
+          onRunRoutine={(rt) => {
+            if (isAgentBusyRef.current) return;
+            void handleSendInMain(rt.prompt, null, {
+              enableTerminal: rt.enableTerminal ?? true,
+              enableComputerUse: rt.enableComputerUse ?? false,
+              source: 'schedule',
+              sourceLabel: rt.name,
+              routineId: rt.id,
+            });
+          }}
         />
       )}
     </div>

@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type {
   AgentStatusPayload,
+  ClipboardHistoryItem,
   DotActivityItem,
   HardwareProfile,
   LLMDeltaEvent,
@@ -14,6 +15,7 @@ import type {
   PokatRoutine,
   ProactiveEventPayload,
   RemoteServerStatus,
+  SystemTelemetry,
   TerminalChunkEvent,
   ThemeMode,
   UpdateCheckResult,
@@ -73,6 +75,9 @@ export function installTauriBridge(): void {
         query: opts?.query ?? null,
       }),
     clearPcHistory: () => invoke('clear_pc_history_cmd'),
+    getSystemTelemetry: () => invoke<SystemTelemetry>('get_system_telemetry_cmd'),
+    getClipboardHistory: () => invoke<ClipboardHistoryItem[]>('get_clipboard_history_cmd'),
+    clearClipboardHistory: () => invoke('clear_clipboard_history_cmd'),
     pickFolder: () => invoke('pick_folder'),
 
     getHardwareProfile: () => invoke<HardwareProfile>('get_hardware_profile_cmd'),
@@ -203,6 +208,8 @@ export function installTauriBridge(): void {
     onRoutineTrigger: (cb) => subscribe<PokatRoutine>('pokat:routine-trigger', cb),
     onRoutinesUpdated: (cb) => subscribe<PokatRoutine[]>('pokat:routines-updated', cb),
     onActivityUpdated: (cb) => subscribe<DotActivityItem[]>('pokat:activity-updated', cb),
+    onClipboardUpdated: (cb) =>
+      subscribe<ClipboardHistoryItem[]>('pokat:clipboard-updated', cb),
     onProactiveEvent: (cb) => subscribe<ProactiveEventPayload>('pokat:proactive-event', cb),
     onDotPauseToggled: (cb) => subscribe<boolean>('pokat:dot-pause-toggled', cb),
     onOpenActivityRequested: (cb) => subscribe<unknown>('pokat:open-activity', () => cb()),

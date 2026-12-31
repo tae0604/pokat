@@ -1,3 +1,4 @@
+mod clipboard_watch;
 mod context_tracker;
 mod files;
 mod hardware;
@@ -967,6 +968,21 @@ fn files_search(root_dir: String, query: String) -> Vec<files::SearchMatch> {
 }
 
 #[tauri::command]
+fn get_system_telemetry_cmd() -> proactive::SystemTelemetry {
+    proactive::read_system_telemetry()
+}
+
+#[tauri::command]
+fn get_clipboard_history_cmd() -> Vec<clipboard_watch::ClipboardHistoryItem> {
+    clipboard_watch::get_clipboard_history()
+}
+
+#[tauri::command]
+fn clear_clipboard_history_cmd() {
+    clipboard_watch::clear_clipboard_history();
+}
+
+#[tauri::command]
 fn is_smoke_mode_cmd() -> bool {
     std::env::args().any(|a| a == "--smoke-screenshot")
 }
@@ -978,9 +994,9 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let toggle_item =
         MenuItem::with_id(app, "toggle_main", "Pokat 열기 / 숨기기 (Alt+Space)", true, None::<&str>)?;
     let activity_item =
-        MenuItem::with_id(app, "open_activity", "Dot 활동 및 예약 열기 (Ctrl+Alt+U)", true, None::<&str>)?;
+        MenuItem::with_id(app, "open_activity", "활동 및 예약 열기 (Ctrl+Alt+U)", true, None::<&str>)?;
     let pause_item =
-        MenuItem::with_id(app, "toggle_dot_pause", "Dot 일시 중지 / 재개", true, None::<&str>)?;
+        MenuItem::with_id(app, "toggle_dot_pause", "백그라운드 일시 중지 / 재개", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let stop_item = MenuItem::with_id(app, "stop", "긴급 정지 (Ctrl+Alt+X)", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
@@ -1018,11 +1034,11 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 let _ = app.emit("pokat:dot-pause-toggled", next_paused);
                 log_action(
                     app,
-                    "Dot 상태",
+                    "Pokat 상태",
                     if next_paused {
-                        "백그라운드 활동이 일시 중지되었습니다."
+                        "백그라운드 실행이 일시 중지되었습니다."
                     } else {
-                        "백그라운드 활동이 재개되었습니다."
+                        "백그라운드 실행이 재개되었습니다."
                     },
                 );
             }
@@ -1183,6 +1199,7 @@ pub fn run() {
                 remote::spawn_remote_server(&settings);
                 routines::spawn_routine_scheduler(handle.clone());
                 context_tracker::spawn_context_tracker();
+                clipboard_watch::spawn_clipboard_watcher(handle.clone());
                 proactive::spawn_proactive_watcher(handle);
             }
 
@@ -1212,6 +1229,9 @@ pub fn run() {
             clear_activity_cmd,
             get_pc_history_cmd,
             clear_pc_history_cmd,
+            get_system_telemetry_cmd,
+            get_clipboard_history_cmd,
+            clear_clipboard_history_cmd,
             pick_folder,
             get_hardware_profile_cmd,
             ollama_get_status_cmd,

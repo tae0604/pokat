@@ -77,6 +77,7 @@ pub fn default_settings() -> Value {
         "dotPaused": false,
         "notificationMode": "background",
         "computerHistoryEnabled": true,
+        "clipboardHistoryEnabled": true,
         "proactiveHealthWatch": true,
         "proactiveDailyBriefing": false,
         "proactiveBriefingTime": "09:00",

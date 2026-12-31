@@ -1,6 +1,6 @@
 {
   "name": "pokat",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Pokat — Lightweight Rust + Tauri v2 Windows local AI desktop assistant",
   "private": true,
   "type": "module",

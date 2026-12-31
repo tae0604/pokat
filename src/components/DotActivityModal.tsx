@@ -285,7 +285,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
               id="pokat-dot-activity-title"
               className="text-sm font-semibold text-base-900 dark:text-base-100 truncate"
             >
-              Dot 활동 및 예약
+              활동 및 예약
             </h2>
             <button
               type="button"
@@ -295,7 +295,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
                   ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25'
                   : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
               }`}
-              aria-label={dotPaused ? 'Dot 백그라운드 활동 재개' : 'Dot 백그라운드 활동 일시 중지'}
+              aria-label={dotPaused ? '백그라운드 실행 재개' : '백그라운드 실행 일시 중지'}
             >
               <span
                 className={`size-1.5 rounded-full ${
@@ -311,7 +311,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Dot 활동 및 예약 창 닫기"
+            aria-label="활동 및 예약 창 닫기"
             className="size-7 rounded-lg flex items-center justify-center text-base-500 hover:bg-base-100 hover:text-base-900 dark:hover:bg-base-850 dark:hover:text-base-100"
           >
             <X size={16} aria-hidden="true" />
@@ -376,7 +376,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
             <div className="anim-tab space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs text-base-500 dark:text-base-400">
-                  최근 백그라운드 실행, 리마인더, 선제 감지 내역입니다.
+                  최근 예약 실행, 리마인더, PC 알림 내역입니다.
                 </span>
                 <div className="flex items-center gap-1.5 shrink-0">
                   {unreadCount > 0 && (
@@ -407,7 +407,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
                     아직 기록된 활동이 없습니다
                   </p>
                   <p className="text-[11px] text-base-400">
-                    예약 작업이 실행되거나 PC 리소스 이상이 감지되면 이곳에 모입니다.
+                    예약이 실행되거나 PC 상태 알림이 오면 여기에 표시됩니다.
                   </p>
                 </div>
               ) : (
