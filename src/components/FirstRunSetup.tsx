@@ -235,8 +235,9 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
     return () => window.clearTimeout(t);
   }, [step, ollamaProgress?.phase, onFinishAfterBootstrap]);
 
+  const effectiveEngine: 'local' | 'ollama' = modelTab === 'opensource' ? 'ollama' : localEngine;
   const installed =
-    localEngine === 'local'
+    effectiveEngine === 'local'
       ? localEngineStatus?.installedModels ?? []
       : ollamaStatus?.installedModels ?? [];
   const drives = hardware?.drives ?? [];
@@ -244,7 +245,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
   const pebbleCards: RecommendedModelCard[] = useMemo(() => {
     const recId = hardware?.recommendedModel || 'pebble-pro';
     const sizes: Record<string, number> =
-      localEngine === 'local'
+      effectiveEngine === 'local'
         ? {
             'pebble-mini': 0.7,
             'pebble-lite': 1.8,
@@ -273,7 +274,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
       tools: true,
       recommended: p.id === recId,
     }));
-  }, [hardware, localEngine]);
+  }, [hardware, effectiveEngine]);
 
   const alternativeCards: RecommendedModelCard[] = useMemo(() => {
     const base: RecommendedModelCard[] =
@@ -318,7 +319,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
     return [...base, ...extras];
   }, [hardware, installed]);
 
-  const activeProvider: ProviderId = modelTab === 'cloud' ? cloudProvider : localEngine;
+  const activeProvider: ProviderId = modelTab === 'cloud' ? cloudProvider : effectiveEngine;
   const activeCloudCfg = draftProviders[cloudProvider];
   const activeCloudMeta = PROVIDER_META[cloudProvider];
   const isCloudMissingKey =
@@ -391,7 +392,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
   };
 
   const buildNextProviders = (): PokatSettings['providers'] =>
-    localEngine === 'local'
+    effectiveEngine === 'local'
       ? {
           ...draftProviders,
           local: {
@@ -427,7 +428,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
       });
     } else {
       onComplete({
-        provider: localEngine,
+        provider: effectiveEngine,
         providers,
         storageDir,
         workspaceDir,
@@ -669,7 +670,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onStartBootstrap(localEngine, effectiveLocalModel, storageDir)}
+                    onClick={() => onStartBootstrap(effectiveEngine, effectiveLocalModel, storageDir)}
                     className="h-9 px-5 rounded-full bg-brand text-white text-xs font-medium hover:opacity-90"
                   >
                     다시 시도
@@ -1045,6 +1046,9 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
 
                 {modelTab === 'opensource' && (
                   <div className="space-y-4">
+                    <p className="text-xs text-base-500 dark:text-base-400">
+                      다른 오픈소스 모델은 Ollama(11434)를 통해 자동 설치 및 실행됩니다.
+                    </p>
                     <div className="space-y-2.5">
                       {alternativeCards.map((card) =>
                         renderModelRow(card, card.recommended ? '최적 대안' : undefined),

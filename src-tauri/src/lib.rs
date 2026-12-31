@@ -298,7 +298,20 @@ fn get_initial_theme() -> String {
 }
 
 #[tauri::command]
-fn save_settings(app: AppHandle, settings: Value) -> Result<Value, String> {
+fn save_settings(app: AppHandle, mut settings: Value) -> Result<Value, String> {
+    let existing = storage::load_settings();
+    if let Some(obj) = settings.as_object_mut() {
+        if let Some(pin) = existing.get("remotePin").and_then(|v| v.as_str()) {
+            if pin.len() == 6 && pin.chars().all(|c| c.is_ascii_digit()) {
+                obj.insert("remotePin".to_string(), json!(pin));
+            }
+        }
+        if let Some(tok) = existing.get("remoteToken").and_then(|v| v.as_str()) {
+            if tok.len() >= 16 {
+                obj.insert("remoteToken".to_string(), json!(tok));
+            }
+        }
+    }
     let saved = storage::save_settings(settings)?;
     if saved.get("provider").and_then(|v| v.as_str()).unwrap_or("local") != "local" {
         local_engine::stop_local_engine();
@@ -658,6 +671,78 @@ async fn web_fetch_cmd(
 }
 
 #[tauri::command]
+async fn youtube_search_cmd(
+    query: String,
+    max_results: Option<usize>,
+) -> Result<Vec<web::YouTubeVideoResult>, String> {
+    web::youtube_search(&query, max_results.unwrap_or(8)).await
+}
+
+#[tauri::command]
+async fn play_youtube_cmd(
+    app: AppHandle,
+    query: String,
+    browser: Option<String>,
+) -> Result<Value, String> {
+    let videos = web::youtube_search(&query, 8).await.unwrap_or_default();
+    let target_browser = browser.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+    if let Some(best) = web::pick_best_youtube_video(&query, &videos).cloned() {
+        let launched = if let Some(br) = target_browser {
+            win32::open_app_or_url(br, Some(&best.url))?
+        } else {
+            win32::open_app_or_url(&best.url, None)?
+        };
+        log_action(&app, "유튜브 재생", &best.title);
+        let top5: Vec<web::YouTubeVideoResult> = videos.into_iter().take(5).collect();
+        return Ok(json!({
+            "video": best,
+            "results": top5,
+            "launched": launched,
+            "fallbackSearch": false,
+        }));
+    }
+
+    let fallback_url = web::build_browser_search_url(&query, "youtube")?;
+    let launched = if let Some(br) = target_browser {
+        win32::open_app_or_url(br, Some(&fallback_url))?
+    } else {
+        win32::open_app_or_url(&fallback_url, None)?
+    };
+    log_action(&app, "유튜브 검색", &query);
+    Ok(json!({
+        "video": Value::Null,
+        "results": [],
+        "launched": launched,
+        "fallbackSearch": true,
+    }))
+}
+
+#[tauri::command]
+async fn browser_search_cmd(
+    app: AppHandle,
+    query: String,
+    site: Option<String>,
+    browser: Option<String>,
+) -> Result<Value, String> {
+    let site_label = site.as_deref().unwrap_or("google").trim();
+    let site_final = if site_label.is_empty() { "google" } else { site_label };
+    let url = web::build_browser_search_url(&query, site_final)?;
+    let target_browser = browser.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let launched = if let Some(br) = target_browser {
+        win32::open_app_or_url(br, Some(&url))?
+    } else {
+        win32::open_app_or_url(&url, None)?
+    };
+    log_action(&app, "브라우저 검색", &format!("{site_final}: {query}"));
+    Ok(json!({
+        "url": url,
+        "site": site_final,
+        "launched": launched,
+    }))
+}
+
+#[tauri::command]
 async fn system_control_cmd(app: AppHandle, action: String) -> Result<String, String> {
     let msg = win32::system_control(&action).await?;
     log_action(&app, "시스템 제어", &action);
@@ -807,6 +892,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "toggle_main" => toggle_main_window(app),
             "stop" => trigger_stop_all(app),
             "quit" => {
+                local_engine::stop_local_engine();
                 overlay::shutdown();
                 terminal::kill_all_terminal_runs();
                 app.exit(0);
@@ -1006,6 +1092,9 @@ pub fn run() {
             delete_memory_cmd,
             web_search_cmd,
             web_fetch_cmd,
+            youtube_search_cmd,
+            play_youtube_cmd,
+            browser_search_cmd,
             system_control_cmd,
             send_notification_cmd,
             get_cursor_pos_cmd,

@@ -383,6 +383,27 @@ export interface WebFetchResult {
   truncated: boolean;
 }
 
+export interface YouTubeVideoResult {
+  videoId: string;
+  title: string;
+  channel: string;
+  duration: string;
+  url: string;
+}
+
+export interface PlayYouTubeResult {
+  video: YouTubeVideoResult | null;
+  results: YouTubeVideoResult[];
+  launched: string;
+  fallbackSearch: boolean;
+}
+
+export interface BrowserSearchResult {
+  url: string;
+  site: string;
+  launched: string;
+}
+
 export interface ToolSchema {
   name: string;
   description: string;
@@ -496,6 +517,13 @@ export interface PokatBridge {
   deleteMemory: (idOrQuery: string) => Promise<{ ok: boolean; deleted?: string; remaining: number }>;
   webSearch: (args: { query: string; maxResults?: number }) => Promise<WebSearchResult[]>;
   webFetch: (args: { url: string; maxChars?: number }) => Promise<WebFetchResult>;
+  youtubeSearch: (args: { query: string; maxResults?: number }) => Promise<YouTubeVideoResult[]>;
+  playYouTube: (args: { query: string; browser?: string }) => Promise<PlayYouTubeResult>;
+  browserSearch: (args: {
+    query: string;
+    site?: 'google' | 'naver' | 'youtube' | 'youtube_music' | 'namuwiki' | 'github' | string;
+    browser?: string;
+  }) => Promise<BrowserSearchResult>;
   systemControl: (action: string) => Promise<string>;
   sendNotification: (args: { title: string; message: string }) => Promise<void>;
   getCursorPos: () => Promise<ScreenCaptureResult['cursor']>;

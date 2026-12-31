@@ -19,6 +19,28 @@ pub struct WebFetchResult {
     pub truncated: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YouTubeVideoResult {
+    pub video_id: String,
+    pub title: String,
+    pub channel: String,
+    pub duration: String,
+    pub url: String,
+}
+
+pub fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 2);
+    for &b in input.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -126,24 +148,70 @@ pub fn strip_html_to_text(html: &str) -> (String, String) {
     (title, lines.join("\n"))
 }
 
+fn strip_cdata_and_tags(raw: &str, tag_re: &Regex) -> String {
+    let trimmed = raw.trim();
+    let inner = trimmed
+        .strip_prefix("<![CDATA[")
+        .and_then(|s| s.strip_suffix("]]>"))
+        .unwrap_or(trimmed);
+    let no_tags = tag_re.replace_all(inner, "");
+    decode_html_entities(&no_tags)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn parse_bing_rss(xml: &str, max_results: usize) -> Vec<WebSearchResult> {
+    let item_re = Regex::new(r"(?is)<item[^>]*>(.*?)</item>").unwrap();
+    let title_re = Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap();
+    let link_re = Regex::new(r"(?is)<link[^>]*>(.*?)</link>").unwrap();
+    let desc_re = Regex::new(r"(?is)<description[^>]*>(.*?)</description>").unwrap();
+    let tag_re = Regex::new(r"<[^>]+>").unwrap();
+
+    let mut results = Vec::new();
+    for cap in item_re.captures_iter(xml) {
+        if results.len() >= max_results {
+            break;
+        }
+        let block = &cap[1];
+        let url = link_re
+            .captures(block)
+            .map(|c| strip_cdata_and_tags(&c[1], &tag_re))
+            .unwrap_or_default();
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            continue;
+        }
+        let title = title_re
+            .captures(block)
+            .map(|c| strip_cdata_and_tags(&c[1], &tag_re))
+            .unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        let snippet = desc_re
+            .captures(block)
+            .map(|c| strip_cdata_and_tags(&c[1], &tag_re))
+            .unwrap_or_default();
+        results.push(WebSearchResult { title, url, snippet });
+    }
+    results
+}
+
 fn parse_ddg_html(body: &str, max_results: usize) -> Vec<WebSearchResult> {
+    let block_re = Regex::new(r#"(?is)<div[^>]*class="[^"]*result__body[^"]*"[^>]*>(.*?)</div>\s*</div>"#).unwrap();
     let link_re = Regex::new(r#"(?is)<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#).unwrap();
     let snip_re = Regex::new(r#"(?is)<(?:a|div|span)[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</(?:a|div|span)>"#).unwrap();
     let tag_re = Regex::new(r"<[^>]+>").unwrap();
 
-    let snippets: Vec<String> = snip_re
-        .captures_iter(body)
-        .map(|c| {
-            let raw = tag_re.replace_all(&c[1], "");
-            decode_html_entities(&raw).split_whitespace().collect::<Vec<_>>().join(" ")
-        })
-        .collect();
-
     let mut results = Vec::new();
-    for (idx, cap) in link_re.captures_iter(body).enumerate() {
+    for block_cap in block_re.captures_iter(body) {
         if results.len() >= max_results {
             break;
         }
+        let block = &block_cap[1];
+        let Some(cap) = link_re.captures(block) else {
+            continue;
+        };
         let url = extract_ddg_target_url(&cap[1]);
         if !url.starts_with("http://") && !url.starts_with("https://") {
             continue;
@@ -151,16 +219,41 @@ fn parse_ddg_html(body: &str, max_results: usize) -> Vec<WebSearchResult> {
         if url.contains("duckduckgo.com/y.js") {
             continue;
         }
-        let raw_title = tag_re.replace_all(&cap[2], "");
-        let title = decode_html_entities(&raw_title)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let title = strip_cdata_and_tags(&cap[2], &tag_re);
         if title.is_empty() {
             continue;
         }
-        let snippet = snippets.get(idx).cloned().unwrap_or_default();
+        let snippet = snip_re
+            .captures(block)
+            .map(|c| strip_cdata_and_tags(&c[1], &tag_re))
+            .unwrap_or_default();
         results.push(WebSearchResult { title, url, snippet });
+    }
+
+    if !results.is_empty() {
+        return results;
+    }
+
+    // Fallback when DDG markup omits result__body wrapper
+    for cap in link_re.captures_iter(body) {
+        if results.len() >= max_results {
+            break;
+        }
+        let url = extract_ddg_target_url(&cap[1]);
+        if (!url.starts_with("http://") && !url.starts_with("https://"))
+            || url.contains("duckduckgo.com/y.js")
+        {
+            continue;
+        }
+        let title = strip_cdata_and_tags(&cap[2], &tag_re);
+        if title.is_empty() {
+            continue;
+        }
+        results.push(WebSearchResult {
+            title,
+            url,
+            snippet: String::new(),
+        });
     }
     results
 }
@@ -199,6 +292,246 @@ fn build_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("HTTP 클라이언트 오류: {e}"))
 }
 
+fn extract_json_object(src: &str, start_brace: usize) -> Option<&str> {
+    let bytes = src.as_bytes();
+    if bytes.get(start_brace) != Some(&b'{') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (offset, &b) in bytes[start_brace..].iter().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&src[start_brace..start_brace + offset + 1]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn collect_youtube_videos(
+    val: &serde_json::Value,
+    seen: &mut std::collections::HashSet<String>,
+    out: &mut Vec<YouTubeVideoResult>,
+    max_results: usize,
+) {
+    if out.len() >= max_results {
+        return;
+    }
+    match val {
+        serde_json::Value::Object(map) => {
+            if let Some(vr) = map.get("videoRenderer") {
+                let video_id = vr["videoId"].as_str().unwrap_or("").trim().to_string();
+                if !video_id.is_empty() && !seen.contains(&video_id) {
+                    let title: String = vr["title"]["runs"]
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|r| r["text"].as_str())
+                                .collect::<Vec<_>>()
+                                .join("")
+                        })
+                        .or_else(|| vr["title"]["simpleText"].as_str().map(String::from))
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string();
+                    if !title.is_empty() {
+                        let channel: String = vr["ownerText"]["runs"]
+                            .as_array()
+                            .or_else(|| vr["longBylineText"]["runs"].as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|r| r["text"].as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("")
+                            })
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string();
+                        let duration = vr["lengthText"]["simpleText"]
+                            .as_str()
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        seen.insert(video_id.clone());
+                        out.push(YouTubeVideoResult {
+                            url: format!("https://www.youtube.com/watch?v={video_id}"),
+                            video_id,
+                            title,
+                            channel,
+                            duration,
+                        });
+                        if out.len() >= max_results {
+                            return;
+                        }
+                    }
+                }
+            }
+            for (k, v) in map {
+                if k == "adSlotRenderer" || k == "promotedSparklesWebRenderer" || k == "searchPyvRenderer" {
+                    continue;
+                }
+                collect_youtube_videos(v, seen, out, max_results);
+                if out.len() >= max_results {
+                    return;
+                }
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                collect_youtube_videos(item, seen, out, max_results);
+                if out.len() >= max_results {
+                    return;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn parse_youtube_initial_data(html: &str, max_results: usize) -> Vec<YouTubeVideoResult> {
+    let markers = ["var ytInitialData = ", "window[\"ytInitialData\"] = "];
+    let mut json_slice: Option<&str> = None;
+    for marker in markers {
+        if let Some(pos) = html.find(marker) {
+            let after = pos + marker.len();
+            if let Some(rel_brace) = html[after..].find('{') {
+                let start = after + rel_brace;
+                if let Some(s) = extract_json_object(html, start) {
+                    json_slice = Some(s);
+                    break;
+                }
+            }
+        }
+    }
+    let Some(raw_json) = json_slice else {
+        return vec![];
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_json) else {
+        return vec![];
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    collect_youtube_videos(&val, &mut seen, &mut out, max_results.max(1));
+    out
+}
+
+fn has_ascii_word(haystack: &str, word: &str) -> bool {
+    let pattern = format!(r"(?i)\b{}\b", regex::escape(word));
+    Regex::new(&pattern).map(|re| re.is_match(haystack)).unwrap_or(false)
+}
+
+pub fn pick_best_youtube_video<'a>(
+    query: &str,
+    videos: &'a [YouTubeVideoResult],
+) -> Option<&'a YouTubeVideoResult> {
+    if videos.is_empty() {
+        return None;
+    }
+    let q_lower = query.to_lowercase();
+    let wants_mv = ["뮤비", "mv", "m/v", "뮤직비디오", "노래", "곡"]
+        .iter()
+        .any(|kw| q_lower.contains(kw));
+    let wants_shorts = q_lower.contains("쇼츠") || q_lower.contains("shorts");
+    let tokens: Vec<&str> = q_lower
+        .split_whitespace()
+        .filter(|t| t.chars().count() >= 2)
+        .collect();
+
+    videos
+        .iter()
+        .enumerate()
+        .max_by(|(idx_a, a), (idx_b, b)| {
+            let score = |v: &YouTubeVideoResult| -> i32 {
+                let t = v.title.to_lowercase();
+                let ch = v.channel.to_lowercase();
+                let mut s = 0i32;
+                for tok in &tokens {
+                    if t.contains(tok) {
+                        s += 2;
+                    } else if ch.contains(tok) {
+                        s += 1;
+                    }
+                }
+                if wants_mv
+                    && (t.contains("m/v")
+                        || has_ascii_word(&t, "mv")
+                        || t.contains("official")
+                        || t.contains("뮤비")
+                        || t.contains("공식"))
+                {
+                    s += 4;
+                }
+                if !wants_shorts && (t.contains("#shorts") || has_ascii_word(&t, "shorts")) {
+                    s -= 3;
+                }
+                s
+            };
+            score(a).cmp(&score(b)).then_with(|| idx_b.cmp(idx_a))
+        })
+        .map(|(_, v)| v)
+}
+
+pub async fn youtube_search(query: &str, max_results: usize) -> Result<Vec<YouTubeVideoResult>, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Err("유튜브 검색어가 비어 있습니다.".to_string());
+    }
+    let limit = max_results.clamp(1, 15);
+    let url = format!("https://www.youtube.com/results?search_query={}", percent_encode(q));
+    let client = build_client()?;
+    let res = client
+        .get(&url)
+        .header("Accept-Language", "ko-KR,ko;q=0.9,en-US;q=0.8")
+        .send()
+        .await
+        .map_err(|e| format!("유튜브 검색 요청 실패: {e}"))?;
+    if !res.status().is_success() {
+        return Err(format!("유튜브 검색 응답 오류 ({})", res.status()));
+    }
+    let html = res
+        .text()
+        .await
+        .map_err(|e| format!("유튜브 응답 읽기 실패: {e}"))?;
+    Ok(parse_youtube_initial_data(&html, limit))
+}
+
+pub fn build_browser_search_url(query: &str, site: &str) -> Result<String, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Err("검색어가 비어 있습니다.".to_string());
+    }
+    let enc = percent_encode(q);
+    let url = match site.trim().to_lowercase().as_str() {
+        "naver" | "네이버" => format!("https://search.naver.com/search.naver?query={enc}"),
+        "youtube" | "유튜브" => format!("https://www.youtube.com/results?search_query={enc}"),
+        "youtube_music" | "ytmusic" | "유튜브 뮤직" | "유튜브뮤직" => {
+            format!("https://music.youtube.com/search?q={enc}")
+        }
+        "namuwiki" | "나무위키" => format!("https://namu.wiki/Search?q={enc}"),
+        "github" => format!("https://github.com/search?q={enc}"),
+        _ => format!("https://www.google.com/search?q={enc}"),
+    };
+    Ok(url)
+}
+
 pub async fn web_search(query: &str, max_results: usize) -> Result<Vec<WebSearchResult>, String> {
     let q = query.trim();
     if q.is_empty() {
@@ -207,6 +540,28 @@ pub async fn web_search(query: &str, max_results: usize) -> Result<Vec<WebSearch
     let limit = max_results.clamp(1, 10);
     let client = build_client()?;
 
+    // Primary: Bing RSS (live Korean results without bot blocking)
+    let bing_url = format!(
+        "https://www.bing.com/search?format=rss&cc=KR&setlang=ko-KR&q={}",
+        percent_encode(q)
+    );
+    if let Ok(res) = client
+        .get(&bing_url)
+        .header("Accept-Language", "ko-KR,ko;q=0.9,en-US;q=0.8")
+        .send()
+        .await
+    {
+        if res.status().is_success() {
+            if let Ok(xml) = res.text().await {
+                let parsed = parse_bing_rss(&xml, limit);
+                if !parsed.is_empty() {
+                    return Ok(parsed);
+                }
+            }
+        }
+    }
+
+    // Fallback 1: DuckDuckGo HTML
     if let Ok(res) = client
         .post("https://html.duckduckgo.com/html/")
         .form(&[("q", q), ("kl", "kr-kr")])
@@ -223,6 +578,7 @@ pub async fn web_search(query: &str, max_results: usize) -> Result<Vec<WebSearch
         }
     }
 
+    // Fallback 2: DuckDuckGo Lite
     let res2 = client
         .post("https://lite.duckduckgo.com/lite/")
         .form(&[("q", q), ("kl", "kr-kr")])
@@ -231,6 +587,23 @@ pub async fn web_search(query: &str, max_results: usize) -> Result<Vec<WebSearch
         .map_err(|e| format!("웹 검색 실패: {e}"))?;
     let body2 = res2.text().await.map_err(|e| format!("웹 검색 응답 오류: {e}"))?;
     Ok(parse_ddg_lite(&body2, limit))
+}
+
+fn is_private_ipv4(host: &str) -> bool {
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.len() != 4 {
+        return false;
+    }
+    let Ok(a) = parts[0].parse::<u8>() else {
+        return false;
+    };
+    let Ok(b) = parts[1].parse::<u8>() else {
+        return false;
+    };
+    if parts[2].parse::<u8>().is_err() || parts[3].parse::<u8>().is_err() {
+        return false;
+    }
+    a == 10 || (a == 192 && b == 168) || (a == 172 && (16..=31).contains(&b))
 }
 
 fn is_blocked_ssrf_host(url: &str) -> bool {
@@ -251,6 +624,7 @@ fn is_blocked_ssrf_host(url: &str) -> bool {
         || host == "0.0.0.0"
         || host.starts_with("169.254.")
         || host.ends_with(".localhost")
+        || is_private_ipv4(host)
 }
 
 pub async fn web_fetch(url: &str, max_chars: usize) -> Result<WebFetchResult, String> {
@@ -327,5 +701,88 @@ mod tests {
         assert!(!text.contains(".a{}"));
         assert!(text.contains("안녕"));
         assert!(text.contains("세상"));
+    }
+
+    #[test]
+    fn parses_bing_rss_items() {
+        let xml = r#"<rss><channel>
+            <item><title><![CDATA[테스트 &amp; 뉴스]]></title><link>https://example.com/1</link><description>요약 내용</description></item>
+            <item><title>두번째</title><link>https://example.com/2</link><description><![CDATA[<b>설명</b>]]></description></item>
+            <item><title>잘못된 링크</title><link>javascript:alert(1)</link><description>무시</description></item>
+        </channel></rss>"#;
+        let items = parse_bing_rss(xml, 5);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "테스트 & 뉴스");
+        assert_eq!(items[0].url, "https://example.com/1");
+        assert_eq!(items[1].snippet, "설명");
+    }
+
+    #[test]
+    fn parses_youtube_initial_data_skipping_ads() {
+        let html = r#"<script>var ytInitialData = {"contents":{"items":[
+            {"adSlotRenderer":{"videoRenderer":{"videoId":"AD123","title":{"runs":[{"text":"광고 영상"}]}}}},
+            {"videoRenderer":{"videoId":"REAL1","title":{"runs":[{"text":"NMIXX Heavy Serenade #Shorts"}]},"ownerText":{"runs":[{"text":"Fan"}]},"lengthText":{"simpleText":"0:30"}}},
+            {"videoRenderer":{"videoId":"REAL2","title":{"runs":[{"text":"NMIXX \"Heavy Serenade\" M/V"}]},"ownerText":{"runs":[{"text":"JYP Entertainment"}]},"lengthText":{"simpleText":"3:32"}}},
+            {"videoRenderer":{"videoId":"REAL2","title":{"runs":[{"text":"duplicate"}]},"ownerText":{"runs":[{"text":"JYP"}]}}}
+        ]}};</script>"#;
+        let vids = parse_youtube_initial_data(html, 10);
+        assert_eq!(vids.len(), 2);
+        assert_eq!(vids[0].video_id, "REAL1");
+        assert_eq!(vids[1].video_id, "REAL2");
+        assert_eq!(vids[1].url, "https://www.youtube.com/watch?v=REAL2");
+        assert_eq!(vids[1].duration, "3:32");
+    }
+
+    #[test]
+    fn picks_best_mv_match() {
+        let vids = vec![
+            YouTubeVideoResult {
+                video_id: "s1".into(),
+                title: "NMIXX Heavy Serenade #Shorts".into(),
+                channel: "Fan".into(),
+                duration: "0:25".into(),
+                url: "https://www.youtube.com/watch?v=s1".into(),
+            },
+            YouTubeVideoResult {
+                video_id: "mv1".into(),
+                title: "NMIXX \"Heavy Serenade\" M/V".into(),
+                channel: "JYP Entertainment".into(),
+                duration: "3:32".into(),
+                url: "https://www.youtube.com/watch?v=mv1".into(),
+            },
+        ];
+        let best = pick_best_youtube_video("NMIXX Heavy Serenade 뮤비", &vids).unwrap();
+        assert_eq!(best.video_id, "mv1");
+    }
+
+    #[test]
+    fn builds_browser_search_urls() {
+        assert_eq!(
+            build_browser_search_url("엔믹스", "naver").unwrap(),
+            "https://search.naver.com/search.naver?query=%EC%97%94%EB%AF%B9%EC%8A%A4"
+        );
+        assert_eq!(
+            build_browser_search_url("pokat ai", "youtube").unwrap(),
+            "https://www.youtube.com/results?search_query=pokat%20ai"
+        );
+        assert_eq!(
+            build_browser_search_url("rust", "github").unwrap(),
+            "https://github.com/search?q=rust"
+        );
+        assert_eq!(
+            build_browser_search_url("test", "google").unwrap(),
+            "https://www.google.com/search?q=test"
+        );
+    }
+
+    #[test]
+    fn blocks_private_ssrf_hosts() {
+        assert!(is_blocked_ssrf_host("http://127.0.0.1:8080/a"));
+        assert!(is_blocked_ssrf_host("http://10.0.0.1/admin"));
+        assert!(is_blocked_ssrf_host("http://192.168.1.10/status"));
+        assert!(is_blocked_ssrf_host("http://172.16.0.5/x"));
+        assert!(is_blocked_ssrf_host("http://172.31.255.1/x"));
+        assert!(!is_blocked_ssrf_host("http://172.32.0.1/ok"));
+        assert!(!is_blocked_ssrf_host("https://www.youtube.com/watch?v=123"));
     }
 }

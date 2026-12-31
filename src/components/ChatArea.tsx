@@ -499,6 +499,38 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
   };
 
+  useEffect(() => {
+    if (!text && textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+    }
+  }, [text, messages.length]);
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.type.startsWith('image/')) {
+        const blob = item.getAsFile();
+        if (!blob) continue;
+        e.preventDefault();
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+          const idx = dataUrl.indexOf(',');
+          if (idx > 0) {
+            setAttached({
+              base64: dataUrl.slice(idx + 1),
+              mimeType: blob.type || 'image/png',
+            });
+          }
+        };
+        reader.readAsDataURL(blob);
+        break;
+      }
+    }
+  };
+
   const captureAttach = async () => {
     setPlusOpen(false);
     setCapturing(true);
@@ -586,6 +618,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             e.target.style.height = 'auto';
             e.target.style.height = `${Math.min(160, e.target.scrollHeight)}px`;
           }}
+          onPaste={handlePaste}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
@@ -601,6 +634,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             <div ref={plusRef} className="relative">
               <button
                 type="button"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   setApprovalOpen(false);
                   setEffortOpen(false);
@@ -614,7 +648,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
               {plusOpen && (
                 <div
-                  className={`absolute ${posLeft} w-60 rounded-2xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-850 shadow-xl p-1.5 z-50`}
+                  className={`absolute ${posLeft} w-60 max-h-[calc(100vh-80px)] overflow-y-auto rounded-2xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-850 shadow-xl p-1.5 z-50`}
                 >
                   <button
                     type="button"
@@ -627,49 +661,52 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   <div className="my-1 border-t border-base-100 dark:border-base-800" />
                   <button
                     type="button"
-                    onClick={() => {
-                      onToggleWebSearch();
-                      setPlusOpen(false);
-                    }}
+                    onClick={onToggleWebSearch}
                     className="w-full px-2.5 py-2 rounded-xl flex items-center justify-between text-[13px] text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-800 transition-colors text-left"
                   >
                     <span className="flex items-center gap-2.5">
                       <Globe size={14} aria-hidden="true" />
                       <span>웹 검색</span>
                     </span>
-                    <span className="text-[11px] font-medium text-brand">
+                    <span
+                      className={`text-[11px] font-medium ${
+                        enableWebSearch ? 'text-brand' : 'text-base-400 dark:text-base-500'
+                      }`}
+                    >
                       {enableWebSearch ? '켜짐' : '꺼짐'}
                     </span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      onToggleTerminal();
-                      setPlusOpen(false);
-                    }}
+                    onClick={onToggleTerminal}
                     className="w-full px-2.5 py-2 rounded-xl flex items-center justify-between text-[13px] text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-800 transition-colors text-left"
                   >
                     <span className="flex items-center gap-2.5">
                       <Terminal size={14} aria-hidden="true" />
                       <span>PowerShell 터미널</span>
                     </span>
-                    <span className="text-[11px] font-medium text-brand">
+                    <span
+                      className={`text-[11px] font-medium ${
+                        enableTerminal ? 'text-brand' : 'text-base-400 dark:text-base-500'
+                      }`}
+                    >
                       {enableTerminal ? '켜짐' : '꺼짐'}
                     </span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      onToggleComputerUse();
-                      setPlusOpen(false);
-                    }}
+                    onClick={onToggleComputerUse}
                     className="w-full px-2.5 py-2 rounded-xl flex items-center justify-between text-[13px] text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-800 transition-colors text-left"
                   >
                     <span className="flex items-center gap-2.5">
                       <MousePointerClick size={14} aria-hidden="true" />
                       <span>마우스 및 화면 제어</span>
                     </span>
-                    <span className="text-[11px] font-medium text-brand">
+                    <span
+                      className={`text-[11px] font-medium ${
+                        enableComputerUse ? 'text-brand' : 'text-base-400 dark:text-base-500'
+                      }`}
+                    >
                       {enableComputerUse ? '켜짐' : '꺼짐'}
                     </span>
                   </button>
@@ -682,6 +719,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               <button
                 type="button"
                 aria-expanded={approvalOpen}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   setPlusOpen(false);
                   setEffortOpen(false);
@@ -700,7 +738,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               {approvalOpen && (
                 <div
                   role="menu"
-                  className={`absolute ${posLeft} w-72 rounded-2xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-850 shadow-xl p-1.5 z-50`}
+                  className={`absolute ${posLeft} w-72 max-h-[calc(100vh-80px)] overflow-y-auto rounded-2xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-850 shadow-xl p-1.5 z-50`}
                 >
                   <div className="px-2.5 pt-1.5 pb-2 text-xs font-medium text-base-500">
                     Pokat은 어떻게 승인할까요?
@@ -752,6 +790,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 type="button"
                 data-effort-trigger="true"
                 aria-expanded={effortOpen}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   setPlusOpen(false);
                   setApprovalOpen(false);

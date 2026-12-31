@@ -20,6 +20,41 @@ export const POKAT_TOOLS: ToolSchema[] = [
     },
   },
   {
+    name: 'play_youtube',
+    description:
+      '유튜브에서 영상, 뮤비, 노래를 광고 없이 직접 찾아 최적 영상을 바로 브라우저에서 재생합니다. 유튜브 영상/뮤비/음악 재생 요청 시 마우스 클릭 대신 최우선으로 사용하세요.',
+    group: 'computer',
+    mutating: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '검색할 영상/노래/뮤비 제목 (예: 엔믹스 Heavy Serenade 뮤비)' },
+        browser: { type: 'string', description: '선택 브라우저 (chrome, brave, msedge, firefox)' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'browser_search',
+    description:
+      '임의 도메인을 추측하지 말고 구글, 네이버, 유튜브, 유튜브 뮤직, 나무위키, GitHub 검색 결과 페이지를 브라우저에서 바로 엽니다.',
+    group: 'computer',
+    mutating: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '검색어' },
+        site: {
+          type: 'string',
+          enum: ['google', 'naver', 'youtube', 'youtube_music', 'namuwiki', 'github'],
+          description: '검색할 사이트 (기본 google)',
+        },
+        browser: { type: 'string', description: '선택 브라우저 (chrome, brave, msedge, firefox)' },
+      },
+      required: ['query'],
+    },
+  },
+  {
     name: 'run_terminal',
     description:
       'Windows PowerShell(systeminfo, nvidia-smi, tasklist, Stop-Process 등 일반 Windows CLI 포함) 명령을 실행하고 stdout/stderr를 반환합니다.',
@@ -462,8 +497,8 @@ export function filterTools(opts: {
   });
 }
 
-const ACTION_TRIGGER_RE =
-  /켜|열어|열고|띄워|실행|닫아|꺼줘|종료|크롬|chrome|브레이브|brave|엣지|edge|파이어폭스|firefox|유튜브|youtube|네이버|구글|노션|디스코드|메모장|계산기|탐색기|카톡|카카오톡|스팀|vscode|브라우저|프로그램|앱|창|https?:\/\/|\.com|\.kr|\.net|사이트|링크|들어가|접속|틀어|재생|터미널|파워셸|powershell|명령|cmd|파일|폴더|디렉토리|경로|읽어|써줘|작성|만들어|생성|삭제|지워|수정|편집|바탕화면|다운로드|드라이브|사양|스펙|cpu|gpu|vram|ram|디스크|용량|프로세스|포트|\bip\b|네트워크|설치|winget|git|npm|cargo|python|[a-z]:\\|화면|캡처|스크린샷|클릭|눌러|드래그|스크롤|타이핑|단축키|복사|붙여넣|클립보드|마우스|키보드|버튼|썸네일|영상|볼륨|소리|음량|음소거|뮤트|잠금|잠궈|일시정지|다음 곡|이전 곡|알림|날씨|뉴스|주가|환율|실시간|최신|오늘|지금|가격|시세|검색|찾아|웹|기억해|기억하|잊어|앞으로|선호|취향|기억 목록|기억 삭제|저장해|\b(open|launch|run|click|search|find|read|write|file|folder|volume|mute|lock|remember|forget|weather|news|screenshot|capture|terminal|command|kill|close|browse|play|install|delete|check)\b/i;
+const PURE_CASUAL_RE =
+  /^(?:(?:ㅎㅇ+|하이+|안녕(?:하세요|하세용|하십니까|하셔요)?|헬로|hello|hi+|hey+)\s+)?(?:ㅎㅇ+|하이+|안녕(?:하세요|하세용|하십니까|하셔요)?|헬로|hello|hi+|hey+|반가워(?:요)?|고마워(?:요)?|감사(?:합니다|해요)?|땡큐|thanks|thank you|ㅋㅋ+|ㅎㅎ+|ㅇㅇ|응+|네+|알겠어(?:요)?|좋아(?:요)?|굿|오케이|ok|okay|심심해(?:요)?|넌 누구야|너 누구야|누구야|누구세요|이름이 뭐야|자기소개(?:해줘)?|잘자(?:요)?|굿밤|바이+|잘가(?:요)?)$/i;
 
 export function needsToolsForTurn(messages: ChatMessage[]): boolean {
   let lastUserIdx = -1;
@@ -477,16 +512,23 @@ export function needsToolsForTurn(messages: ChatMessage[]): boolean {
   const lastUser = messages[lastUserIdx];
   if (lastUser.imageBase64) return true;
 
-  const start = Math.max(0, lastUserIdx - 4);
+  const start = Math.max(0, lastUserIdx - 6);
   for (let i = start; i < lastUserIdx; i++) {
     const m = messages[i];
     if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) return true;
     if (m.toolResults && m.toolResults.length > 0) return true;
   }
 
-  const text = lastUser.content.trim().toLowerCase();
-  if (!text) return false;
-  return ACTION_TRIGGER_RE.test(text);
+  const cleaned = lastUser.content
+    .trim()
+    .replace(/[!?.~,…。！？]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return false;
+  if (cleaned.length <= 20 && PURE_CASUAL_RE.test(cleaned)) {
+    return false;
+  }
+  return true;
 }
 
 export function getToolSchema(name: string): ToolSchema | undefined {

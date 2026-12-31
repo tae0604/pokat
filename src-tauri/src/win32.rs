@@ -614,11 +614,114 @@ fn map_app_alias(raw: &str) -> Option<&'static str> {
         "엣지" | "엣지 브라우저" | "마이크로소프트 엣지" | "edge" | "msedge" | "microsoft edge" => Some("msedge"),
         "브레이브" | "브레이브 브라우저" | "brave" | "brave browser" => Some("brave"),
         "파이어폭스" | "firefox" => Some("firefox"),
+        "유튜브" | "youtube" => Some("https://www.youtube.com"),
+        "유튜브 뮤직" | "유튜브뮤직" | "youtube music" | "ytmusic" => Some("https://music.youtube.com"),
+        "네이버" | "naver" => Some("https://www.naver.com"),
+        "구글" | "google" => Some("https://www.google.com"),
+        "멜론" | "melon" => Some("https://www.melon.com"),
+        "스포티파이" | "spotify" => Some("spotify"),
+        "카카오톡" | "카톡" | "kakaotalk" => Some("kakaotalk"),
+        "노션" | "notion" => Some("notion"),
+        "슬랙" | "slack" => Some("slack"),
         "디스코드" | "discord" => Some("discord"),
+        "스팀" | "steam" => Some("steam"),
+        "엑셀" | "excel" => Some("excel"),
+        "워드" | "word" => Some("winword"),
+        "파워포인트" | "powerpoint" | "ppt" => Some("powerpnt"),
+        "스토어" | "마이크로소프트 스토어" | "microsoft store" => Some("ms-windows-store:"),
         "터미널" | "윈도우 터미널" | "wt" => Some("wt.exe"),
         "제어판" | "control" => Some("control.exe"),
         "캡처도구" | "캡처 도구" | "snippingtool" => Some("snippingtool.exe"),
         "vscode" | "코드" => Some("code"),
+        _ => None,
+    }
+}
+
+fn resolve_installed_app_path(alias: &str) -> Option<(String, Option<String>)> {
+    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
+    let pf86 = std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let appdata = std::env::var("APPDATA").unwrap_or_default();
+
+    let check = |candidates: Vec<String>| -> Option<String> {
+        candidates
+            .into_iter()
+            .find(|p| !p.is_empty() && std::path::Path::new(p).exists())
+    };
+
+    match alias.to_lowercase().as_str() {
+        "chrome" => check(vec![
+            format!(r"{pf}\Google\Chrome\Application\chrome.exe"),
+            format!(r"{pf86}\Google\Chrome\Application\chrome.exe"),
+            format!(r"{local}\Google\Chrome\Application\chrome.exe"),
+        ])
+        .map(|p| (p, None)),
+        "brave" => check(vec![
+            format!(r"{pf}\BraveSoftware\Brave-Browser\Application\brave.exe"),
+            format!(r"{pf86}\BraveSoftware\Brave-Browser\Application\brave.exe"),
+            format!(r"{local}\BraveSoftware\Brave-Browser\Application\brave.exe"),
+        ])
+        .map(|p| (p, None)),
+        "msedge" => check(vec![
+            format!(r"{pf86}\Microsoft\Edge\Application\msedge.exe"),
+            format!(r"{pf}\Microsoft\Edge\Application\msedge.exe"),
+        ])
+        .map(|p| (p, None)),
+        "firefox" => check(vec![
+            format!(r"{pf}\Mozilla Firefox\firefox.exe"),
+            format!(r"{pf86}\Mozilla Firefox\firefox.exe"),
+        ])
+        .map(|p| (p, None)),
+        "discord" => {
+            if !local.is_empty() {
+                let upd = format!(r"{local}\Discord\Update.exe");
+                if std::path::Path::new(&upd).exists() {
+                    return Some((upd, Some("--processStart Discord.exe".to_string())));
+                }
+                let disc_dir = std::path::PathBuf::from(format!(r"{local}\Discord"));
+                if let Ok(entries) = std::fs::read_dir(&disc_dir) {
+                    let mut app_dirs: Vec<_> = entries
+                        .flatten()
+                        .filter(|e| {
+                            e.file_name().to_string_lossy().starts_with("app-")
+                                && e.path().join("Discord.exe").exists()
+                        })
+                        .map(|e| e.path().join("Discord.exe"))
+                        .collect();
+                    app_dirs.sort();
+                    if let Some(latest) = app_dirs.pop() {
+                        return Some((latest.to_string_lossy().to_string(), None));
+                    }
+                }
+            }
+            None
+        }
+        "kakaotalk" => check(vec![
+            format!(r"{pf86}\Kakao\KakaoTalk\KakaoTalk.exe"),
+            format!(r"{pf}\Kakao\KakaoTalk\KakaoTalk.exe"),
+            format!(r"{local}\Programs\Kakao\KakaoTalk\KakaoTalk.exe"),
+        ])
+        .map(|p| (p, None)),
+        "spotify" => check(vec![
+            format!(r"{appdata}\Spotify\Spotify.exe"),
+            format!(r"{local}\Microsoft\WindowsApps\Spotify.exe"),
+        ])
+        .map(|p| (p, None)),
+        "code" => check(vec![
+            format!(r"{local}\Programs\Microsoft VS Code\Code.exe"),
+            format!(r"{pf}\Microsoft VS Code\Code.exe"),
+        ])
+        .map(|p| (p, None)),
+        "notion" => check(vec![
+            format!(r"{local}\Programs\Notion\Notion.exe"),
+            format!(r"{pf}\Notion\Notion.exe"),
+        ])
+        .map(|p| (p, None)),
+        "steam" => check(vec![
+            format!(r"{pf86}\Steam\steam.exe"),
+            format!(r"{pf}\Steam\steam.exe"),
+        ])
+        .map(|p| (p, None)),
         _ => None,
     }
 }
@@ -686,7 +789,20 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 
 pub fn open_app_or_url(target: &str, args: Option<&str>) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
-    let (exe, launch_args) = resolve_app_launch(target, args)?;
+    let (raw_exe, raw_args) = resolve_app_launch(target, args)?;
+
+    let (exe, launch_args) = if !raw_exe.contains("://")
+        && !raw_exe.contains('\\')
+        && !raw_exe.ends_with(':')
+    {
+        if let Some((resolved_path, default_arg)) = resolve_installed_app_path(&raw_exe) {
+            (resolved_path, raw_args.or(default_arg))
+        } else {
+            (raw_exe.clone(), raw_args)
+        }
+    } else {
+        (raw_exe.clone(), raw_args)
+    };
 
     let op_w = to_wide_null("open");
     let file_w = to_wide_null(&exe);
@@ -704,19 +820,43 @@ pub fn open_app_or_url(target: &str, args: Option<&str>) -> Result<String, Strin
     } as isize;
 
     if ret <= 32 {
-        let exe_q = exe.replace('\'', "''");
-        let ps_cmd = match &launch_args {
-            Some(a) => {
-                let args_q = a.replace('\'', "''");
-                format!("Start-Process -FilePath '{exe_q}' -ArgumentList '{args_q}'")
-            }
-            None => format!("Start-Process -FilePath '{exe_q}'"),
-        };
-        std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
+        let exe_b64 = BASE64.encode(exe.as_bytes());
+        let args_b64 = BASE64.encode(launch_args.as_deref().unwrap_or("").as_bytes());
+        let is_plain_name = !exe.contains("://") && !exe.contains('\\') && !exe.contains(':');
+        let ps_cmd = format!(
+            r#"
+$ErrorActionPreference = 'Stop'
+$e = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{exe_b64}'))
+$a = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{args_b64}'))
+try {{
+  if ($a) {{ Start-Process -FilePath $e -ArgumentList $a | Out-Null }}
+  else {{ Start-Process -FilePath $e | Out-Null }}
+  Write-Output 'LAUNCHED_DIRECT'
+  exit 0
+}} catch {{
+  if ({plain_flag}) {{
+    $sa = Get-StartApps -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -like "*$e*" }} | Select-Object -First 1
+    if ($sa -and $sa.AppID) {{
+      Start-Process -FilePath 'explorer.exe' -ArgumentList ("shell:AppsFolder\" + $sa.AppID) | Out-Null
+      Write-Output ('LAUNCHED_STARTAPP:' + $sa.Name)
+      exit 0
+    }}
+  }}
+  [Console]::Error.WriteLine($_.Exception.Message)
+  exit 1
+}}
+"#,
+            plain_flag = if is_plain_name { "$true" } else { "$false" },
+        );
+        let out = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
             .creation_flags(0x0800_0000)
-            .spawn()
-            .map_err(|e| format!("실행 실패 ({exe}, code={ret}): {e}"))?;
+            .output()
+            .map_err(|e| format!("앱 또는 주소를 실행할 수 없습니다 ({exe}): {e}"))?;
+        if !out.status.success() {
+            let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(format!("앱 또는 주소를 실행할 수 없습니다 ({exe}): {err_txt}"));
+        }
     }
 
     Ok(match launch_args {
@@ -821,8 +961,8 @@ $allowed = @(
 $queue = New-Object System.Collections.Generic.Queue[object]
 $queue.Enqueue(@{{ el = $root; depth = 0 }})
 $visited = 0
-$maxVisited = 1400
-$maxDepth = 16
+$maxVisited = 2600
+$maxDepth = 26
 $seen = @{{}}
 $items = New-Object System.Collections.Generic.List[object]
 while ($queue.Count -gt 0 -and $visited -lt $maxVisited -and $items.Count -lt $maxItems) {{
@@ -1330,5 +1470,16 @@ mod tests {
         assert!(is_likely_ad_label("Sponsored Link — Open"));
         assert!(is_likely_ad_label("광고 · 지금 확인하기"));
         assert!(!is_likely_ad_label("일반 브이로그 12:34"));
+    }
+
+    #[test]
+    fn map_app_alias_covers_korean_and_web_apps() {
+        assert_eq!(map_app_alias("유튜브"), Some("https://www.youtube.com"));
+        assert_eq!(map_app_alias("네이버"), Some("https://www.naver.com"));
+        assert_eq!(map_app_alias("카카오톡"), Some("kakaotalk"));
+        assert_eq!(map_app_alias("카톡"), Some("kakaotalk"));
+        assert_eq!(map_app_alias("구글"), Some("https://www.google.com"));
+        assert_eq!(map_app_alias("크롬"), Some("chrome"));
+        assert_eq!(map_app_alias("메모장"), Some("notepad.exe"));
     }
 }

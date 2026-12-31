@@ -59,6 +59,9 @@ export const RoutinesModal: React.FC<RoutinesModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="pokat-routines-title"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="anim-backdrop fixed inset-0 z-50 bg-black/40 dark:bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
     >
       <div className="anim-modal w-[min(560px,calc(100vw-40px))] max-h-[calc(100vh-56px)] rounded-2xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-900 shadow-2xl flex flex-col overflow-hidden">

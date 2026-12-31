@@ -43,6 +43,20 @@ function workingStatusText(title: string): string {
   return title.endsWith('실행') ? `${title} 중…` : `${title} 실행 중…`;
 }
 
+function parseHotkeyKeys(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.map((x) => String(x).trim()).filter(Boolean);
+  }
+  if (typeof raw === 'string') {
+    const t = raw.trim();
+    if (!t) return [];
+    if (t.includes('+')) return t.split('+').map((s) => s.trim()).filter(Boolean);
+    if (t.includes(',')) return t.split(',').map((s) => s.trim()).filter(Boolean);
+    return [t];
+  }
+  return [];
+}
+
 function describeToolAction(call: ToolCall): { title: string; detail: string } {
   const a = call.args ?? {};
   switch (call.name) {
@@ -51,6 +65,13 @@ function describeToolAction(call: ToolCall): { title: string; detail: string } {
       const appArgs = typeof a.args === 'string' && a.args.trim() ? a.args.trim() : '';
       return { title: '앱 실행', detail: appArgs ? `${target} (${appArgs})` : target };
     }
+    case 'play_youtube':
+      return { title: '유튜브 재생', detail: String(a.query ?? '') };
+    case 'browser_search':
+      return {
+        title: '브라우저 검색',
+        detail: `${String(a.site ?? 'google')}: ${String(a.query ?? '')}`,
+      };
     case 'run_terminal':
       return { title: 'PowerShell 명령 실행', detail: String(a.command ?? '') };
     case 'write_file':
@@ -643,7 +664,7 @@ export async function runAgentTurn(params: {
 
           if (repeatActionCount >= 2 && !recoveryHint) {
             recoveryHint =
-              '동일한 도구 호출이 반복되고 있습니다. 화면을 다시 확인(inspect_ui / capture_screen)하거나 다른 전략으로 전환하세요.';
+              '동일한 도구 호출이 반복되고 있습니다. 같은 좌표 클릭을 반복하지 말고 play_youtube, browser_search, open_app, list_windows 같은 직접 도구를 사용하세요.';
           }
 
           if (recoveryHint) {
@@ -731,6 +752,35 @@ async function executeToolCall(
         ok: true,
         summary: `${launched} 실행했습니다`,
         data: { target, args: appArgs, launched },
+      };
+    }
+
+    case 'play_youtube': {
+      const query = String(a.query ?? '').trim();
+      const browser = typeof a.browser === 'string' && a.browser.trim() ? a.browser.trim() : undefined;
+      const res = await window.pokat.playYouTube({ query, browser });
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: res.video
+          ? `유튜브 재생: ${res.video.title}`
+          : `유튜브 검색 페이지 열음: ${query}`,
+        data: { ...res },
+      };
+    }
+
+    case 'browser_search': {
+      const query = String(a.query ?? '').trim();
+      const site = typeof a.site === 'string' && a.site.trim() ? a.site.trim() : 'google';
+      const browser = typeof a.browser === 'string' && a.browser.trim() ? a.browser.trim() : undefined;
+      const res = await window.pokat.browserSearch({ query, site, browser });
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `${res.site} 검색 열음: ${query}`,
+        data: { ...res },
       };
     }
 
@@ -840,7 +890,7 @@ async function executeToolCall(
       const cap = await window.pokat.captureScreen({
         hidePokat: settings.hideMainOnCapture,
         restoreAfter: false,
-        maxWidth: 960,
+        maxWidth: 1280,
         drawGrid: settings.sendCoordGrid,
       });
       ctx.onScreenCaptured(cap.imageBase64, cap.mimeType);
@@ -984,7 +1034,7 @@ async function executeToolCall(
     }
 
     case 'keyboard_hotkey': {
-      const keys = Array.isArray(a.keys) ? a.keys.map(String) : [];
+      const keys = parseHotkeyKeys(a.keys);
       await window.pokat.keyboardHotkey({ keys });
       return {
         callId,
@@ -1158,7 +1208,9 @@ async function executeToolCall(
       const doneSteps: string[] = [];
       let lastPoint: { x: number; y: number } | undefined;
 
-      for (const rawItem of rawActions) {
+      for (let i = 0; i < rawActions.length; i++) {
+        const rawItem = rawActions[i];
+        const nextItem = (rawActions[i + 1] ?? null) as Record<string, unknown> | null;
         if (ctx.shouldAbort()) {
           throw new Error('EMERGENCY_STOP: 사용자가 긴급 정지를 요청했습니다.');
         }
@@ -1211,9 +1263,11 @@ async function executeToolCall(
             break;
           }
           case 'hotkey': {
-            const keys = Array.isArray(item.keys) ? item.keys.map(String) : [];
-            await window.pokat.keyboardHotkey({ keys });
-            doneSteps.push(`hotkey(${keys.join('+')})`);
+            const keys = parseHotkeyKeys(item.keys);
+            if (keys.length > 0) {
+              await window.pokat.keyboardHotkey({ keys });
+              doneSteps.push(`hotkey(${keys.join('+')})`);
+            }
             break;
           }
           case 'wait': {
@@ -1227,6 +1281,9 @@ async function executeToolCall(
             const appArgs = typeof item.args === 'string' && item.args.trim() ? item.args.trim() : undefined;
             const launched = await window.pokat.openApp(target, appArgs);
             doneSteps.push(`open(${launched})`);
+            if (nextItem && String(nextItem.type ?? '') !== 'wait') {
+              await new Promise((r) => setTimeout(r, 650));
+            }
             break;
           }
           case 'focus_window': {
@@ -1254,7 +1311,7 @@ async function executeToolCall(
         const cap = await window.pokat.captureScreen({
           hidePokat: settings.hideMainOnCapture,
           restoreAfter: false,
-          maxWidth: 960,
+          maxWidth: 1280,
           drawGrid: settings.sendCoordGrid,
         });
         ctx.onScreenCaptured(cap.imageBase64, cap.mimeType);

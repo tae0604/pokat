@@ -139,6 +139,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div ref={menuRef} className="relative">
           <button
             type="button"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => setOpen((v) => !v)}
             aria-expanded={open}
             aria-label="AI 모델 선택"

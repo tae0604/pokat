@@ -195,12 +195,18 @@ fn emit_thinking(app: Option<&AppHandle>, req_id: Option<&str>, delta: &str) {
     }
 }
 
-fn format_tool_result_payload(tr: &ToolResult) -> Value {
+fn format_tool_result_payload_compact(tr: &ToolResult, compact: bool) -> Value {
     let mut map = serde_json::Map::new();
     map.insert("ok".to_string(), json!(tr.ok));
     map.insert("summary".to_string(), json!(tr.summary));
     if let Some(e) = &tr.error {
         map.insert("error".to_string(), json!(e));
+    }
+    if compact {
+        if tr.data.is_some() || tr.stdout.is_some() || tr.stderr.is_some() || tr.diff.is_some() {
+            map.insert("note".to_string(), json!("이전 도구 상세 출력 생략됨"));
+        }
+        return Value::Object(map);
     }
     if let Some(d) = &tr.data {
         map.insert("data".to_string(), d.clone());
@@ -236,6 +242,65 @@ fn format_tool_result_payload(tr: &ToolResult) -> Value {
         map.insert("diff".to_string(), json!(clipped));
     }
     Value::Object(map)
+}
+
+fn format_tool_result_payload(tr: &ToolResult) -> Value {
+    format_tool_result_payload_compact(tr, false)
+}
+
+fn recent_tool_message_indices(messages: &[ChatMessage], keep: usize) -> std::collections::HashSet<usize> {
+    messages
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, m)| m.role == "tool")
+        .take(keep)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+pub fn extract_fallback_tool_calls(
+    content: &str,
+    allowed_tools: &[ToolSchema],
+) -> (String, Vec<ToolCall>) {
+    if allowed_tools.is_empty() || !content.contains("<tool_call>") {
+        return (content.to_string(), vec![]);
+    }
+    let Ok(re) = regex::Regex::new(r"(?s)<tool_call>\s*(\{.*?\})\s*</tool_call>") else {
+        return (content.to_string(), vec![]);
+    };
+    let allowed: std::collections::HashSet<&str> =
+        allowed_tools.iter().map(|t| t.name.as_str()).collect();
+    let mut parsed_calls = Vec::new();
+    for cap in re.captures_iter(content) {
+        let Ok(v) = serde_json::from_str::<Value>(&cap[1]) else {
+            continue;
+        };
+        let Some(name) = v["name"].as_str().map(str::trim) else {
+            continue;
+        };
+        if !allowed.contains(name) {
+            continue;
+        }
+        let raw_args = v.get("arguments").or_else(|| v.get("args"));
+        let args = match raw_args {
+            Some(Value::Object(_)) => raw_args.unwrap().clone(),
+            Some(Value::String(s)) => serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({})),
+            _ => json!({}),
+        };
+        let idx = parsed_calls.len();
+        parsed_calls.push(ToolCall {
+            id: make_call_id(idx),
+            name: name.to_string(),
+            args,
+            thought_signature: None,
+        });
+    }
+    if parsed_calls.is_empty() {
+        return (content.to_string(), vec![]);
+    }
+    let cleaned = re.replace_all(content, "").trim().to_string();
+    (cleaned, parsed_calls)
 }
 
 const MAX_CONTEXT_IMAGES: usize = 2;
@@ -293,6 +358,7 @@ pub fn build_gemini_payload(
 ) -> Value {
     let mut contents = Vec::new();
     let kept_images = select_kept_image_slots(messages, MAX_CONTEXT_IMAGES);
+    let recent_tools = recent_tool_message_indices(messages, 2);
 
     for (msg_idx, msg) in messages.iter().enumerate() {
         match msg.role.as_str() {
@@ -349,10 +415,11 @@ pub fn build_gemini_payload(
                     let mut parts = Vec::new();
                     let mut img_parts = Vec::new();
                     for (tr_idx, tr) in trs.iter().enumerate() {
+                        let compact = !recent_tools.contains(&msg_idx);
                         parts.push(json!({
                             "functionResponse": {
                                 "name": tr.name,
-                                "response": format_tool_result_payload(tr),
+                                "response": format_tool_result_payload_compact(tr, compact),
                             }
                         }));
                         if kept_images.contains(&(msg_idx, Some(tr_idx))) {
@@ -412,6 +479,7 @@ pub fn build_ollama_payload(
 ) -> Value {
     let mut out = vec![json!({ "role": "system", "content": system_prompt })];
     let kept_images = select_kept_image_slots(messages, MAX_CONTEXT_IMAGES);
+    let recent_tools = recent_tool_message_indices(messages, 2);
 
     for (msg_idx, msg) in messages.iter().enumerate() {
         match msg.role.as_str() {
@@ -478,8 +546,9 @@ pub fn build_ollama_payload(
             "tool" => {
                 if let Some(trs) = &msg.tool_results {
                     let mut images = Vec::new();
+                    let compact = !recent_tools.contains(&msg_idx);
                     for (tr_idx, tr) in trs.iter().enumerate() {
-                        let content = serde_json::to_string(&format_tool_result_payload(tr))
+                        let content = serde_json::to_string(&format_tool_result_payload_compact(tr, compact))
                             .unwrap_or_else(|_| "{}".to_string());
                         out.push(json!({
                             "role": "tool",
@@ -856,6 +925,7 @@ pub fn build_openai_payload(
 ) -> Value {
     let mut out = vec![json!({ "role": "system", "content": system_prompt })];
     let kept_images = select_kept_image_slots(messages, MAX_CONTEXT_IMAGES);
+    let recent_tools = recent_tool_message_indices(messages, 2);
 
     for (msg_idx, msg) in messages.iter().enumerate() {
         match msg.role.as_str() {
@@ -917,8 +987,9 @@ pub fn build_openai_payload(
             "tool" => {
                 if let Some(trs) = &msg.tool_results {
                     let mut pending_imgs = Vec::new();
+                    let compact = !recent_tools.contains(&msg_idx);
                     for (tr_idx, tr) in trs.iter().enumerate() {
-                        let content = serde_json::to_string(&format_tool_result_payload(tr))
+                        let content = serde_json::to_string(&format_tool_result_payload_compact(tr, compact))
                             .unwrap_or_else(|_| "{}".to_string());
                         out.push(json!({
                             "role": "tool",
@@ -1411,21 +1482,31 @@ pub fn build_local_llama_payload(
         messages
     };
 
-    let eff_temp = spec.map(|s| s.temperature).unwrap_or(temperature);
-    let mut payload = build_openai_payload(model, &effective_sys, msg_slice, tools, eff_temp);
     let (enable_thinking, effort_str, reasoning_budget, max_tokens) =
         map_local_llama_thinking(reasoning_effort);
+    let eff_temp = if enable_thinking {
+        0.55
+    } else {
+        spec.map(|s| s.temperature).unwrap_or(temperature)
+    };
+    let eff_top_p = if enable_thinking {
+        0.95
+    } else {
+        spec.map(|s| s.top_p).unwrap_or(0.9)
+    };
+    let mut payload = build_openai_payload(model, &effective_sys, msg_slice, tools, eff_temp);
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("stream".to_string(), json!(true));
         obj.insert("max_tokens".to_string(), json!(max_tokens));
         obj.insert("reasoning_effort".to_string(), json!(effort_str));
+        obj.insert("reasoning_budget".to_string(), json!(reasoning_budget));
         obj.insert("reasoning_budget_tokens".to_string(), json!(reasoning_budget));
+        obj.insert("top_p".to_string(), json!(eff_top_p));
         obj.insert(
             "chat_template_kwargs".to_string(),
             json!({ "enable_thinking": enable_thinking }),
         );
         if let Some(sp) = spec {
-            obj.insert("top_p".to_string(), json!(sp.top_p));
             obj.insert("repeat_penalty".to_string(), json!(sp.repeat_penalty));
         }
     }
@@ -1635,15 +1716,24 @@ async fn call_local_llama(
 
 pub async fn llm_chat(app: Option<&AppHandle>, req: LLMChatRequest) -> Result<LLMChatResponse, String> {
     LLM_CANCEL_FLAG.store(false, Ordering::SeqCst);
-    if req.provider == "local" {
-        call_local_llama(app, &req).await
+    let mut resp = if req.provider == "local" {
+        call_local_llama(app, &req).await?
     } else if req.provider == "gemini" {
-        call_gemini(app, &req).await
+        call_gemini(app, &req).await?
     } else if req.provider == "ollama" {
-        call_ollama_native(app, &req).await
+        call_ollama_native(app, &req).await?
     } else {
-        call_openai_compat(app, &req).await
+        call_openai_compat(app, &req).await?
+    };
+
+    if resp.tool_calls.is_empty() && !req.tools.is_empty() && resp.raw_finish_reason.as_deref() != Some("cancelled") {
+        let (cleaned, parsed) = extract_fallback_tool_calls(&resp.content, &req.tools);
+        if !parsed.is_empty() {
+            resp.content = cleaned;
+            resp.tool_calls = parsed;
+        }
     }
+    Ok(resp)
 }
 
 pub async fn list_models(provider: &str, base_url: &str, api_key: Option<&str>) -> Result<Vec<String>, String> {
@@ -2335,5 +2425,61 @@ mod tests {
             .collect();
         assert_eq!(img_msgs, vec!["CAP1".to_string()]);
         assert_eq!(payload["messages"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn extracts_fallback_xml_tool_calls() {
+        let tools = vec![ToolSchema {
+            name: "play_youtube".into(),
+            description: "play video".into(),
+            parameters: json!({"type": "object", "properties": {"query": {"type": "string"}}}),
+        }];
+        let raw = "찾아보겠습니다.\n<tool_call>{\"name\":\"play_youtube\",\"arguments\":{\"query\":\"엔믹스 헤비 세레나데 뮤비\"}}</tool_call>\n<tool_call>{\"name\":\"unknown_tool\",\"arguments\":{}}</tool_call>";
+        let (cleaned, calls) = extract_fallback_tool_calls(raw, &tools);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "play_youtube");
+        assert_eq!(calls[0].args["query"].as_str(), Some("엔믹스 헤비 세레나데 뮤비"));
+        assert!(!cleaned.contains("play_youtube"));
+        assert!(cleaned.contains("찾아보겠습니다."));
+    }
+
+    #[test]
+    fn compacts_old_tool_results_keeping_recent_two() {
+        let msgs: Vec<ChatMessage> = (1..=4)
+            .map(|i| ChatMessage {
+                id: format!("t{i}"),
+                role: "tool".into(),
+                content: "".into(),
+                image_base64: None,
+                image_mime_type: None,
+                tool_calls: None,
+                tool_results: Some(vec![ToolResult {
+                    call_id: format!("c{i}"),
+                    name: "run_terminal".into(),
+                    ok: true,
+                    summary: format!("step {i}"),
+                    data: None,
+                    error: None,
+                    image_base64: None,
+                    image_mime_type: None,
+                    command: Some(format!("echo {i}")),
+                    stdout: Some(format!("VERBOSE_OUTPUT_{i}")),
+                    stderr: None,
+                    exit_code: Some(0),
+                    diff: None,
+                }]),
+            })
+            .collect();
+        let payload = build_openai_payload("pebble-pro", "sys", &msgs, &[], 0.2);
+        let arr = payload["messages"].as_array().unwrap();
+        let m1 = arr[1]["content"].as_str().unwrap();
+        let m2 = arr[2]["content"].as_str().unwrap();
+        let m3 = arr[3]["content"].as_str().unwrap();
+        let m4 = arr[4]["content"].as_str().unwrap();
+        assert!(!m1.contains("VERBOSE_OUTPUT_1"));
+        assert!(m1.contains("step 1"));
+        assert!(!m2.contains("VERBOSE_OUTPUT_2"));
+        assert!(m3.contains("VERBOSE_OUTPUT_3"));
+        assert!(m4.contains("VERBOSE_OUTPUT_4"));
     }
 }

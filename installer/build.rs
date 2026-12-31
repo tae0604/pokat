@@ -26,7 +26,7 @@ fn main() {
                     .join("release")
                     .join("bundle")
                     .join("nsis")
-                    .join("Pokat_1.1.5_x64-nsis-core.exe")
+                    .join("Pokat_1.1.6_x64-nsis-core.exe")
             });
 
         if payload_path.exists() {
@@ -70,8 +70,8 @@ fn main() {
         }
         res.set("ProductName", "Pokat");
         res.set("CompanyName", "Pokat");
-        res.set("ProductVersion", "1.1.5");
-        res.set("FileVersion", "1.1.5");
+        res.set("ProductVersion", "1.1.6");
+        res.set("FileVersion", "1.1.6");
 
         let (file_desc, orig_name, internal_name, asm_name, asm_desc) = if is_uninstaller {
             (
@@ -84,7 +84,7 @@ fn main() {
         } else {
             (
                 "Pokat 설치 프로그램",
-                "Pokat_1.1.5_x64-setup.exe",
+                "Pokat_1.1.6_x64-setup.exe",
                 "pokat-setup",
                 "Pokat.Setup",
                 "Pokat Setup",
@@ -96,7 +96,7 @@ fn main() {
         res.set_manifest(&format!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="1.1.5.0" processorArchitecture="amd64" name="{asm_name}" type="win32"/>
+  <assemblyIdentity version="1.1.6.0" processorArchitecture="amd64" name="{asm_name}" type="win32"/>
   <description>{asm_desc}</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>

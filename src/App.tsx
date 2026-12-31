@@ -406,6 +406,7 @@ export const App: React.FC = () => {
       setActionLogs((prev) => [...prev.slice(-80), entry]);
     });
     const uRoutine = window.pokat.onRoutineTrigger((rt) => {
+      if (isAgentBusyRef.current) return;
       const nt = createEmptyThread();
       nt.title = `[예약] ${rt.name}`;
       nt.routineId = rt.id;
@@ -418,6 +419,11 @@ export const App: React.FC = () => {
 
     return () => {
       mounted = false;
+      if (saveThreadsTimerRef.current !== null) {
+        window.clearTimeout(saveThreadsTimerRef.current);
+        saveThreadsTimerRef.current = null;
+        void window.pokat.saveThreads(threadsRef.current);
+      }
       delete window.__pokatSmokePreviewChat;
       delete window.__pokatSmokePreviewHome;
       delete window.__pokatSmokePreviewSettings;
@@ -434,9 +440,25 @@ export const App: React.FC = () => {
     };
   }, [refreshLocalEngine, refreshOllama, startBootstrap, startLocalBootstrap]);
 
-  const persistThreads = useCallback((next: ChatThread[]) => {
+  const saveThreadsTimerRef = useRef<number | null>(null);
+
+  const persistThreads = useCallback((next: ChatThread[], immediate = true) => {
+    threadsRef.current = next;
     setThreads(next);
-    void window.pokat.saveThreads(next);
+    if (immediate) {
+      if (saveThreadsTimerRef.current !== null) {
+        window.clearTimeout(saveThreadsTimerRef.current);
+        saveThreadsTimerRef.current = null;
+      }
+      void window.pokat.saveThreads(next);
+      return;
+    }
+    if (saveThreadsTimerRef.current === null) {
+      saveThreadsTimerRef.current = window.setTimeout(() => {
+        saveThreadsTimerRef.current = null;
+        void window.pokat.saveThreads(threadsRef.current);
+      }, 1200);
+    }
   }, []);
 
   const updateSettings = useCallback(
@@ -481,40 +503,47 @@ export const App: React.FC = () => {
 
     abortRef.current = false;
 
-    const result = await runAgentTurn({
-      threadId: targetThread.id,
-      initialMessages: baseMessages,
-      settings: settingsRef.current,
-      enableTerminal: targetThread.enableTerminal,
-      enableComputerUse: targetThread.enableComputerUse,
-      enableWebSearch: targetThread.enableWebSearch !== false,
-      autoApproveSession: Boolean(targetThread.autoApproveSession),
-      callbacks: {
-        onMessagesChange: (msgs) => {
-          const nextList = threadsRef.current.map((t) =>
-            t.id === targetThread.id ? { ...t, messages: msgs, updatedAt: Date.now() } : t,
-          );
-          persistThreads(nextList);
+    try {
+      const result = await runAgentTurn({
+        threadId: targetThread.id,
+        initialMessages: baseMessages,
+        settings: settingsRef.current,
+        enableTerminal: targetThread.enableTerminal,
+        enableComputerUse: targetThread.enableComputerUse,
+        enableWebSearch: targetThread.enableWebSearch !== false,
+        autoApproveSession: Boolean(targetThread.autoApproveSession),
+        callbacks: {
+          onMessagesChange: (msgs) => {
+            const nextList = threadsRef.current.map((t) =>
+              t.id === targetThread.id ? { ...t, messages: msgs, updatedAt: Date.now() } : t,
+            );
+            persistThreads(nextList, false);
+          },
+          onStatusChange: (st) => {
+            setStatus(st);
+          },
+          requestApproval: (req) =>
+            new Promise<'approve' | 'approve_session' | 'deny'>((resolve) => {
+              approvalResolverRef.current = resolve;
+              setPendingApproval(req);
+              void window.pokat.windowShowMain();
+            }),
+          shouldAbort: () => abortRef.current,
         },
-        onStatusChange: (st) => {
-          setStatus(st);
-        },
-        requestApproval: (req) =>
-          new Promise<'approve' | 'approve_session' | 'deny'>((resolve) => {
-            approvalResolverRef.current = resolve;
-            setPendingApproval(req);
-            void window.pokat.windowShowMain();
-          }),
-        shouldAbort: () => abortRef.current,
-      },
-    });
+      });
 
-    if (result.autoApproveSession) {
-      persistThreads(
-        threadsRef.current.map((t) =>
-          t.id === targetThread.id ? { ...t, autoApproveSession: true } : t,
-        ),
-      );
+      if (result.autoApproveSession) {
+        persistThreads(
+          threadsRef.current.map((t) =>
+            t.id === targetThread.id ? { ...t, autoApproveSession: true } : t,
+          ),
+          true,
+        );
+      } else {
+        persistThreads(threadsRef.current, true);
+      }
+    } finally {
+      persistThreads(threadsRef.current, true);
     }
   };
 
@@ -968,6 +997,7 @@ export const App: React.FC = () => {
             void window.pokat.saveRoutines(next);
           }}
           onRunNow={(rt) => {
+            if (isAgentBusyRef.current) return;
             const nt = createEmptyThread();
             nt.title = `[예약] ${rt.name}`;
             nt.enableTerminal = rt.enableTerminal ?? true;

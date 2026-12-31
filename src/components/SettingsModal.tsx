@@ -221,7 +221,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
   const [newMemCategory, setNewMemCategory] = useState<MemoryCategory>('preference');
   const [newMemContent, setNewMemContent] = useState('');
-  const [appVersion, setAppVersion] = useState('1.1.0');
+  const [appVersion, setAppVersion] = useState('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [checkedOnce, setCheckedOnce] = useState(false);
@@ -368,6 +368,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="pokat-settings-title"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) restoreThemeAndClose();
+      }}
       className="anim-backdrop fixed inset-0 z-50 bg-black/40 dark:bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
     >
       <div className="anim-modal w-[min(780px,calc(100vw-48px))] h-[min(540px,calc(100vh-56px))] rounded-2xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-900 shadow-2xl overflow-hidden flex">
@@ -524,7 +527,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <Section title="소프트웨어 업데이트 및 정보">
                   <SettingRow
-                    label={`Pokat v${appVersion}`}
+                    label={appVersion ? `Pokat v${appVersion}` : 'Pokat'}
                     description={
                       updateError
                         ? '업데이트 확인 중 오류가 발생했습니다.'
@@ -661,13 +664,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   )}
 
-                  {checkedOnce && updateInfo && !updateInfo.updateAvailable && !updateError && (
-                    <div className="text-xs text-base-500 dark:text-base-400">
-                      {updateInfo.feedConfigured
-                        ? '최신 버전입니다.'
-                        : '업데이트 주소가 설정되지 않았습니다. 위 입력란에 GitHub Releases 또는 latest.json 주소를 입력하세요.'}
-                    </div>
-                  )}
                   <div ref={updateEndRef} />
                 </Section>
               </>
@@ -1510,6 +1506,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         try {
                           const next = await window.pokat.remoteRegeneratePin();
                           setRemoteStatus(next);
+                          setDraft((p) => ({ ...p, remotePin: next.pin }));
                         } catch {}
                       }}
                       className="h-8 px-3 rounded-lg border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-900 text-xs font-medium text-base-800 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-800 inline-flex items-center gap-1.5 shrink-0"
@@ -1561,7 +1558,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <Section title="자동화 및 화면 제어" first>
                   <SettingRow
                     label="앱 시작 시 로컬 AI 자동 준비"
-                    description="Ollama 엔진과 추천 모델이 없으면 백그라운드에서 자동으로 구성합니다."
+                    description="내장 AI 엔진과 추천 모델이 없으면 백그라운드에서 자동으로 준비합니다."
                   >
                     <OpenWebUISwitch
                       checked={draft.autoBootstrapOllama}

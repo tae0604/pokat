@@ -10,6 +10,7 @@ import {
   Globe,
   Image as ImageIcon,
   MousePointerClick,
+  PlayCircle,
   ScanSearch,
   Terminal,
   Volume2,
@@ -41,6 +42,8 @@ function activeToolLabel(name: string): string {
   if (name === 'delete_memory') return '기억 삭제 중…';
   if (name === 'web_search') return '웹 검색 중…';
   if (name === 'web_fetch') return '웹 페이지 읽는 중…';
+  if (name === 'play_youtube') return '유튜브 영상 재생 중…';
+  if (name === 'browser_search') return '브라우저에서 검색 중…';
   if (name === 'system_control') return '시스템 제어 중…';
   if (name === 'send_notification') return '알림 보내는 중…';
   if (name === 'run_terminal') return '터미널 실행 중…';
@@ -74,24 +77,33 @@ function getTriggerLabel(
 
   let hasThinking = false;
   let toolCount = 0;
+  let failedCount = 0;
   let allTerminal = true;
   for (const s of steps) {
     if (s.kind === 'thinking') {
       hasThinking = true;
     } else {
       toolCount += 1;
+      if (!s.result.ok) failedCount += 1;
       if (s.result.name !== 'run_terminal') allTerminal = false;
     }
   }
 
   const secs = totalThinkingMs ? Math.max(1, Math.round(totalThinkingMs / 1000)) : 0;
+  const errSuffix = failedCount > 0 ? ` (오류 ${failedCount}건)` : '';
 
   if (hasThinking && toolCount > 0) {
     const toolText = allTerminal ? `명령 ${toolCount}건` : `작업 ${toolCount}건`;
-    return secs > 0 ? `${secs}초 동안 생각함, ${toolText}` : `생각 과정 및 ${toolText}`;
+    return secs > 0
+      ? `${secs}초 동안 생각함, ${toolText}${errSuffix}`
+      : `생각 과정 및 ${toolText}${errSuffix}`;
   }
   if (toolCount > 0) {
-    return allTerminal ? `명령 ${toolCount}건 실행함` : `작업 ${toolCount}건 완료`;
+    return allTerminal
+      ? `명령 ${toolCount}건 실행함${errSuffix}`
+      : failedCount > 0
+        ? `작업 ${toolCount}건 (오류 ${failedCount}건)`
+        : `작업 ${toolCount}건 완료`;
   }
   return secs > 0 ? `${secs}초 동안 생각함` : '생각 과정';
 }
@@ -111,8 +123,11 @@ function stepIcon(result: ToolResult) {
   ) {
     return <Brain size={12.5} className={cls} aria-hidden="true" />;
   }
-  if (result.name === 'web_search' || result.name === 'web_fetch') {
+  if (result.name === 'web_search' || result.name === 'web_fetch' || result.name === 'browser_search') {
     return <Globe size={12.5} className={cls} aria-hidden="true" />;
+  }
+  if (result.name === 'play_youtube') {
+    return <PlayCircle size={12.5} className={cls} aria-hidden="true" />;
   }
   if (result.name === 'system_control') return <Volume2 size={12.5} className={cls} aria-hidden="true" />;
   if (result.name === 'send_notification') return <Bell size={12.5} className={cls} aria-hidden="true" />;

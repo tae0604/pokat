@@ -117,6 +117,16 @@ export function installTauriBridge(): void {
       invoke('web_search_cmd', { query: args.query, maxResults: args.maxResults ?? null }),
     webFetch: (args) =>
       invoke('web_fetch_cmd', { url: args.url, maxChars: args.maxChars ?? null }),
+    youtubeSearch: (args) =>
+      invoke('youtube_search_cmd', { query: args.query, maxResults: args.maxResults ?? null }),
+    playYouTube: (args) =>
+      invoke('play_youtube_cmd', { query: args.query, browser: args.browser ?? null }),
+    browserSearch: (args) =>
+      invoke('browser_search_cmd', {
+        query: args.query,
+        site: args.site ?? null,
+        browser: args.browser ?? null,
+      }),
     systemControl: (action) => invoke<string>('system_control_cmd', { action }),
     sendNotification: (args) =>
       invoke('send_notification_cmd', { title: args.title, message: args.message }),
