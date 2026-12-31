@@ -1035,7 +1035,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         className={
           isHome
             ? 'relative z-30 max-w-[660px] w-full mx-auto rounded-[28px] border border-white/85 dark:border-white/10 bg-white/88 dark:bg-base-900/82 backdrop-blur-xl shadow-[0_14px_42px_-12px_rgba(0,90,210,0.18)] dark:shadow-[0_14px_42px_-10px_rgba(0,0,0,0.5)] px-5 pt-4 pb-3 min-h-[104px] flex flex-col justify-between transition-[border-color,box-shadow] duration-150 focus-within:bg-white/95 dark:focus-within:bg-base-900/90'
-            : 'relative z-20 max-w-[700px] w-full mx-auto rounded-[26px] border border-base-200/85 dark:border-base-700/75 bg-base-0/95 dark:bg-base-850/92 backdrop-blur-xl shadow-[0_4px_16px_rgba(0,0,0,0.05),0_12px_32px_-10px_rgba(0,0,0,0.09)] dark:shadow-[0_10px_32px_-8px_rgba(0,0,0,0.55)] px-4 pt-3 pb-2.5 transition-[border-color,box-shadow] duration-150 focus-within:border-base-300 dark:focus-within:border-base-600'
+            : 'relative z-20 max-w-[740px] w-full mx-auto rounded-[26px] border border-base-200/85 dark:border-base-700/75 bg-base-0/95 dark:bg-base-850/92 backdrop-blur-xl shadow-[0_4px_16px_rgba(0,0,0,0.05),0_12px_32px_-10px_rgba(0,0,0,0.09)] dark:shadow-[0_10px_32px_-8px_rgba(0,0,0,0.55)] px-4 pt-3 pb-2.5 transition-[border-color,box-shadow] duration-150 focus-within:border-base-300 dark:focus-within:border-base-600'
         }
       >
         {(attached || attachedFiles.length > 0) && (
@@ -1820,10 +1820,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           chatStickRef.current = dist <= 24;
           setShowScrollDown(dist > 140);
         }}
-        className="flex-1 min-h-0 overflow-y-auto"
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden"
         onClick={handleMarkdownClick}
       >
-        <div className="max-w-[700px] mx-auto w-full px-5 pt-[118px] pb-6 space-y-3">
+        <div className="max-w-[740px] mx-auto w-full min-w-0 px-6 pt-[118px] pb-8 space-y-5">
           {turns.map((turn, idx) => {
             const prevTurn = idx > 0 ? turns[idx - 1] : null;
             const showDateDivider =
@@ -1878,7 +1878,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   {dividerNode}
                   <div
                     data-turn-id={turn.id}
-                    className="anim-msg group flex flex-col items-end gap-1"
+                    className="anim-msg group flex flex-col items-end gap-1 w-full min-w-0"
                   >
                     {m.imageBase64 && (
                       <img
@@ -1888,7 +1888,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       />
                     )}
                     <div
-                      className={`rounded-[22px] rounded-br-[6px] px-4 py-2.5 bg-brand text-white max-w-[78%] text-[14.5px] leading-relaxed whitespace-pre-wrap break-words shadow-[0_1px_2px_rgba(0,119,255,0.2)] ${
+                      className={`rounded-[22px] rounded-br-[6px] px-4 py-2.5 bg-brand text-white max-w-[78%] text-[14.5px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] shadow-[0_1px_2px_rgba(0,119,255,0.2)] ${
                         activeSearchId === turn.id ? 'ring-2 ring-brand/60 ring-offset-2 ring-offset-base-0 dark:ring-offset-base-900' : ''
                       }`}
                     >
@@ -1913,10 +1913,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             return (
               <React.Fragment key={turn.id}>
                 {dividerNode}
-                <div data-turn-id={turn.id} className="anim-msg group flex flex-col items-start">
-                  <div className="flex flex-col items-start w-full max-w-[88%]">
+                <div data-turn-id={turn.id} className="anim-msg group flex flex-col items-start w-full min-w-0">
+                  <div className="flex flex-col items-start w-full min-w-0">
                     {turn.source === 'proactive' && (
-                      <div className="mb-1 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/12 text-amber-700 dark:text-amber-300 text-[10.5px] font-medium">
+                      <div className="mb-1.5 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/12 text-amber-700 dark:text-amber-300 text-[10.5px] font-medium">
                         <Bell size={11} aria-hidden="true" />
                         <span>PC 알림 ({turn.sourceLabel || '시스템 상태'})</span>
                       </div>
@@ -1935,12 +1935,21 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
                     {turn.content ? (
                       <div
-                        className={`chat-bubble-ai w-fit max-w-full rounded-[22px] rounded-bl-[6px] px-4 py-3 bg-base-50 dark:bg-base-850/90 border border-base-200/70 dark:border-base-800/85 text-base-900 dark:text-base-100 shadow-[0_1px_2px_rgba(0,0,0,0.03)] ${
-                          activeSearchId === turn.id ? 'ring-2 ring-brand/60' : ''
-                        }`}
+                        className={
+                          turn.source === 'proactive'
+                            ? `w-full min-w-0 rounded-2xl px-4 py-3 border border-amber-500/25 bg-amber-500/[0.06] text-base-900 dark:text-base-100 ${
+                                activeSearchId === turn.id ? 'ring-2 ring-brand/55' : ''
+                              }`
+                            : `w-full min-w-0 py-0.5 text-base-900 dark:text-base-100 ${
+                                activeSearchId === turn.id
+                                  ? 'rounded-xl px-2.5 py-2 -mx-2.5 ring-2 ring-brand/55'
+                                  : ''
+                              }`
+                        }
                       >
                         <div className="markdown-prose">
-                          <span
+                          <div
+                            className="markdown-prose-body min-w-0 w-full"
                             dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(turn.content) }}
                           />
                           {turn.isStreaming && <span className="stream-caret" aria-hidden="true" />}
@@ -1974,7 +1983,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
                     {!turnIsRunning && turn.content && turn.finalMessage && (
                       <div
-                        className={`mt-1 ps-1 flex items-center gap-1 text-base-400 transition-opacity ${
+                        className={`mt-2 flex items-center gap-1 text-base-400 transition-opacity ${
                           isLatestWithContent ? 'opacity-100' : 'hover-reveal'
                         }`}
                       >
@@ -2051,7 +2060,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           </button>
         )}
 
-        {renderBootstrapBanner('max-w-[700px]', false)}
+        {renderBootstrapBanner('max-w-[740px]', false)}
         {renderComposer('chat')}
       </div>
     </section>
