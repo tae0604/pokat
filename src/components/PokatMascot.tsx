@@ -59,7 +59,7 @@ const MASCOT_LEFT_EYE_PATH =
 const MASCOT_RIGHT_EYE_PATH =
   'M78.2656 48.9897C76.4978 49.1616 75.2041 50.7333 75.3755 52.5012L76.2795 61.8148C76.4511 63.5828 78.023 64.8773 79.791 64.7059C81.5591 64.5343 82.8536 62.9616 82.682 61.1934L81.778 51.8798C81.6062 50.1118 80.0336 48.8181 78.2656 48.9897Z';
 
-const SDF_SIZE = 256;
+const SDF_SIZE = 512;
 const SVG_W = 133;
 const SVG_H = 116;
 const SVG_CX = SVG_W / 2;
@@ -246,6 +246,7 @@ interface MascotSdfData {
   size: number;
   sdf: Float32Array;
   dome: Float32Array;
+  eyeSdf: Float32Array;
 }
 
 let cachedSdfData: MascotSdfData | null = null;
@@ -382,14 +383,13 @@ function getMascotSdfData(): MascotSdfData | null {
     sdf[i] = (Math.sqrt(distOut[i]) - Math.sqrt(distIn[i])) * pxToWorld;
   }
 
-  // Smooth out binary pixel staircase jitter while keeping Pokat silhouette within <0.4 CSS px
-  let smoothSdf = boxBlurSeparable(sdf, SDF_SIZE, 2);
-  smoothSdf = boxBlurSeparable(smoothSdf, SDF_SIZE, 2);
+  // Single light radius-1 pass removes 1px staircase jitter while keeping exact SVG arms & bottom dimple
+  const smoothSdf = boxBlurSeparable(sdf, SDF_SIZE, 1);
 
-  // 3-pass separable box blur (radius 14 -> Gaussian σ ≈ 14px) yields a C∞ smooth plush dome
-  let dome = boxBlurSeparable(maskF, SDF_SIZE, 14);
-  dome = boxBlurSeparable(dome, SDF_SIZE, 14);
-  dome = boxBlurSeparable(dome, SDF_SIZE, 14);
+  // 3-pass separable box blur (radius 24 at 512px) yields a C∞ smooth plush dome
+  let dome = boxBlurSeparable(maskF, SDF_SIZE, 24);
+  dome = boxBlurSeparable(dome, SDF_SIZE, 24);
+  dome = boxBlurSeparable(dome, SDF_SIZE, 24);
   let maxDome = 1e-6;
   for (let i = 0; i < count; i++) {
     if (dome[i] > maxDome) maxDome = dome[i];
@@ -399,7 +399,37 @@ function getMascotSdfData(): MascotSdfData | null {
     dome[i] *= invMax;
   }
 
-  cachedSdfData = { size: SDF_SIZE, sdf: smoothSdf, dome };
+  // Exact SVG eyes SDF rasterized with the exact same transform
+  ctx.clearRect(0, 0, SDF_SIZE, SDF_SIZE);
+  ctx.save();
+  ctx.translate(SDF_SIZE / 2, SDF_SIZE / 2);
+  ctx.scale((SDF_SIZE / 2) * SVG_TO_WORLD, (SDF_SIZE / 2) * SVG_TO_WORLD);
+  ctx.translate(-SVG_CX, -SVG_CY);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill(new Path2D(MASCOT_LEFT_EYE_PATH));
+  ctx.fill(new Path2D(MASCOT_RIGHT_EYE_PATH));
+  ctx.restore();
+
+  const eyeImg = ctx.getImageData(0, 0, SDF_SIZE, SDF_SIZE).data;
+  for (let i = 0; i < count; i++) {
+    const a = eyeImg[i * 4 + 3] / 255;
+    if (a >= 0.5) {
+      fOut[i] = 0;
+      fIn[i] = INF;
+    } else {
+      fOut[i] = INF;
+      fIn[i] = 0;
+    }
+  }
+  const eyeDistOut = edt2d(fOut, SDF_SIZE);
+  const eyeDistIn = edt2d(fIn, SDF_SIZE);
+  const rawEyeSdf = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    rawEyeSdf[i] = (Math.sqrt(eyeDistOut[i]) - Math.sqrt(eyeDistIn[i])) * pxToWorld;
+  }
+  const eyeSdf = boxBlurSeparable(rawEyeSdf, SDF_SIZE, 1);
+
+  cachedSdfData = { size: SDF_SIZE, sdf: smoothSdf, dome, eyeSdf };
   return cachedSdfData;
 }
 
@@ -451,8 +481,8 @@ uniform float uOpacity;
 
 out vec4 fragColor;
 
-vec2 sampleTexBicubic(vec2 uv) {
-  vec2 texSize = vec2(256.0);
+vec3 sampleTexBicubic(vec2 uv) {
+  vec2 texSize = vec2(512.0);
   vec2 p = uv * texSize - 0.5;
   vec2 f = fract(p);
   vec2 f2 = f * f;
@@ -465,35 +495,45 @@ vec2 sampleTexBicubic(vec2 uv) {
   vec2 s1 = w2 + w3;
   vec2 t0 = (p - f + 0.5 + w1 / s0 - 1.0) / texSize;
   vec2 t1 = (p - f + 0.5 + w3 / s1 + 1.0) / texSize;
-  vec2 c00 = texture(uSdfTex, clamp(vec2(t0.x, t0.y), vec2(0.004), vec2(0.996))).rg;
-  vec2 c10 = texture(uSdfTex, clamp(vec2(t1.x, t0.y), vec2(0.004), vec2(0.996))).rg;
-  vec2 c01 = texture(uSdfTex, clamp(vec2(t0.x, t1.y), vec2(0.004), vec2(0.996))).rg;
-  vec2 c11 = texture(uSdfTex, clamp(vec2(t1.x, t1.y), vec2(0.004), vec2(0.996))).rg;
+  vec3 c00 = texture(uSdfTex, clamp(vec2(t0.x, t0.y), vec2(0.002), vec2(0.998))).rgb;
+  vec3 c10 = texture(uSdfTex, clamp(vec2(t1.x, t0.y), vec2(0.002), vec2(0.998))).rgb;
+  vec3 c01 = texture(uSdfTex, clamp(vec2(t0.x, t1.y), vec2(0.002), vec2(0.998))).rgb;
+  vec3 c11 = texture(uSdfTex, clamp(vec2(t1.x, t1.y), vec2(0.002), vec2(0.998))).rgb;
   return mix(mix(c00, c10, s1.x), mix(c01, c11, s1.x), s1.y);
 }
 
 vec2 sampleField(vec2 pxy) {
   vec2 uv = vec2(pxy.x * 0.5 + 0.5, -pxy.y * 0.5 + 0.5);
-  vec2 clampedUv = clamp(uv, vec2(0.004), vec2(0.996));
-  vec2 raw = sampleTexBicubic(clampedUv);
+  vec2 clampedUv = clamp(uv, vec2(0.002), vec2(0.998));
+  vec3 raw = sampleTexBicubic(clampedUv);
   float d2 = (uSdfMode == 0) ? raw.r : (raw.r * 2.0 - 1.0);
   vec2 over = max(abs(pxy) - vec2(0.992), vec2(0.0));
   d2 += length(over);
   return vec2(d2, raw.g);
 }
 
+float sampleEyeSdf(vec2 pxy) {
+  vec2 uv = vec2(pxy.x * 0.5 + 0.5, -pxy.y * 0.5 + 0.5);
+  vec2 clampedUv = clamp(uv, vec2(0.002), vec2(0.998));
+  float rawB = sampleTexBicubic(clampedUv).b;
+  float dEye = (uSdfMode == 0) ? rawB : (rawB * 2.0 - 1.0);
+  vec2 over = max(abs(pxy) - vec2(0.992), vec2(0.0));
+  dEye += length(over);
+  return dEye;
+}
+
 float sdBody(vec3 p) {
   vec2 f = sampleField(p.xy);
   float d2 = f.x;
   float dome = f.y;
-  float r = 0.28;
-  float k = 0.14;
+  float r = 0.16;
+  float k = 0.045;
   float rEff = 0.5 * (r + sqrt(r * r + k * k));
-  float zScale = 0.92 + 0.72 * dome;
+  float zScale = 1.00 + 0.48 * dome;
   float u = d2 + r;
   float qx = 0.5 * (u + sqrt(u * u + k * k));
   float qz = p.z / zScale;
-  return (length(vec2(qx, qz)) - rEff) * 0.58;
+  return (length(vec2(qx, qz)) - rEff) * 0.60;
 }
 
 vec3 deformPoint(vec3 pView) {
@@ -520,7 +560,7 @@ float mapScene(vec3 pView) {
 }
 
 vec3 calcNormal(vec3 pView) {
-  float eps = 0.0085;
+  float eps = 0.0065;
   vec2 k = vec2(1.0, -1.0);
   return normalize(
     k.xyy * mapScene(pView + k.xyy * eps) +
@@ -544,17 +584,17 @@ float sdCapsule(vec2 p, float halfH, float rad) {
 }
 
 float sdSmileArc(vec2 p, float span, float height, float stroke) {
-  float t = clamp(p.x / span, -1.0, 1.0);
-  float cy = height * (1.0 - t * t);
-  float dy = p.y - cy;
-  vec2 closest = vec2(t * span, cy);
-  float d = length(p - closest);
-  // Subtle refinement for curved thickness
-  float slope = -2.0 * height * t / span;
-  float invL = inversesqrt(1.0 + slope * slope);
-  float approxD = abs(dy) * invL;
-  float dFinal = (abs(p.x) <= span) ? min(d, approxD) : d;
-  return dFinal - stroke;
+  vec2 p0 = vec2(-span, 0.0);
+  vec2 p1 = vec2(-span * 0.62, height * 0.62);
+  vec2 p2 = vec2(-span * 0.24, height * 0.94);
+  vec2 p3 = vec2(span * 0.24, height * 0.94);
+  vec2 p4 = vec2(span * 0.62, height * 0.62);
+  vec2 p5 = vec2(span, 0.0);
+  float d = min(sdSegment(p, p0, p1), sdSegment(p, p1, p2));
+  d = min(d, sdSegment(p, p2, p3));
+  d = min(d, sdSegment(p, p3, p4));
+  d = min(d, sdSegment(p, p4, p5));
+  return d - stroke;
 }
 
 float sdEyeChevron(vec2 p, float flipX, float halfW, float halfH, float stroke) {
@@ -571,7 +611,7 @@ void main() {
 
   // Analytical bounding sphere intersection
   float b = dot(ro, rd);
-  float c = dot(ro, ro) - 1.18 * 1.18;
+  float c = dot(ro, ro) - 1.12 * 1.12;
   float disc = b * b - c;
   if (disc < 0.0) {
     fragColor = vec4(0.0);
@@ -595,11 +635,11 @@ void main() {
       bestRatio = ratio;
       bestT = t;
     }
-    if (d < 0.0006) {
+    if (d < 0.0005) {
       hit = true;
       break;
     }
-    t += max(d, 0.0006);
+    t += max(d, 0.0005);
     if (t > tMax) break;
   }
 
@@ -621,57 +661,56 @@ void main() {
   vec3 pLocal = deformPoint(pView);
   vec3 localN = normalize(uInvRotMat * N);
 
-  // Clean soft studio lighting (velvety pearl white + icy sky-blue falloff, zero flat blowout)
-  vec3 L1 = normalize(vec3(-0.42, 0.58, 0.72));
-  vec3 L2 = normalize(vec3(0.68, -0.32, -0.36));
-  float diff1 = clamp((dot(N, L1) + 0.48) / 1.48, 0.0, 1.0);
-  float diff2 = clamp((dot(N, L2) + 0.45) / 1.45, 0.0, 1.0);
-  float ao = 0.90 + 0.10 * smoothstep(-0.9, 0.5, N.y);
+  // Bright crisp pure-white studio lighting matching the iconic Pokat SVG
+  vec3 L1 = normalize(vec3(-0.22, 0.45, 0.92));
+  vec3 L2 = normalize(vec3(0.60, -0.35, -0.45));
+  float diff1 = clamp((dot(N, L1) + 0.68) / 1.68, 0.0, 1.0);
+  float diff2 = clamp((dot(N, L2) + 0.50) / 1.50, 0.0, 1.0);
+  float ao = 0.94 + 0.06 * smoothstep(-0.85, 0.45, N.y);
 
-  vec3 shadowCol = mix(vec3(0.76, 0.85, 0.96), vec3(0.66, 0.76, 0.91), uIsDark);
-  vec3 litCol = vec3(0.99, 0.995, 1.0);
-  vec3 col = mix(shadowCol, litCol, smoothstep(0.05, 0.95, diff1));
+  vec3 shadowCol = mix(vec3(0.84, 0.90, 0.97), vec3(0.79, 0.86, 0.95), uIsDark);
+  vec3 col = mix(shadowCol, vec3(1.0), smoothstep(0.04, 0.92, diff1));
   col *= ao;
-  col += vec3(0.035, 0.065, 0.115) * diff2;
+  col += vec3(0.03, 0.055, 0.095) * diff2;
 
   vec3 H1 = normalize(L1 + V);
   float ndh = max(dot(N, H1), 0.0);
-  float specBroad = pow(ndh, 14.0) * 0.09;
-  float specCrisp = pow(ndh, 48.0) * 0.12;
-  col += vec3(specBroad + specCrisp);
+  col += vec3(pow(ndh, 16.0) * 0.06 + pow(ndh, 52.0) * 0.08);
 
   float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.5);
   if (uIsDark < 0.5) {
-    col = mix(col, vec3(0.76, 0.85, 0.96), fres * 0.42);
+    col = mix(col, vec3(0.80, 0.88, 0.97), fres * 0.42);
   } else {
-    col += vec3(0.09, 0.15, 0.25) * fres;
+    col += vec3(0.08, 0.14, 0.24) * fres;
   }
 
   // Subtle back dimple hint when spun 180° (clean soft tone, zero eye bleed)
   if (pLocal.z < -0.05 && localN.z < -0.15) {
     float dBack = length((pLocal.xy - vec2(0.0, -0.02)) * vec2(1.0, 1.45));
     float dimple = smoothstep(0.24, 0.0, dBack) * clamp(-localN.z, 0.0, 1.0);
-    col = mix(col, mix(vec3(0.88, 0.93, 0.99), vec3(0.84, 0.90, 0.98), uIsDark), dimple * 0.35);
+    col = mix(col, mix(vec3(0.89, 0.94, 0.99), vec3(0.85, 0.91, 0.98), uIsDark), dimple * 0.30);
   }
 
-  // Surface-conforming 3D eyes on front hemisphere only
-  if (pLocal.z > 0.02 && localN.z > 0.05) {
-    float frontFade = smoothstep(0.05, 0.24, localN.z) * smoothstep(0.02, 0.10, pLocal.z);
-    float cs = cos(0.098);
-    float sn = sin(0.098);
-    mat2 unTilt = mat2(cs, sn, -sn, cs);
+  // Surface-conforming exact SVG eyes on front hemisphere only
+  if (pLocal.z > 0.015 && localN.z > 0.12) {
+    float frontFade = smoothstep(0.12, 0.30, localN.z) * smoothstep(0.015, 0.075, pLocal.z);
+    float cs = cos(0.097);
+    float sn = sin(0.097);
+    // Column-major: qx = cs*x + sn*y, qy = -sn*x + cs*y (aligns BOTH SVG eyes onto qy = 0)
+    mat2 toAligned = mat2(cs, -sn, sn, cs);
+    mat2 fromAligned = mat2(cs, sn, -sn, cs);
 
-    vec2 leftC = vec2(-0.145, -0.015) + uLook;
-    vec2 rightC = vec2(0.145, 0.014) + uLook;
-    vec2 pl = unTilt * (pLocal.xy - leftC);
-    vec2 pr = unTilt * (pLocal.xy - rightC);
-    float aa = max(pixelRadius * hitT * 1.15, 0.0055);
-    vec3 eyeCol = vec3(0.06, 0.09, 0.15);
+    vec2 pEye = pLocal.xy - uLook;
+    vec2 qAligned = toAligned * pEye;
+    vec2 pl = qAligned - vec2(-0.1453, 0.0);
+    vec2 pr = qAligned - vec2(0.1453, 0.0);
+    float aa = max(pixelRadius * hitT * 1.10, 0.0042);
+    vec3 eyeCol = vec3(0.067, 0.094, 0.153);
 
     if (uMood == 1) {
-      // Soft blush ellipses
-      vec2 blL = (pLocal.xy - (vec2(-0.28, -0.135) + uLook * 0.7)) / vec2(0.088, 0.048);
-      vec2 blR = (pLocal.xy - (vec2(0.28, -0.105) + uLook * 0.7)) / vec2(0.088, 0.048);
+      // Soft blush ellipses aligned to Pokat head tilt
+      vec2 blL = (pl - vec2(-0.135, -0.115)) / vec2(0.088, 0.048);
+      vec2 blR = (pr - vec2(0.135, -0.115)) / vec2(0.088, 0.048);
       float blush = max(smoothstep(1.0, 0.15, length(blL)), smoothstep(1.0, 0.15, length(blR)));
       col = mix(col, vec3(1.0, 0.56, 0.69), blush * 0.24 * frontFade);
 
@@ -693,25 +732,22 @@ void main() {
       float m = smoothstep(aa, -aa, d) * frontFade;
       col = mix(col, eyeCol, m);
     } else {
-      float scale = (uMood == 6) ? 1.10 : 1.0;
-      float halfH = (uMood == 4 ? 0.062 : 0.055 * mix(1.0, 0.14, uBlink)) * scale;
-      float rad = (uMood == 4 ? 0.041 : 0.0365) * scale;
-      float dL = sdCapsule(pl, halfH, rad);
-      float dR = sdCapsule(pr, halfH, rad);
-      float d = min(dL, dR);
-      float m = smoothstep(aa, -aa, d) * frontFade;
+      float eyeScale = (uMood == 4) ? 1.12 : ((uMood == 6) ? 1.08 : 1.0);
+      float blinkScale = (uMood == 0) ? max(0.12, mix(1.0, 0.14, uBlink)) : 1.0;
+      vec2 qSample = (qAligned.x < 0.0)
+        ? vec2(-0.1453, 0.0) + vec2(pl.x / eyeScale, pl.y / (eyeScale * blinkScale))
+        : vec2(0.1453, 0.0) + vec2(pr.x / eyeScale, pr.y / (eyeScale * blinkScale));
+      vec2 pSample = fromAligned * qSample;
+      float dEye = sampleEyeSdf(pSample) * eyeScale * blinkScale;
+      float m = smoothstep(aa, -aa, dEye) * frontFade;
       col = mix(col, eyeCol, m);
 
-      // Subtle glossy catchlight when eyes are open
-      if (uBlink < 0.45) {
-        vec2 glintOff = (uMood == 5) ? vec2(-0.008, 0.030) : vec2(-0.010, 0.034);
-        float glintR = (uMood == 4) ? 0.017 : 0.0135;
-        float gL = smoothstep(glintR + aa * 0.5, glintR - aa * 0.5, length(pl - glintOff));
-        float gR = smoothstep(glintR + aa * 0.5, glintR - aa * 0.5, length(pr - glintOff));
-        float g = max(gL, gR) * frontFade * m;
-        vec3 glintCol = (uMood == 5) ? vec3(0.45, 0.72, 1.0) : vec3(0.95, 0.98, 1.0);
-        float glintStrength = (uMood == 0) ? 0.55 : 0.9;
-        col = mix(col, glintCol, g * glintStrength);
+      // Pure solid SVG eyes for normal/pulling/approval; subtle blue dot only while working
+      if (uMood == 5) {
+        vec2 dotOff = vec2(-0.004, 0.028);
+        float dDot = min(length(pl - dotOff), length(pr - dotOff));
+        float g = smoothstep(0.015 + aa * 0.5, 0.015 - aa * 0.5, dDot) * frontFade * m;
+        col = mix(col, vec3(0.231, 0.510, 0.965), g * 0.85);
       }
     }
   }
@@ -775,21 +811,24 @@ function createSdfTexture(
   }
 
   const count = data.size * data.size;
-  const rg16 = new Uint16Array(count * 2);
+  const rgba16 = new Uint16Array(count * 4);
+  const oneHalf = floatToHalf(1.0);
   for (let i = 0; i < count; i++) {
-    rg16[i * 2] = floatToHalf(data.sdf[i]);
-    rg16[i * 2 + 1] = floatToHalf(data.dome[i]);
+    rgba16[i * 4] = floatToHalf(data.sdf[i]);
+    rgba16[i * 4 + 1] = floatToHalf(data.dome[i]);
+    rgba16[i * 4 + 2] = floatToHalf(data.eyeSdf[i]);
+    rgba16[i * 4 + 3] = oneHalf;
   }
   gl.texImage2D(
     gl.TEXTURE_2D,
     0,
-    gl.RG16F,
+    gl.RGBA16F,
     data.size,
     data.size,
     0,
-    gl.RG,
+    gl.RGBA,
     gl.HALF_FLOAT,
-    rg16,
+    rgba16,
   );
   if (gl.getError() === gl.NO_ERROR) {
     return { tex, mode: 0 };
@@ -800,7 +839,7 @@ function createSdfTexture(
   for (let i = 0; i < count; i++) {
     rgba8[i * 4] = Math.round(clamp(data.sdf[i] * 0.5 + 0.5, 0, 1) * 255);
     rgba8[i * 4 + 1] = Math.round(clamp(data.dome[i], 0, 1) * 255);
-    rgba8[i * 4 + 2] = 0;
+    rgba8[i * 4 + 2] = Math.round(clamp(data.eyeSdf[i] * 0.5 + 0.5, 0, 1) * 255);
     rgba8[i * 4 + 3] = 255;
   }
   gl.texImage2D(
@@ -1759,27 +1798,27 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
         p.omegaZ *= 0.85;
       }
 
-      // Elastic pull follow + volume-preserving mochi stretch
-      const maxFollow = Math.max(54, size * 0.92);
-      p.posX = maxFollow * Math.tanh(totalDx / 115);
-      p.posY = maxFollow * Math.tanh(totalDy / 115);
+      // Elastic pull follow + gentler volume-preserving mochi stretch (no accidental overlap while spinning)
+      const maxFollow = Math.max(26, size * 0.42);
+      p.posX = maxFollow * Math.tanh(totalDx / 110);
+      p.posY = maxFollow * Math.tanh(totalDy / 110);
 
-      if (pullDist > 16) {
-        const str = Math.min(0.21, ((pullDist - 16) / 115) * 0.21);
+      if (pullDist > 26) {
+        const str = Math.min(0.16, ((pullDist - 26) / 145) * 0.16);
         p.stretchX = (totalDx / pullDist) * str;
         p.stretchY = (-totalDy / pullDist) * str;
       } else {
         p.stretchX = 0;
         p.stretchY = 0;
       }
-      p.pullingMood = pullDist > 52;
+      p.pullingMood = pullDist > 72;
 
       p.lastPointerX = e.clientX;
       p.lastPointerY = e.clientY;
       p.lastMoveAt = now;
 
-      // Auto-snap away if pulled past extreme stretch threshold while still holding
-      if (pullDist > 168) {
+      // Auto-snap away only if pulled extreme distance while still holding
+      if (pullDist > 220) {
         try {
           e.currentTarget.releasePointerCapture(e.pointerId);
         } catch {
@@ -1823,7 +1862,7 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
       // ignore
     }
 
-    if (p.didDrag && pullDist > 110) {
+    if (p.didDrag && pullDist > 155) {
       triggerLaunch(totalDx, totalDy);
       return;
     }
