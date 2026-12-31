@@ -74,6 +74,12 @@ pub fn default_settings() -> Value {
         "launchAtLogin": false,
         "autoCheckUpdates": true,
         "updateFeedUrl": "",
+        "dotPaused": false,
+        "notificationMode": "background",
+        "computerHistoryEnabled": true,
+        "proactiveHealthWatch": true,
+        "proactiveDailyBriefing": false,
+        "proactiveBriefingTime": "09:00",
         "remoteEnabled": true,
         "remoteAllowControl": true,
         "remotePort": 17890,
@@ -260,6 +266,199 @@ pub fn save_routines(routines: Value) -> Result<(), String> {
     write_json("routines.json", &routines)
 }
 
+pub fn upsert_routine_in_list(list: &mut Vec<Value>, mut routine: Value) -> Result<Value, String> {
+    let name = routine["name"].as_str().unwrap_or("").trim().to_string();
+    let prompt = routine["prompt"].as_str().unwrap_or("").trim().to_string();
+    if name.is_empty() || prompt.is_empty() {
+        return Err("예약 이름과 실행 내용이 필요합니다.".to_string());
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let id = routine["id"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("rt_{now}"));
+    if let Some(obj) = routine.as_object_mut() {
+        obj.insert("id".to_string(), json!(id));
+        obj.insert("name".to_string(), json!(name));
+        obj.insert("prompt".to_string(), json!(prompt));
+        if obj.get("enabled").and_then(|v| v.as_bool()).is_none() {
+            obj.insert("enabled".to_string(), json!(true));
+        }
+        if obj.get("createdAt").and_then(|v| v.as_i64()).is_none() {
+            obj.insert("createdAt".to_string(), json!(now));
+        }
+        if obj.get("runCount").and_then(|v| v.as_u64()).is_none() {
+            obj.insert("runCount".to_string(), json!(0));
+        }
+        if obj.get("notifyOnComplete").and_then(|v| v.as_bool()).is_none() {
+            obj.insert("notifyOnComplete".to_string(), json!(true));
+        }
+    }
+    if let Some(pos) = list.iter().position(|r| r["id"].as_str() == Some(id.as_str())) {
+        list[pos] = routine;
+    } else {
+        list.insert(0, routine);
+    }
+    Ok(Value::Array(list.clone()))
+}
+
+pub fn upsert_routine_entry(routine: Value) -> Result<Value, String> {
+    let mut list = load_routines().as_array().cloned().unwrap_or_default();
+    let next = upsert_routine_in_list(&mut list, routine)?;
+    save_routines(next.clone())?;
+    Ok(next)
+}
+
+pub fn toggle_routine_in_list(list: &mut [Value], id_or_name: &str, enabled: bool) -> Value {
+    let needle = id_or_name.trim().to_lowercase();
+    if needle.is_empty() {
+        return json!({ "ok": false, "routines": list });
+    }
+    let pos = list
+        .iter()
+        .position(|r| r["id"].as_str().map(|s| s.to_lowercase() == needle).unwrap_or(false))
+        .or_else(|| {
+            list.iter().position(|r| {
+                r["name"]
+                    .as_str()
+                    .map(|s| s.to_lowercase().contains(&needle))
+                    .unwrap_or(false)
+            })
+        });
+    if let Some(idx) = pos {
+        if let Some(obj) = list[idx].as_object_mut() {
+            obj.insert("enabled".to_string(), json!(enabled));
+        }
+        let cloned = list[idx].clone();
+        return json!({ "ok": true, "routine": cloned, "routines": list });
+    }
+    json!({ "ok": false, "routines": list })
+}
+
+pub fn toggle_routine_entry(id_or_name: &str, enabled: bool) -> Result<Value, String> {
+    let mut list = load_routines().as_array().cloned().unwrap_or_default();
+    let res = toggle_routine_in_list(&mut list, id_or_name, enabled);
+    if res["ok"].as_bool() == Some(true) {
+        save_routines(Value::Array(list))?;
+    }
+    Ok(res)
+}
+
+pub fn delete_routine_in_list(list: &mut Vec<Value>, id_or_name: &str) -> Value {
+    let needle = id_or_name.trim().to_lowercase();
+    if needle.is_empty() {
+        return json!({ "ok": false, "routines": list });
+    }
+    let pos = list
+        .iter()
+        .position(|r| r["id"].as_str().map(|s| s.to_lowercase() == needle).unwrap_or(false))
+        .or_else(|| {
+            list.iter().position(|r| {
+                r["name"]
+                    .as_str()
+                    .map(|s| s.to_lowercase().contains(&needle))
+                    .unwrap_or(false)
+            })
+        });
+    if let Some(idx) = pos {
+        let removed = list.remove(idx);
+        let deleted = removed["name"].as_str().unwrap_or("").to_string();
+        return json!({ "ok": true, "deleted": deleted, "routines": list });
+    }
+    json!({ "ok": false, "routines": list })
+}
+
+pub fn delete_routine_entry(id_or_name: &str) -> Result<Value, String> {
+    let mut list = load_routines().as_array().cloned().unwrap_or_default();
+    let res = delete_routine_in_list(&mut list, id_or_name);
+    if res["ok"].as_bool() == Some(true) {
+        save_routines(Value::Array(list))?;
+    }
+    Ok(res)
+}
+
+pub fn load_activity() -> Value {
+    read_json("activity.json", json!([]))
+}
+
+pub fn save_activity(activity: Value) -> Result<(), String> {
+    write_json("activity.json", &activity)
+}
+
+pub fn append_activity_in_list(
+    list: &mut Vec<Value>,
+    kind: &str,
+    title: &str,
+    summary: &str,
+    status: &str,
+    read: bool,
+    routine_id: Option<String>,
+) -> Value {
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut entry = json!({
+        "id": format!("act_{now}_{}", list.len()),
+        "kind": kind.trim(),
+        "title": title.trim(),
+        "summary": summary.trim(),
+        "createdAt": now,
+        "read": read,
+        "status": status.trim(),
+    });
+    if let (Some(rid), Some(obj)) = (routine_id, entry.as_object_mut()) {
+        if !rid.trim().is_empty() {
+            obj.insert("routineId".to_string(), json!(rid.trim()));
+        }
+    }
+    list.insert(0, entry);
+    if list.len() > 120 {
+        list.truncate(120);
+    }
+    Value::Array(list.clone())
+}
+
+pub fn append_activity_item(
+    kind: &str,
+    title: &str,
+    summary: &str,
+    status: &str,
+    read: bool,
+    routine_id: Option<String>,
+) -> Result<Value, String> {
+    let mut list = load_activity().as_array().cloned().unwrap_or_default();
+    let next = append_activity_in_list(&mut list, kind, title, summary, status, read, routine_id);
+    save_activity(next.clone())?;
+    Ok(next)
+}
+
+pub fn mark_all_activity_read_in_list(list: &mut [Value]) -> Value {
+    for item in list.iter_mut() {
+        if let Some(obj) = item.as_object_mut() {
+            obj.insert("read".to_string(), json!(true));
+        }
+    }
+    Value::Array(list.to_vec())
+}
+
+pub fn mark_all_activity_read() -> Result<Value, String> {
+    let mut list = load_activity().as_array().cloned().unwrap_or_default();
+    let next = mark_all_activity_read_in_list(&mut list);
+    save_activity(next.clone())?;
+    Ok(next)
+}
+
+pub fn clear_activity() -> Result<(), String> {
+    save_activity(json!([]))
+}
+
+pub fn load_pc_history() -> Value {
+    read_json("pc_history.json", json!([]))
+}
+
+pub fn save_pc_history(history: Value) -> Result<(), String> {
+    write_json("pc_history.json", &history)
+}
+
 pub fn load_memories() -> Value {
     read_json("memory.json", json!([]))
 }
@@ -418,5 +617,38 @@ mod tests {
         let del = delete_memory_from_list(&mut list, "유튜브");
         assert_eq!(del["ok"].as_bool(), Some(true));
         assert_eq!(del["remaining"].as_u64(), Some(0));
+    }
+
+    #[test]
+    fn activity_feed_append_and_mark_read() {
+        let mut list = Vec::new();
+        append_activity_in_list(&mut list, "reminder", "물 마시기", "30분 알림 완료", "ok", false, Some("rt_1".into()));
+        append_activity_in_list(&mut list, "health", "메모리 높음", "RAM 94%", "info", false, None);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["read"].as_bool(), Some(false));
+        assert_eq!(list[1]["routineId"].as_str(), Some("rt_1"));
+
+        let marked = mark_all_activity_read_in_list(&mut list);
+        assert!(marked.as_array().unwrap().iter().all(|x| x["read"].as_bool() == Some(true)));
+    }
+
+    #[test]
+    fn routine_upsert_toggle_delete_work() {
+        let mut list = Vec::new();
+        let res = upsert_routine_in_list(&mut list, json!({
+            "name": "오전 브리핑",
+            "prompt": "오늘 날씨와 뉴스를 정리해줘",
+            "schedule": { "kind": "daily", "dailyTime": "09:00" }
+        })).unwrap();
+        assert_eq!(res.as_array().unwrap().len(), 1);
+        assert_eq!(list[0]["enabled"].as_bool(), Some(true));
+
+        let toggled = toggle_routine_in_list(&mut list, "브리핑", false);
+        assert_eq!(toggled["ok"].as_bool(), Some(true));
+        assert_eq!(list[0]["enabled"].as_bool(), Some(false));
+
+        let deleted = delete_routine_in_list(&mut list, "브리핑");
+        assert_eq!(deleted["ok"].as_bool(), Some(true));
+        assert!(list.is_empty());
     }
 }

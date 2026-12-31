@@ -1,3 +1,4 @@
+mod context_tracker;
 mod files;
 mod hardware;
 mod llm;
@@ -5,6 +6,7 @@ mod local_engine;
 mod ollama_manager;
 mod overlay;
 mod pebble;
+mod proactive;
 mod remote;
 mod routines;
 mod storage;
@@ -226,6 +228,18 @@ fn register_shortcuts(app: &AppHandle, settings: &Value) {
             break;
         }
     }
+
+    let app_act = app.clone();
+    let _ = gs.on_shortcut("Ctrl+Alt+U", move |_app, _sc, ev| {
+        if ev.state() == ShortcutState::Pressed {
+            if let Some(w) = app_act.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+            let _ = app_act.emit("pokat:open-activity", json!({}));
+        }
+    });
 }
 
 // --- Window Commands ---
@@ -255,6 +269,17 @@ fn win_maximize_toggle(app: AppHandle) -> bool {
 fn win_is_maximized(app: AppHandle) -> bool {
     app.get_webview_window("main")
         .and_then(|w| w.is_maximized().ok())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn win_is_focused(app: AppHandle) -> bool {
+    app.get_webview_window("main")
+        .map(|w| {
+            w.is_visible().unwrap_or(false)
+                && !w.is_minimized().unwrap_or(false)
+                && w.is_focused().unwrap_or(false)
+        })
         .unwrap_or(false)
 }
 
@@ -341,8 +366,86 @@ fn get_routines() -> Value {
 }
 
 #[tauri::command]
-fn save_routines(routines: Value) -> Result<(), String> {
-    storage::save_routines(routines)
+fn save_routines(app: AppHandle, routines: Value) -> Result<(), String> {
+    storage::save_routines(routines.clone())?;
+    let _ = app.emit("pokat:routines-updated", routines);
+    Ok(())
+}
+
+#[tauri::command]
+fn upsert_routine_cmd(app: AppHandle, routine: Value) -> Result<Value, String> {
+    let next = storage::upsert_routine_entry(routine)?;
+    let _ = app.emit("pokat:routines-updated", next.clone());
+    Ok(next)
+}
+
+#[tauri::command]
+fn toggle_routine_cmd(app: AppHandle, id_or_name: String, enabled: bool) -> Result<Value, String> {
+    let res = storage::toggle_routine_entry(&id_or_name, enabled)?;
+    if res["ok"].as_bool() == Some(true) {
+        let _ = app.emit("pokat:routines-updated", res["routines"].clone());
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+fn delete_routine_cmd(app: AppHandle, id_or_name: String) -> Result<Value, String> {
+    let res = storage::delete_routine_entry(&id_or_name)?;
+    if res["ok"].as_bool() == Some(true) {
+        let _ = app.emit("pokat:routines-updated", res["routines"].clone());
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+fn get_activity_cmd() -> Value {
+    storage::load_activity()
+}
+
+#[tauri::command]
+fn append_activity_cmd(
+    app: AppHandle,
+    kind: String,
+    title: String,
+    summary: String,
+    status: String,
+    read: Option<bool>,
+    routine_id: Option<String>,
+) -> Result<Value, String> {
+    let next = storage::append_activity_item(
+        &kind,
+        &title,
+        &summary,
+        &status,
+        read.unwrap_or(false),
+        routine_id,
+    )?;
+    let _ = app.emit("pokat:activity-updated", next.clone());
+    Ok(next)
+}
+
+#[tauri::command]
+fn mark_all_activity_read_cmd(app: AppHandle) -> Result<Value, String> {
+    let next = storage::mark_all_activity_read()?;
+    let _ = app.emit("pokat:activity-updated", next.clone());
+    Ok(next)
+}
+
+#[tauri::command]
+fn clear_activity_cmd(app: AppHandle) -> Result<(), String> {
+    storage::clear_activity()?;
+    let _ = app.emit("pokat:activity-updated", json!([]));
+    Ok(())
+}
+
+#[tauri::command]
+fn get_pc_history_cmd(hours: Option<f64>, query: Option<String>) -> Value {
+    context_tracker::query_pc_history(hours, query)
+}
+
+#[tauri::command]
+fn clear_pc_history_cmd() -> Result<(), String> {
+    storage::save_pc_history(json!([]))
 }
 
 #[tauri::command]
@@ -874,12 +977,19 @@ fn smoke_signal_ready(_kind: String) {}
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let toggle_item =
         MenuItem::with_id(app, "toggle_main", "Pokat 열기 / 숨기기 (Alt+Space)", true, None::<&str>)?;
+    let activity_item =
+        MenuItem::with_id(app, "open_activity", "Dot 활동 및 예약 열기 (Ctrl+Alt+U)", true, None::<&str>)?;
+    let pause_item =
+        MenuItem::with_id(app, "toggle_dot_pause", "Dot 일시 중지 / 재개", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let stop_item = MenuItem::with_id(app, "stop", "긴급 정지 (Ctrl+Alt+X)", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "quit", "완전 종료", true, None::<&str>)?;
 
-    let menu = Menu::with_items(app, &[&toggle_item, &sep1, &stop_item, &sep2, &quit_item])?;
+    let menu = Menu::with_items(
+        app,
+        &[&toggle_item, &activity_item, &pause_item, &sep1, &stop_item, &sep2, &quit_item],
+    )?;
 
     let icon_bytes = include_bytes!("../icons/32x32.png");
     let icon = tauri::image::Image::from_bytes(icon_bytes)?;
@@ -890,6 +1000,32 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .on_menu_event(|app, ev| match ev.id().as_ref() {
             "toggle_main" => toggle_main_window(app),
+            "open_activity" => {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.unminimize();
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+                let _ = app.emit("pokat:open-activity", json!({}));
+            }
+            "toggle_dot_pause" => {
+                let mut settings = storage::load_settings();
+                let next_paused = !settings["dotPaused"].as_bool().unwrap_or(false);
+                if let Some(obj) = settings.as_object_mut() {
+                    obj.insert("dotPaused".to_string(), json!(next_paused));
+                }
+                let _ = storage::save_settings(settings);
+                let _ = app.emit("pokat:dot-pause-toggled", next_paused);
+                log_action(
+                    app,
+                    "Dot 상태",
+                    if next_paused {
+                        "백그라운드 활동이 일시 중지되었습니다."
+                    } else {
+                        "백그라운드 활동이 재개되었습니다."
+                    },
+                );
+            }
             "stop" => trigger_stop_all(app),
             "quit" => {
                 local_engine::stop_local_engine();
@@ -1045,7 +1181,9 @@ pub fn run() {
                 let _ = setup_tray(&handle);
                 register_shortcuts(&handle, &settings);
                 remote::spawn_remote_server(&settings);
-                routines::spawn_routine_scheduler(handle);
+                routines::spawn_routine_scheduler(handle.clone());
+                context_tracker::spawn_context_tracker();
+                proactive::spawn_proactive_watcher(handle);
             }
 
             Ok(())
@@ -1054,6 +1192,7 @@ pub fn run() {
             win_minimize,
             win_maximize_toggle,
             win_is_maximized,
+            win_is_focused,
             win_close_tray,
             win_quit,
             win_show_main,
@@ -1064,6 +1203,15 @@ pub fn run() {
             save_threads,
             get_routines,
             save_routines,
+            upsert_routine_cmd,
+            toggle_routine_cmd,
+            delete_routine_cmd,
+            get_activity_cmd,
+            append_activity_cmd,
+            mark_all_activity_read_cmd,
+            clear_activity_cmd,
+            get_pc_history_cmd,
+            clear_pc_history_cmd,
             pick_folder,
             get_hardware_profile_cmd,
             ollama_get_status_cmd,

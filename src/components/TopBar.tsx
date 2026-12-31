@@ -21,6 +21,8 @@ interface TopBarProps {
   isMaximized: boolean;
   isAgentBusy: boolean;
   hasMessages: boolean;
+  unreadActivityCount?: number;
+  dotPaused?: boolean;
   availableUpdate?: string | null;
   onOpenRoutines: () => void;
   onPickWorkspace: () => void;
@@ -37,6 +39,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   isMaximized,
   isAgentBusy,
   hasMessages,
+  unreadActivityCount = 0,
+  dotPaused = false,
   availableUpdate,
   onOpenRoutines,
   onPickWorkspace,
@@ -81,11 +85,34 @@ export const TopBar: React.FC<TopBarProps> = ({
           type="button"
           onMouseDown={(e) => e.preventDefault()}
           onClick={onOpenRoutines}
-          title="예약 작업"
-          aria-label="예약 작업"
-          className="size-8 rounded-lg flex items-center justify-center text-base-600 hover:bg-base-100/80 hover:text-base-900 dark:text-base-400 dark:hover:bg-base-850/80 dark:hover:text-base-100 transition-colors"
+          title={
+            dotPaused
+              ? 'Dot 일시 중지됨 (클릭하여 관리, Ctrl+Alt+U)'
+              : 'Dot 활동 및 예약 (Ctrl+Alt+U)'
+          }
+          aria-label={
+            unreadActivityCount > 0
+              ? `Dot 활동 및 예약 (새 활동 ${unreadActivityCount}건)`
+              : dotPaused
+                ? 'Dot 활동 및 예약 (일시 중지됨)'
+                : 'Dot 활동 및 예약'
+          }
+          className="relative size-8 rounded-lg flex items-center justify-center text-base-600 hover:bg-base-100/80 hover:text-base-900 dark:text-base-400 dark:hover:bg-base-850/80 dark:hover:text-base-100 transition-colors"
         >
           <CalendarCheck size={15.5} aria-hidden="true" />
+          {dotPaused ? (
+            <span
+              className="absolute top-1.5 right-1.5 size-2 rounded-full bg-amber-500 ring-2 ring-base-0 dark:ring-base-900"
+              aria-hidden="true"
+            />
+          ) : unreadActivityCount > 0 ? (
+            <span
+              className="absolute top-1 right-1 min-w-[14px] h-[14px] px-0.5 rounded-full bg-brand text-white text-[9px] font-semibold inline-flex items-center justify-center ring-2 ring-base-0 dark:ring-base-900 tabular"
+              aria-hidden="true"
+            >
+              {unreadActivityCount > 9 ? '9+' : unreadActivityCount}
+            </span>
+          ) : null}
         </button>
 
         <button

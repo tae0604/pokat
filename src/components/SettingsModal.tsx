@@ -1610,6 +1610,86 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </SettingRow>
                 </Section>
 
+                <Section title="Dot 프로액티브 및 알림">
+                  <SettingRow
+                    label="Dot 백그라운드 활동 일시 중지"
+                    description="켜면 예약 작업, 리마인더, 리소스 감지와 PC 활동 기록이 잠시 멈춥니다."
+                  >
+                    <OpenWebUISwitch
+                      checked={Boolean(draft.dotPaused)}
+                      label="Dot 백그라운드 활동 일시 중지"
+                      onChange={(v) => setDraft((p) => ({ ...p, dotPaused: v }))}
+                    />
+                  </SettingRow>
+
+                  <SettingRow
+                    label="데스크톱 완료 알림"
+                    description="긴 작업이나 예약 실행이 끝났을 때 Windows 알림을 띄웁니다."
+                  >
+                    <StyledSelect
+                      aria-label="데스크톱 완료 알림"
+                      className="min-w-[168px]"
+                      value={draft.notificationMode ?? 'background'}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          notificationMode: e.target.value as 'background' | 'always' | 'never',
+                        }))
+                      }
+                    >
+                      <option value="background">백그라운드일 때만 (추천)</option>
+                      <option value="always">항상 알림</option>
+                      <option value="never">알림 끄기</option>
+                    </StyledSelect>
+                  </SettingRow>
+
+                  <SettingRow
+                    label="로컬 PC 활동 기록"
+                    description="활성 앱과 창 제목 사용 시간을 내 PC에만 저장합니다 (비밀번호 및 시크릿 창 제외)."
+                  >
+                    <OpenWebUISwitch
+                      checked={draft.computerHistoryEnabled !== false}
+                      label="로컬 PC 활동 기록"
+                      onChange={(v) => setDraft((p) => ({ ...p, computerHistoryEnabled: v }))}
+                    />
+                  </SettingRow>
+
+                  <SettingRow
+                    label="PC 리소스 이상 선제 감지"
+                    description="메모리 92% 이상 또는 디스크 여유 공간 8GB 미만일 때 먼저 알려줍니다."
+                  >
+                    <OpenWebUISwitch
+                      checked={draft.proactiveHealthWatch !== false}
+                      label="PC 리소스 이상 선제 감지"
+                      onChange={(v) => setDraft((p) => ({ ...p, proactiveHealthWatch: v }))}
+                    />
+                  </SettingRow>
+
+                  <SettingRow
+                    label="매일 아침 데일리 브리핑"
+                    description="지정한 시각에 오늘 날씨, 뉴스, PC 상태를 자동으로 정리해줍니다."
+                  >
+                    <div className="flex items-center gap-2">
+                      {draft.proactiveDailyBriefing && (
+                        <input
+                          type="time"
+                          aria-label="아침 브리핑 시각"
+                          value={draft.proactiveBriefingTime ?? '09:00'}
+                          onChange={(e) =>
+                            setDraft((p) => ({ ...p, proactiveBriefingTime: e.target.value }))
+                          }
+                          className={`${INPUT_CLS} tabular`}
+                        />
+                      )}
+                      <OpenWebUISwitch
+                        checked={Boolean(draft.proactiveDailyBriefing)}
+                        label="매일 아침 데일리 브리핑"
+                        onChange={(v) => setDraft((p) => ({ ...p, proactiveDailyBriefing: v }))}
+                      />
+                    </div>
+                  </SettingRow>
+                </Section>
+
                 <Section title="비서 행동 지침">
                   <textarea
                     id="persona-textarea"

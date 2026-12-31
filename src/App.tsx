@@ -7,6 +7,7 @@ import {
   type ApprovalRequest,
   type ChatMessage,
   type ChatThread,
+  type DotActivityItem,
   type HardwareProfile,
   type LocalEngineStatus,
   type OllamaProgressEvent,
@@ -21,9 +22,9 @@ import {
 } from '../shared/types';
 import { runAgentTurn } from './agent/runner';
 import { ChatArea } from './components/ChatArea';
+import { DotActivityModal, type DotActivityTab } from './components/DotActivityModal';
 import { FirstRunSetup } from './components/FirstRunSetup';
 import { InspectorDrawer } from './components/InspectorDrawer';
-import { RoutinesModal } from './components/RoutinesModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
 
@@ -36,6 +37,8 @@ declare global {
     ) => void;
     __pokatSmokeCloseSettings?: () => void;
     __pokatSmokePreviewOnboarding?: (open: boolean) => void;
+    __pokatSmokePreviewActivity?: (tab?: DotActivityTab) => void;
+    __pokatSmokeSetDotPaused?: (paused: boolean) => void;
     __pokatSmokeSetTheme?: (theme: ThemeMode) => void;
   }
 }
@@ -93,6 +96,7 @@ export const App: React.FC = () => {
 
   const [threads, setThreads] = useState<ChatThread[]>([createMainThread()]);
   const [routines, setRoutines] = useState<PokatRoutine[]>([]);
+  const [activity, setActivity] = useState<DotActivityItem[]>([]);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorTab] = useState<'terminal' | 'screen' | 'files'>('screen');
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -103,6 +107,7 @@ export const App: React.FC = () => {
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [onboardingReopen, setOnboardingReopen] = useState(false);
   const [routinesOpen, setRoutinesOpen] = useState(false);
+  const [activityInitialTab, setActivityInitialTab] = useState<DotActivityTab>('activity');
   const [isMaximized, setIsMaximized] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
@@ -234,7 +239,13 @@ export const App: React.FC = () => {
     async (
       text: string,
       attachScreen: { base64: string; mimeType: string } | null,
-      overrides?: { enableTerminal?: boolean; enableComputerUse?: boolean },
+      overrides?: {
+        enableTerminal?: boolean;
+        enableComputerUse?: boolean;
+        source?: 'user' | 'schedule' | 'proactive';
+        sourceLabel?: string;
+        routineId?: string;
+      },
     ) => {
       const current =
         threadsRef.current.find((t) => t.id === MAIN_THREAD_ID) ??
@@ -243,12 +254,15 @@ export const App: React.FC = () => {
       const useTerminal = overrides?.enableTerminal ?? current.enableTerminal;
       const useComputerUse = overrides?.enableComputerUse ?? current.enableComputerUse;
       const useWebSearch = current.enableWebSearch !== false;
+      const turnStartedAt = Date.now();
 
       const userMsg: ChatMessage = {
-        id: `usr_${Date.now()}`,
+        id: `usr_${turnStartedAt}`,
         role: 'user',
         content: text,
-        createdAt: Date.now(),
+        createdAt: turnStartedAt,
+        source: overrides?.source ?? 'user',
+        sourceLabel: overrides?.sourceLabel,
         imageBase64: attachScreen?.base64,
         imageMimeType: attachScreen?.mimeType,
       };
@@ -259,7 +273,7 @@ export const App: React.FC = () => {
         id: MAIN_THREAD_ID,
         title: 'Pokat',
         messages: baseMessages,
-        updatedAt: Date.now(),
+        updatedAt: turnStartedAt,
       };
       persistThreads([nextThread], true);
 
@@ -298,6 +312,61 @@ export const App: React.FC = () => {
         } else {
           persistThreads(threadsRef.current, true);
         }
+
+        const lastAsst = [...result.messages]
+          .reverse()
+          .find((m) => m.role === 'assistant' && (m.content || m.errorText));
+        const ok = Boolean(lastAsst && !lastAsst.errorText && lastAsst.status !== 'error');
+        const summary = (lastAsst?.content || lastAsst?.errorText || '작업을 마쳤습니다.')
+          .replace(/\s+/g, ' ')
+          .slice(0, 140);
+
+        // Record scheduled / briefing results into Dot Activity feed and routine summary
+        if (overrides?.source === 'schedule' || overrides?.source === 'proactive') {
+          const kind = overrides.source === 'proactive' ? 'briefing' : 'schedule';
+          const title = overrides.sourceLabel || (kind === 'briefing' ? '아침 데일리 브리핑' : '예약 실행');
+          const nextAct = await window.pokat
+            .appendActivity({
+              kind,
+              title,
+              summary,
+              status: ok ? 'ok' : 'error',
+              read: false,
+              routineId: overrides.routineId,
+            })
+            .catch(() => null);
+          if (nextAct) setActivity(nextAct);
+
+          if (overrides.routineId) {
+            const curRoutines = await window.pokat.getRoutines().catch(() => []);
+            const target = curRoutines.find((r) => r.id === overrides.routineId);
+            if (target) {
+              await window.pokat
+                .upsertRoutine({
+                  ...target,
+                  lastStatus: ok ? 'ok' : 'error',
+                  lastSummary: summary.slice(0, 72),
+                })
+                .catch(() => {});
+            }
+          }
+        }
+
+        // Smart desktop notification policy (background / always / never)
+        const mode = settingsRef.current.notificationMode ?? 'background';
+        const isProactive = overrides?.source === 'schedule' || overrides?.source === 'proactive';
+        const elapsedMs = Date.now() - turnStartedAt;
+        if (mode !== 'never' && (isProactive || elapsedMs >= 4000)) {
+          const focused = await window.pokat.windowIsFocused().catch(() => true);
+          if (mode === 'always' || !focused) {
+            const toastTitle = overrides?.sourceLabel
+              ? `Pokat (${overrides.sourceLabel})`
+              : ok
+                ? 'Pokat 작업 완료'
+                : 'Pokat 작업 오류';
+            void window.pokat.sendNotification({ title: toastTitle, message: summary }).catch(() => {});
+          }
+        }
       } finally {
         persistThreads(threadsRef.current, true);
       }
@@ -308,11 +377,12 @@ export const App: React.FC = () => {
   useEffect(() => {
     let mounted = true;
     void (async () => {
-      const [loadedSettings, loadedThreads, loadedRoutines, isMax, hw, smoke] =
+      const [loadedSettings, loadedThreads, loadedRoutines, loadedActivity, isMax, hw, smoke] =
         await Promise.all([
           window.pokat.getSettings(),
           window.pokat.getThreads(),
           window.pokat.getRoutines(),
+          window.pokat.getActivity().catch(() => []),
           window.pokat.windowIsMaximized(),
           window.pokat.getHardwareProfile(),
           window.pokat.isSmokeMode(),
@@ -343,6 +413,7 @@ export const App: React.FC = () => {
       setSettings(effectiveSettings);
       setHardware(hw);
       setRoutines(loadedRoutines);
+      setActivity(Array.isArray(loadedActivity) ? loadedActivity : []);
       setIsMaximized(isMax);
 
       const unified = unifyMainThread(loadedThreads);
@@ -550,6 +621,25 @@ export const App: React.FC = () => {
       setOnboardingOpen(open);
     };
 
+    window.__pokatSmokePreviewActivity = (tab) => {
+      setSettingsOpen(false);
+      setActivityInitialTab(tab ?? 'activity');
+      setRoutinesOpen(true);
+    };
+
+    window.__pokatSmokeSetDotPaused = (paused: boolean) => {
+      setSettings((prev) => ({ ...prev, dotPaused: paused }));
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.altKey && (e.key === 'u' || e.key === 'U')) {
+        e.preventDefault();
+        setActivityInitialTab('activity');
+        setRoutinesOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
     const uProgress = window.pokat.onOllamaProgress((ev) => {
       setOllamaProgress(ev);
       if (ev.phase === 'ready' || ev.phase === 'cancelled' || ev.phase === 'error') {
@@ -582,15 +672,66 @@ export const App: React.FC = () => {
       setActionLogs((prev) => [...prev.slice(-80), entry]);
     });
     const uRoutine = window.pokat.onRoutineTrigger((rt) => {
-      if (isAgentBusyRef.current) return;
-      void handleSendInMain(`[예약: ${rt.name}] ${rt.prompt}`, null, {
+      if (isAgentBusyRef.current || settingsRef.current.dotPaused) return;
+      void handleSendInMain(rt.prompt, null, {
         enableTerminal: rt.enableTerminal ?? true,
         enableComputerUse: rt.enableComputerUse ?? false,
+        source: 'schedule',
+        sourceLabel: rt.name,
+        routineId: rt.id,
       });
+    });
+    const uRoutinesUpdated = window.pokat.onRoutinesUpdated((next) => {
+      if (Array.isArray(next)) setRoutines(next);
+    });
+    const uActivityUpdated = window.pokat.onActivityUpdated((items) => {
+      if (Array.isArray(items)) setActivity(items);
+    });
+    const uProactive = window.pokat.onProactiveEvent((ev) => {
+      if (settingsRef.current.dotPaused) return;
+      if (ev.kind === 'health') {
+        const current =
+          threadsRef.current.find((t) => t.id === MAIN_THREAD_ID) ??
+          threadsRef.current[0] ??
+          createMainThread();
+        const cardMsg: ChatMessage = {
+          id: `pro_${Date.now()}`,
+          role: 'assistant',
+          content: `**${ev.title}**\n\n${ev.message}`,
+          createdAt: ev.createdAt || Date.now(),
+          source: 'proactive',
+          sourceLabel: ev.title,
+          status: 'done',
+        };
+        persistThreads(
+          [{ ...current, id: MAIN_THREAD_ID, messages: [...current.messages, cardMsg], updatedAt: Date.now() }],
+          true,
+        );
+      } else if (ev.kind === 'briefing' && !isAgentBusyRef.current) {
+        void handleSendInMain(
+          ev.prompt || '오늘 날짜의 주요 뉴스, 날씨, 내 PC 상태를 간단히 정리해줘.',
+          null,
+          {
+            enableTerminal: true,
+            enableComputerUse: false,
+            source: 'proactive',
+            sourceLabel: ev.title,
+          },
+        );
+      }
+    });
+    const uDotPause = window.pokat.onDotPauseToggled((paused) => {
+      setSettings((prev) => ({ ...prev, dotPaused: paused }));
+    });
+    const uOpenAct = window.pokat.onOpenActivityRequested(() => {
+      setSettingsOpen(false);
+      setActivityInitialTab('activity');
+      setRoutinesOpen(true);
     });
 
     return () => {
       mounted = false;
+      window.removeEventListener('keydown', onKeyDown);
       if (saveThreadsTimerRef.current !== null) {
         window.clearTimeout(saveThreadsTimerRef.current);
         saveThreadsTimerRef.current = null;
@@ -601,6 +742,8 @@ export const App: React.FC = () => {
       delete window.__pokatSmokePreviewSettings;
       delete window.__pokatSmokeCloseSettings;
       delete window.__pokatSmokePreviewOnboarding;
+      delete window.__pokatSmokePreviewActivity;
+      delete window.__pokatSmokeSetDotPaused;
       delete window.__pokatSmokeSetTheme;
       uProgress();
       uUpdate();
@@ -609,8 +752,13 @@ export const App: React.FC = () => {
       uMax();
       uLog();
       uRoutine();
+      uRoutinesUpdated();
+      uActivityUpdated();
+      uProactive();
+      uDotPause();
+      uOpenAct();
     };
-  }, [handleSendInMain, refreshLocalEngine, refreshOllama, startBootstrap, startLocalBootstrap]);
+  }, [handleSendInMain, persistThreads, refreshLocalEngine, refreshOllama, startBootstrap, startLocalBootstrap]);
 
   const handleClearTimeline = () => {
     if (isAgentBusy) {
@@ -736,10 +884,15 @@ export const App: React.FC = () => {
           isMaximized={isMaximized}
           isAgentBusy={isAgentBusy}
           hasMessages={mainThread.messages.length > 0}
+          unreadActivityCount={activity.reduce((acc, item) => acc + (item.read ? 0 : 1), 0)}
+          dotPaused={Boolean(settings.dotPaused)}
           availableUpdate={
             !updateDismissed && updateInfo?.updateAvailable ? updateInfo.latestVersion : null
           }
-          onOpenRoutines={() => setRoutinesOpen(true)}
+          onOpenRoutines={() => {
+            setActivityInitialTab('activity');
+            setRoutinesOpen(true);
+          }}
           onPickWorkspace={async () => {
             const picked = await window.pokat.pickFolder();
             if (picked) void updateSettings({ ...settings, workspaceDir: picked });
@@ -772,6 +925,16 @@ export const App: React.FC = () => {
             enableTerminal={mainThread.enableTerminal}
             enableComputerUse={mainThread.enableComputerUse}
             enableWebSearch={mainThread.enableWebSearch !== false}
+            dotPaused={Boolean(settings.dotPaused)}
+            activeScheduleCount={routines.filter((r) => r.enabled).length}
+            unreadActivityCount={activity.reduce((acc, item) => acc + (item.read ? 0 : 1), 0)}
+            onToggleDotPaused={(paused) =>
+              void updateSettings({ ...settings, dotPaused: paused })
+            }
+            onOpenDotActivity={(tab) => {
+              setActivityInitialTab(tab ?? 'activity');
+              setRoutinesOpen(true);
+            }}
             onToggleTerminal={() => {
               persistThreads([
                 { ...mainThread, enableTerminal: !mainThread.enableTerminal },
@@ -982,18 +1145,47 @@ export const App: React.FC = () => {
         )}
 
       {routinesOpen && (
-        <RoutinesModal
+        <DotActivityModal
+          initialTab={activityInitialTab}
+          dotPaused={Boolean(settings.dotPaused)}
+          computerHistoryEnabled={settings.computerHistoryEnabled !== false}
+          activity={activity}
           routines={routines}
-          onSave={(next) => {
+          onToggleDotPaused={(paused) =>
+            void updateSettings({ ...settings, dotPaused: paused })
+          }
+          onToggleComputerHistory={(enabled) =>
+            void updateSettings({ ...settings, computerHistoryEnabled: enabled })
+          }
+          onMarkAllRead={() => {
+            void window.pokat
+              .markAllActivityRead()
+              .then((next) => setActivity(next))
+              .catch(() => {});
+          }}
+          onClearActivity={() => {
+            void window.pokat
+              .clearActivity()
+              .then(() => setActivity([]))
+              .catch(() => {});
+          }}
+          onSaveRoutines={(next) => {
             setRoutines(next);
             void window.pokat.saveRoutines(next);
           }}
-          onRunNow={(rt) => {
+          onRunRoutineNow={(rt) => {
             if (isAgentBusyRef.current) return;
-            void handleSendInMain(`[예약: ${rt.name}] ${rt.prompt}`, null, {
+            void handleSendInMain(rt.prompt, null, {
               enableTerminal: rt.enableTerminal ?? true,
               enableComputerUse: rt.enableComputerUse ?? false,
+              source: 'schedule',
+              sourceLabel: rt.name,
+              routineId: rt.id,
             });
+          }}
+          onAskSummary={(prompt) => {
+            if (isAgentBusyRef.current) return;
+            void handleSendInMain(prompt, null);
           }}
           onClose={() => setRoutinesOpen(false)}
         />

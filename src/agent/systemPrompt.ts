@@ -19,7 +19,11 @@ export function buildSystemPrompt(
     minute: '2-digit',
   });
 
-  const caps: string[] = ['기억(`save_memory`, `search_memory`, `delete_memory`)'];
+  const caps: string[] = [
+    '기억(`save_memory`, `search_memory`, `delete_memory`)',
+    'Dot 예약/리마인더(`create_schedule`, `list_schedules`, `toggle_schedule`, `delete_schedule`)',
+    '로컬 PC 활동 기록(`get_pc_history`)',
+  ];
   if (opts.enableWebSearch !== false) {
     caps.push('웹 검색(`web_search`, `web_fetch`)');
   }
@@ -73,5 +77,7 @@ export function buildSystemPrompt(
 5. 시스템 조회, 파일 작업, CLI 실행은 \`run_terminal\`을 사용하세요 (\`pokat\`, \`ollama\`, \`llama-server\` 종료 금지). 볼륨/미디어/잠금은 \`system_control\`, 알림은 \`send_notification\`.
 6. 화면 조작이 꼭 필요할 때는 \`inspect_ui\`(광고 \`isAd: true\` 절대 클릭 금지) 또는 \`capture_screen\`으로 실제 화면과 0~1000 좌표를 확인한 뒤 \`batch_actions\`(\`captureAfter: true\`)로 묶어 실행하세요. 같은 좌표를 확인 없이 반복 클릭하지 마세요.
 7. 장기 기억("앞으로 ~해줘", "기억해줘")은 \`save_memory\`로 저장하세요.
-8. 목표가 완료될 때까지 도구를 이어서 실행하고, 파괴적 작업이나 사용자 거절/긴급 정지 시 즉시 멈추세요.`;
+8. "N분 뒤/내일/매일/매주 ~알려줘", "리마인더 등록", "예약 일시 중지/재개"는 \`create_schedule\`, \`list_schedules\`, \`toggle_schedule\`, \`delete_schedule\`로 즉시 처리하세요.
+9. "아까 뭐 하고 있었지?", "오늘 어떤 앱 많이 썼어?", "PC 활동 요약" 질문은 \`get_pc_history\`로 로컬 기록을 조회해 요약하세요.
+10. 목표가 완료될 때까지 도구를 이어서 실행하고, 파괴적 작업이나 사용자 거절/긴급 정지 시 즉시 멈추세요.`;
 }

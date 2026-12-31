@@ -72,6 +72,12 @@ export interface PokatSettings {
   launchAtLogin?: boolean;
   autoCheckUpdates?: boolean;
   updateFeedUrl?: string;
+  dotPaused?: boolean;
+  notificationMode?: 'background' | 'always' | 'never';
+  computerHistoryEnabled?: boolean;
+  proactiveHealthWatch?: boolean;
+  proactiveDailyBriefing?: boolean;
+  proactiveBriefingTime?: string;
   remoteEnabled?: boolean;
   remoteAllowControl?: boolean;
   remotePort?: number;
@@ -215,6 +221,8 @@ export interface ChatMessage {
   role: 'user' | 'assistant' | 'tool';
   content: string;
   createdAt: number;
+  source?: 'user' | 'schedule' | 'proactive';
+  sourceLabel?: string;
   imageBase64?: string;
   imageMimeType?: string;
   toolCalls?: ToolCall[];
@@ -240,9 +248,11 @@ export interface ChatThread {
 }
 
 export interface RoutineSchedule {
-  kind: 'interval' | 'daily';
+  kind: 'once' | 'interval' | 'daily' | 'weekly';
+  runAt?: number;
   intervalMinutes?: number;
   dailyTime?: string;
+  daysOfWeek?: number[];
 }
 
 export interface PokatRoutine {
@@ -253,9 +263,55 @@ export interface PokatRoutine {
   schedule: RoutineSchedule;
   createdAt?: number;
   lastRunAt?: number;
+  lastStatus?: 'ok' | 'error';
+  lastSummary?: string;
+  runCount?: number;
+  notifyOnComplete?: boolean;
   useScreenCapture?: boolean;
   enableTerminal?: boolean;
   enableComputerUse?: boolean;
+}
+
+export interface DotActivityItem {
+  id: string;
+  kind: 'schedule' | 'reminder' | 'health' | 'briefing' | 'turn';
+  title: string;
+  summary: string;
+  createdAt: number;
+  read: boolean;
+  status: 'ok' | 'error' | 'info';
+  routineId?: string;
+}
+
+export interface PcHistoryEntry {
+  id: string;
+  appName: string;
+  windowTitle: string;
+  startedAt: number;
+  endedAt: number;
+  durationSec: number;
+}
+
+export interface PcAppUsage {
+  appName: string;
+  totalSec: number;
+  sessions: number;
+}
+
+export interface PcHistoryResult {
+  entries: PcHistoryEntry[];
+  topApps: PcAppUsage[];
+  totalTrackedSec: number;
+  enabled: boolean;
+}
+
+export interface ProactiveEventPayload {
+  kind: 'health' | 'briefing';
+  title: string;
+  prompt?: string;
+  message: string;
+  severity?: 'info' | 'warn';
+  createdAt: number;
 }
 
 export interface AgentStatusPayload {
@@ -407,7 +463,7 @@ export interface BrowserSearchResult {
 export interface ToolSchema {
   name: string;
   description: string;
-  group: 'terminal' | 'computer' | 'files' | 'memory' | 'web' | 'system';
+  group: 'terminal' | 'computer' | 'files' | 'memory' | 'web' | 'system' | 'dot';
   mutating: boolean;
   parameters: {
     type: 'object';
@@ -464,6 +520,7 @@ export interface PokatBridge {
   windowQuit: () => Promise<void>;
   windowShowMain: () => Promise<void>;
   windowIsMaximized: () => Promise<boolean>;
+  windowIsFocused: () => Promise<boolean>;
 
   getSettings: () => Promise<PokatSettings>;
   saveSettings: (settings: PokatSettings) => Promise<PokatSettings>;
@@ -471,6 +528,22 @@ export interface PokatBridge {
   saveThreads: (threads: ChatThread[]) => Promise<void>;
   getRoutines: () => Promise<PokatRoutine[]>;
   saveRoutines: (routines: PokatRoutine[]) => Promise<void>;
+  upsertRoutine: (routine: PokatRoutine) => Promise<PokatRoutine[]>;
+  toggleRoutine: (
+    idOrName: string,
+    enabled: boolean,
+  ) => Promise<{ ok: boolean; routine?: PokatRoutine; routines: PokatRoutine[] }>;
+  deleteRoutine: (
+    idOrName: string,
+  ) => Promise<{ ok: boolean; deleted?: string; routines: PokatRoutine[] }>;
+  getActivity: () => Promise<DotActivityItem[]>;
+  appendActivity: (
+    item: Omit<DotActivityItem, 'id' | 'createdAt' | 'read'> & { read?: boolean },
+  ) => Promise<DotActivityItem[]>;
+  markAllActivityRead: () => Promise<DotActivityItem[]>;
+  clearActivity: () => Promise<void>;
+  getPcHistory: (opts?: { hours?: number; query?: string }) => Promise<PcHistoryResult>;
+  clearPcHistory: () => Promise<void>;
   pickFolder: () => Promise<string | null>;
 
   getHardwareProfile: () => Promise<HardwareProfile>;
@@ -545,6 +618,11 @@ export interface PokatBridge {
   onEmergencyStop: (cb: () => void) => () => void;
   onAgentStatus: (cb: (status: AgentStatusPayload) => void) => () => void;
   onRoutineTrigger: (cb: (routine: PokatRoutine) => void) => () => void;
+  onRoutinesUpdated: (cb: (routines: PokatRoutine[]) => void) => () => void;
+  onActivityUpdated: (cb: (items: DotActivityItem[]) => void) => () => void;
+  onProactiveEvent: (cb: (ev: ProactiveEventPayload) => void) => () => void;
+  onDotPauseToggled: (cb: (paused: boolean) => void) => () => void;
+  onOpenActivityRequested: (cb: () => void) => () => void;
   onThemeChange: (cb: (theme: ThemeMode) => void) => () => void;
   onMainWindowMaximized: (cb: (isMax: boolean) => void) => () => void;
   onActionLog: (cb: (entry: { time: number; action: string; detail: string }) => void) => () => void;
@@ -666,6 +744,12 @@ export const DEFAULT_SETTINGS: PokatSettings = {
   launchAtLogin: false,
   autoCheckUpdates: true,
   updateFeedUrl: '',
+  dotPaused: false,
+  notificationMode: 'background',
+  computerHistoryEnabled: true,
+  proactiveHealthWatch: true,
+  proactiveDailyBriefing: false,
+  proactiveBriefingTime: '09:00',
   localStorageDir: '',
   ollamaStorageDir: '',
   approvalMode: 'smart',

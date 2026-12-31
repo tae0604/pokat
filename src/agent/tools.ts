@@ -480,6 +480,87 @@ export const POKAT_TOOLS: ToolSchema[] = [
       required: ['title', 'message'],
     },
   },
+  {
+    name: 'create_schedule',
+    description:
+      '대화에서 요청한 일회성 리마인더(once), 분 단위 반복(interval), 매일 예약(daily), 매주 요일별 예약(weekly)을 Dot 백그라운드 작업으로 등록합니다.',
+    group: 'dot',
+    mutating: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: '예약 또는 리마인더 이름 (예: 스트레칭 알림)' },
+        prompt: { type: 'string', description: '도달 시 실행하거나 안내할 작업 내용' },
+        kind: {
+          type: 'string',
+          enum: ['once', 'interval', 'daily', 'weekly'],
+          description: 'once(한 번 알림), interval(반복), daily(매일), weekly(매주)',
+        },
+        inMinutes: { type: 'number', description: 'kind=once일 때 몇 분 뒤에 알릴지 (예: 30)' },
+        intervalMinutes: { type: 'number', description: 'kind=interval일 때 반복 간격(분)' },
+        dailyTime: { type: 'string', description: 'HH:MM 24시간 형식 (once/daily/weekly)' },
+        daysOfWeek: {
+          type: 'array',
+          items: { type: 'number' },
+          description: 'kind=weekly일 때 요일 배열 (0=일, 1=월, 2=화, 3=수, 4=목, 5=금, 6=토)',
+        },
+        enableTerminal: { type: 'boolean', description: '터미널 도구 허용 여부 (기본 true)' },
+        enableComputerUse: { type: 'boolean', description: '화면 제어 허용 여부 (기본 false)' },
+      },
+      required: ['name', 'prompt', 'kind'],
+    },
+  },
+  {
+    name: 'list_schedules',
+    description: '등록된 모든 Dot 예약 작업 및 리마인더(활성/일시 중지 포함) 목록을 조회합니다.',
+    group: 'dot',
+    mutating: false,
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    name: 'toggle_schedule',
+    description: '등록된 예약/리마인더를 ID 또는 이름으로 일시 중지(enabled=false)하거나 재개(enabled=true)합니다.',
+    group: 'dot',
+    mutating: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        idOrName: { type: 'string', description: '예약 ID 또는 이름 키워드' },
+        enabled: { type: 'boolean', description: 'true면 재개, false면 일시 중지' },
+      },
+      required: ['idOrName', 'enabled'],
+    },
+  },
+  {
+    name: 'delete_schedule',
+    description: '등록된 예약/리마인더를 ID 또는 이름으로 삭제합니다.',
+    group: 'dot',
+    mutating: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        idOrName: { type: 'string', description: '삭제할 예약 ID 또는 이름 키워드' },
+      },
+      required: ['idOrName'],
+    },
+  },
+  {
+    name: 'get_pc_history',
+    description:
+      '옵트인으로 저장된 로컬 PC 활동 기록(사용 앱 순위, 최근 창 제목 타임라인)을 조회합니다. "아까 뭐 하고 있었지?", "오늘 어떤 앱 많이 썼어?" 질문에 사용하세요.',
+    group: 'dot',
+    mutating: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        hours: { type: 'number', description: '조회할 최근 시간 범위 (기본 24, 최대 168)' },
+        query: { type: 'string', description: '앱 이름 또는 창 제목 필터 키워드' },
+      },
+    },
+  },
 ];
 
 export function filterTools(opts: {
@@ -488,7 +569,7 @@ export function filterTools(opts: {
   enableWebSearch?: boolean;
 }): ToolSchema[] {
   return POKAT_TOOLS.filter((t) => {
-    if (t.group === 'memory') return true;
+    if (t.group === 'memory' || t.group === 'dot') return true;
     if (t.group === 'web') return opts.enableWebSearch !== false;
     if (t.group === 'system') return opts.enableComputerUse || opts.enableTerminal;
     if (t.group === 'terminal' || t.group === 'files') return opts.enableTerminal;
@@ -532,7 +613,7 @@ export function needsToolsForTurn(messages: ChatMessage[]): boolean {
 }
 
 const PC_OR_ACTION_RE =
-  /(?:열어|열기|실행|켜\s*줘|꺼\s*줘|닫아|종료|틀.{0,2}어|재생|클릭|드래그|스크롤|캡처|스크린샷|화면\s*보|화면\s*확인|볼륨|소리|음량|음소거|밝기|잠금|복사|붙여넣|삭제|지워|저장|설치|업데이트|창\s*목록|열린\s*창|터미널|powershell|\bcmd\b|systeminfo|nvidia-smi|tasklist|내\s*pc|내\s*컴퓨터|사양|그래픽카드|\bgpu\b|\bcpu\b|\bram\b|메모장|크롬|브레이브|엣지|파이어폭스|브라우저|유튜브|카톡|카카오톡|디스코드|스포티파이|멜론|스팀|엑셀|워드|파워포인트|기억해|앞으로\s*.{0,16}(?:해\s*줘|해라)|예약|루틴|알림\s*보내|만들어\s*줘|작성해\s*줘|수정해\s*줘|고쳐\s*줘|번역해\s*줘|요약해\s*줘|파이썬|자바스크립트|코드\s*(?:짜|작성|수정)|디버그|파일|폴더)/i;
+  /(?:열어|열기|실행|켜\s*줘|꺼\s*줘|닫아|종료|틀.{0,2}어|재생|클릭|드래그|스크롤|캡처|스크린샷|화면\s*보|화면\s*확인|볼륨|소리|음량|음소거|밝기|잠금|복사|붙여넣|삭제|지워|저장|설치|업데이트|창\s*목록|열린\s*창|터미널|powershell|\bcmd\b|systeminfo|nvidia-smi|tasklist|내\s*pc|내\s*컴퓨터|사양|그래픽카드|\bgpu\b|\bcpu\b|\bram\b|메모장|크롬|브레이브|엣지|파이어폭스|브라우저|유튜브|카톡|카카오톡|디스코드|스포티파이|멜론|스팀|엑셀|워드|파워포인트|기억해|앞으로\s*.{0,16}(?:해\s*줘|해라)|예약|루틴|리마인더|알림\s*(?:보내|설정|해\s*줘|맞춰)|알려\s*줘.*(?:분|시간|시|내일|매일|매주)|뭐\s*하고\s*있었|pc\s*활동|어떤\s*앱|사용\s*기록|일시\s*중지|재개|만들어\s*줘|작성해\s*줘|수정해\s*줘|고쳐\s*줘|번역해\s*줘|요약해\s*줘|파이썬|자바스크립트|코드\s*(?:짜|작성|수정)|디버그|파일|폴더)/i;
 
 const SELF_QUESTION_RE =
   /(?:^|\s)(?:너|넌|네가|니가|당신|포켓|pokat|pebble|페블)(?:은|는|이|가)?\s*.{0,16}(?:누구|뭐야|무슨\s*모델|어떤\s*모델|누가\s*만들|이름|정체|할\s*수\s*있)/i;

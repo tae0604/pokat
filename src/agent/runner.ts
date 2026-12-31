@@ -165,6 +165,22 @@ function describeToolAction(call: ToolCall): { title: string; detail: string } {
       return { title: '시스템 제어', detail: String(a.action ?? '') };
     case 'send_notification':
       return { title: '알림 전송', detail: String(a.title ?? '') };
+    case 'create_schedule':
+      return { title: '예약 등록', detail: `${String(a.name ?? '')} (${String(a.kind ?? '')})` };
+    case 'list_schedules':
+      return { title: '예약 목록 조회', detail: '등록된 Dot 예약 및 리마인더 확인' };
+    case 'toggle_schedule':
+      return {
+        title: a.enabled ? '예약 재개' : '예약 일시 중지',
+        detail: String(a.idOrName ?? ''),
+      };
+    case 'delete_schedule':
+      return { title: '예약 삭제', detail: String(a.idOrName ?? '') };
+    case 'get_pc_history':
+      return {
+        title: 'PC 활동 기록 조회',
+        detail: a.query ? `"${String(a.query)}"` : `최근 ${a.hours ?? 24}시간`,
+      };
     case 'batch_actions': {
       const list = Array.isArray(a.actions) ? a.actions : [];
       const summary = list
@@ -1534,7 +1550,7 @@ async function executeToolCall(
             doneSteps.push(`close(${titleContains})`);
             break;
           }
-          default:
+    default:
             break;
         }
       }
@@ -1565,6 +1581,157 @@ async function executeToolCall(
         imageMimeType: capMime,
         targetPoint: lastPoint,
         data: { steps: doneSteps, activeWindow },
+      };
+    }
+
+    case 'create_schedule': {
+      const name = String(a.name ?? '').trim();
+      const prompt = String(a.prompt ?? '').trim();
+      const kindRaw = String(a.kind ?? 'once').trim();
+      const kind =
+        kindRaw === 'interval' || kindRaw === 'daily' || kindRaw === 'weekly'
+          ? kindRaw
+          : 'once';
+      if (!name || !prompt) {
+        return {
+          callId,
+          name: tc.name,
+          ok: false,
+          summary: '예약 이름과 내용을 모두 입력해야 합니다.',
+          error: 'MISSING_FIELDS',
+        };
+      }
+      let schedule: {
+        kind: 'once' | 'interval' | 'daily' | 'weekly';
+        runAt?: number;
+        intervalMinutes?: number;
+        dailyTime?: string;
+        daysOfWeek?: number[];
+      };
+      let whenLabel = '';
+      if (kind === 'once') {
+        const inMin = Number(a.inMinutes);
+        const dtStr = typeof a.dailyTime === 'string' ? a.dailyTime.trim() : '';
+        if (Number.isFinite(inMin) && inMin > 0) {
+          const runAt = Date.now() + Math.max(1, Math.round(inMin)) * 60_000;
+          schedule = { kind: 'once', runAt };
+          const hm = new Date(runAt).toLocaleTimeString('ko-KR', {
+            hour: '2-digit',
+            minute: '2-digit',
+          });
+          whenLabel = `${Math.round(inMin)}분 뒤 (${hm})`;
+        } else if (/^\d{1,2}:\d{2}$/.test(dtStr)) {
+          const [hh, mm] = dtStr.split(':').map(Number);
+          const target = new Date();
+          target.setHours(hh, mm, 0, 0);
+          if (target.getTime() <= Date.now()) {
+            target.setDate(target.getDate() + 1);
+          }
+          schedule = { kind: 'once', runAt: target.getTime(), dailyTime: dtStr };
+          whenLabel = `${target.toLocaleString('ko-KR', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`;
+        } else {
+          const runAt = Date.now() + 30 * 60_000;
+          schedule = { kind: 'once', runAt };
+          whenLabel = '30분 뒤';
+        }
+      } else if (kind === 'interval') {
+        const mins = Math.max(1, Math.round(Number(a.intervalMinutes ?? 60)));
+        schedule = { kind: 'interval', intervalMinutes: mins };
+        whenLabel = `${mins}분마다`;
+      } else if (kind === 'weekly') {
+        const dt = typeof a.dailyTime === 'string' && a.dailyTime.trim() ? a.dailyTime.trim() : '09:00';
+        const rawDays = Array.isArray(a.daysOfWeek)
+          ? a.daysOfWeek.map((d) => Number(d)).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+          : [1];
+        const days = rawDays.length > 0 ? Array.from(new Set(rawDays)).sort() : [1];
+        const dayNames = ['일', '월', '화', '수', '목', '금', '토'];
+        schedule = { kind: 'weekly', dailyTime: dt, daysOfWeek: days };
+        whenLabel = `매주 ${days.map((d) => dayNames[d]).join(', ')} ${dt}`;
+      } else {
+        const dt = typeof a.dailyTime === 'string' && a.dailyTime.trim() ? a.dailyTime.trim() : '09:00';
+        schedule = { kind: 'daily', dailyTime: dt };
+        whenLabel = `매일 ${dt}`;
+      }
+      const routine = {
+        id: makeId('rt'),
+        name,
+        prompt,
+        enabled: true,
+        createdAt: Date.now(),
+        runCount: 0,
+        notifyOnComplete: true,
+        schedule,
+        enableTerminal: a.enableTerminal !== false,
+        enableComputerUse: Boolean(a.enableComputerUse),
+      };
+      const updated = await window.pokat.upsertRoutine(routine);
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `예약 등록됨: ${name} (${whenLabel})`,
+        data: { routine, totalCount: updated.length },
+      };
+    }
+
+    case 'list_schedules': {
+      const list = await window.pokat.getRoutines();
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `등록된 예약 ${list.length}건 확인함`,
+        data: { count: list.length, schedules: list },
+      };
+    }
+
+    case 'toggle_schedule': {
+      const idOrName = String(a.idOrName ?? '').trim();
+      const enabled = Boolean(a.enabled);
+      const res = await window.pokat.toggleRoutine(idOrName, enabled);
+      return {
+        callId,
+        name: tc.name,
+        ok: res.ok,
+        summary: res.ok
+          ? `${res.routine?.name ?? idOrName} ${enabled ? '재개됨' : '일시 중지됨'}`
+          : `"${idOrName}" 예약을 찾지 못했습니다.`,
+        data: res,
+      };
+    }
+
+    case 'delete_schedule': {
+      const idOrName = String(a.idOrName ?? '').trim();
+      const res = await window.pokat.deleteRoutine(idOrName);
+      return {
+        callId,
+        name: tc.name,
+        ok: res.ok,
+        summary: res.ok
+          ? `예약 삭제됨: ${res.deleted ?? idOrName}`
+          : `"${idOrName}" 예약을 찾지 못했습니다.`,
+        data: res,
+      };
+    }
+
+    case 'get_pc_history': {
+      const hours = typeof a.hours === 'number' ? a.hours : 24;
+      const query = typeof a.query === 'string' && a.query.trim() ? a.query.trim() : undefined;
+      const res = await window.pokat.getPcHistory({ hours, query });
+      const topSummary = res.topApps
+        .slice(0, 3)
+        .map((x) => `${x.appName} ${Math.max(1, Math.round(x.totalSec / 60))}분`)
+        .join(', ');
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: res.enabled
+          ? topSummary
+            ? `PC 활동 ${res.entries.length}건 조회 (${topSummary})`
+            : `최근 ${hours}시간 동안 기록된 PC 활동 없음`
+          : 'PC 활동 기록 기능이 꺼져 있습니다.',
+        data: { ...res },
       };
     }
 

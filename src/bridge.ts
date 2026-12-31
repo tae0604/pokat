@@ -2,14 +2,17 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type {
   AgentStatusPayload,
+  DotActivityItem,
   HardwareProfile,
   LLMDeltaEvent,
   LLMStageEvent,
   LocalEngineStatus,
   OllamaProgressEvent,
   OllamaStatus,
+  PcHistoryResult,
   PokatBridge,
   PokatRoutine,
+  ProactiveEventPayload,
   RemoteServerStatus,
   TerminalChunkEvent,
   ThemeMode,
@@ -40,6 +43,7 @@ export function installTauriBridge(): void {
     windowQuit: () => invoke('win_quit'),
     windowShowMain: () => invoke('win_show_main'),
     windowIsMaximized: () => invoke<boolean>('win_is_maximized'),
+    windowIsFocused: () => invoke<boolean>('win_is_focused'),
 
     getSettings: () => invoke('get_settings'),
     saveSettings: (settings) => invoke('save_settings', { settings }),
@@ -47,6 +51,28 @@ export function installTauriBridge(): void {
     saveThreads: (threads) => invoke('save_threads', { threads }),
     getRoutines: () => invoke('get_routines'),
     saveRoutines: (routines) => invoke('save_routines', { routines }),
+    upsertRoutine: (routine) => invoke<PokatRoutine[]>('upsert_routine_cmd', { routine }),
+    toggleRoutine: (idOrName, enabled) =>
+      invoke('toggle_routine_cmd', { idOrName, enabled }),
+    deleteRoutine: (idOrName) => invoke('delete_routine_cmd', { idOrName }),
+    getActivity: () => invoke<DotActivityItem[]>('get_activity_cmd'),
+    appendActivity: (item) =>
+      invoke<DotActivityItem[]>('append_activity_cmd', {
+        kind: item.kind,
+        title: item.title,
+        summary: item.summary,
+        status: item.status,
+        read: item.read ?? false,
+        routineId: item.routineId ?? null,
+      }),
+    markAllActivityRead: () => invoke<DotActivityItem[]>('mark_all_activity_read_cmd'),
+    clearActivity: () => invoke('clear_activity_cmd'),
+    getPcHistory: (opts) =>
+      invoke<PcHistoryResult>('get_pc_history_cmd', {
+        hours: opts?.hours ?? null,
+        query: opts?.query ?? null,
+      }),
+    clearPcHistory: () => invoke('clear_pc_history_cmd'),
     pickFolder: () => invoke('pick_folder'),
 
     getHardwareProfile: () => invoke<HardwareProfile>('get_hardware_profile_cmd'),
@@ -175,6 +201,11 @@ export function installTauriBridge(): void {
     onEmergencyStop: (cb) => subscribe<unknown>('pokat:emergency-stop', () => cb()),
     onAgentStatus: (cb) => subscribe<AgentStatusPayload>('pokat:agent-status', cb),
     onRoutineTrigger: (cb) => subscribe<PokatRoutine>('pokat:routine-trigger', cb),
+    onRoutinesUpdated: (cb) => subscribe<PokatRoutine[]>('pokat:routines-updated', cb),
+    onActivityUpdated: (cb) => subscribe<DotActivityItem[]>('pokat:activity-updated', cb),
+    onProactiveEvent: (cb) => subscribe<ProactiveEventPayload>('pokat:proactive-event', cb),
+    onDotPauseToggled: (cb) => subscribe<boolean>('pokat:dot-pause-toggled', cb),
+    onOpenActivityRequested: (cb) => subscribe<unknown>('pokat:open-activity', () => cb()),
     onThemeChange: (cb) => subscribe<ThemeMode>('pokat:theme-change', cb),
     onMainWindowMaximized: (cb: (isMax: boolean) => void) => subscribe<boolean>('pokat:main-maximized', cb),
     onActionLog: (cb) =>
