@@ -1,6 +1,6 @@
 [package]
 name = "pokat"
-version = "1.4.0"
+version = "1.4.1"
 description = "Pokat — Lightweight Windows local AI desktop assistant"
 authors = ["Pokat"]
 edition = "2021"

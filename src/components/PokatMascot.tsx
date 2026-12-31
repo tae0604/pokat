@@ -13,7 +13,7 @@ type MoodExpression =
   | 'approval';
 
 type PopPhase = 'none' | 'launching' | 'away' | 'returning';
-type IdleBehavior = 'none' | 'peek_left' | 'peek_right' | 'tilt' | 'hop';
+type IdleBehavior = 'none' | 'peek_left' | 'peek_right' | 'tilt' | 'hop' | 'cozy_stretch' | 'wiggle';
 
 interface PokatMascotProps {
   size?: number;
@@ -35,6 +35,31 @@ interface MascotSmokeInfo {
   posY: number;
   opacity: number;
   stretchMag: number;
+  armFlap: [number, number];
+  bendMag: number;
+  exprHappy: number;
+  lookX: number;
+  lookY: number;
+}
+
+interface MascotSmokePoseOpts {
+  rotY?: number;
+  rotX?: number;
+  rotZ?: number;
+  mood?: string;
+  pullX?: number;
+  pullY?: number;
+  armL?: number;
+  armR?: number;
+  bendX?: number;
+  bendY?: number;
+  breath?: number;
+  blink?: number;
+  scaleX?: number;
+  scaleY?: number;
+  lookX?: number;
+  lookY?: number;
+  pulsePhase?: number;
 }
 
 declare global {
@@ -46,6 +71,8 @@ declare global {
       pullX?: number,
       pullY?: number,
     ) => void;
+    __pokatSmokePose?: (opts: MascotSmokePoseOpts) => void;
+    __pokatSmokeStepSim?: (ms: number) => void;
     __pokatSmokeMascotInfo?: () => MascotSmokeInfo;
   }
 }
@@ -118,22 +145,38 @@ function parseMood(raw?: string): MoodExpression | null {
   }
 }
 
-function moodToInt(mood: MoodExpression): number {
-  switch (mood) {
-    case 'happy':
-      return 1;
-    case 'error':
-      return 2;
-    case 'sleepy':
-      return 3;
-    case 'pulling':
-      return 4;
-    case 'working':
-      return 5;
-    case 'approval':
-      return 6;
-    default:
-      return 0;
+function applyMoodTargets(
+  mood: MoodExpression,
+  p: {
+    exprHappy: number;
+    exprSleepy: number;
+    exprError: number;
+    exprSurprised: number;
+    exprWorking: number;
+    exprApproval: number;
+  },
+  blendRate = 1,
+): void {
+  const tHappy = mood === 'happy' ? 1 : 0;
+  const tSleepy = mood === 'sleepy' ? 1 : 0;
+  const tError = mood === 'error' ? 1 : 0;
+  const tSurp = mood === 'pulling' ? 1 : 0;
+  const tWork = mood === 'working' ? 1 : 0;
+  const tApp = mood === 'approval' ? 1 : 0;
+  if (blendRate >= 1) {
+    p.exprHappy = tHappy;
+    p.exprSleepy = tSleepy;
+    p.exprError = tError;
+    p.exprSurprised = tSurp;
+    p.exprWorking = tWork;
+    p.exprApproval = tApp;
+  } else {
+    p.exprHappy += (tHappy - p.exprHappy) * blendRate;
+    p.exprSleepy += (tSleepy - p.exprSleepy) * blendRate;
+    p.exprError += (tError - p.exprError) * blendRate;
+    p.exprSurprised += (tSurp - p.exprSurprised) * blendRate;
+    p.exprWorking += (tWork - p.exprWorking) * blendRate;
+    p.exprApproval += (tApp - p.exprApproval) * blendRate;
   }
 }
 
@@ -146,6 +189,10 @@ function readIsDarkMode(): boolean {
 // ---------- Quaternion math ----------
 function quatIdentity(): Quat {
   return [0, 0, 0, 1];
+}
+
+function quatConj(q: Quat): Quat {
+  return [-q[0], -q[1], -q[2], q[3]];
 }
 
 function quatNormalize(q: Quat): Quat {
@@ -473,9 +520,12 @@ uniform float uFovScale;
 uniform mat3 uInvRotMat;
 uniform vec2 uPullStretch;
 uniform vec2 uSquash;
+uniform vec2 uBend;
+uniform vec2 uArmFlap;
+uniform float uBreath;
 uniform vec2 uLook;
-uniform float uBlink;
-uniform int uMood;
+uniform vec4 uExprA;
+uniform vec4 uExprB;
 uniform float uIsDark;
 uniform float uOpacity;
 
@@ -523,22 +573,32 @@ float sampleEyeSdf(vec2 pxy) {
 }
 
 float sdBody(vec3 p) {
-  vec2 f = sampleField(p.xy);
+  float armMask = smoothstep(0.36, 0.68, abs(p.x));
+  float armShift = (p.x < 0.0) ? uArmFlap.x : uArmFlap.y;
+  vec2 pSample = vec2(p.x, p.y - armShift * armMask);
+  vec2 f = sampleField(pSample);
   float d2 = f.x;
   float dome = f.y;
   float r = 0.16;
   float k = 0.045;
   float rEff = 0.5 * (r + sqrt(r * r + k * k));
-  float zScale = 1.00 + 0.48 * dome;
+  float zScale = 1.00 + (0.48 + uBreath * 0.06) * dome;
   float u = d2 + r;
   float qx = 0.5 * (u + sqrt(u * u + k * k));
   float qz = p.z / zScale;
-  return (length(vec2(qx, qz)) - rEff) * 0.60;
+  return (length(vec2(qx, qz)) - rEff) * 0.58;
 }
 
 vec3 deformPoint(vec3 pView) {
+  vec3 q = pView;
+  // Gentle velocity/turn shear bend so the plush silhouette drags organically
+  q.x -= uBend.x * (q.y * 0.55 + q.y * q.y * 0.30);
+  // Bottom-heavy marshmallow squash flare on landing/compression
+  float belly = clamp(0.30 - q.y, 0.0, 1.0);
+  q.x /= (1.0 + uBend.y * belly * 0.24);
+
   float volZ = sqrt(max(0.25, uSquash.x * uSquash.y));
-  vec3 q = vec3(pView.x / uSquash.x, pView.y / uSquash.y, pView.z * volZ);
+  q = vec3(q.x / uSquash.x, q.y / uSquash.y, q.z * volZ);
   float s = length(uPullStretch);
   if (s > 0.0005) {
     vec2 dir = uPullStretch / s;
@@ -554,8 +614,11 @@ vec3 deformPoint(vec3 pView) {
 }
 
 float mapScene(vec3 pView) {
-  float s = length(uPullStretch);
-  float scaleSafety = (s > 0.0005) ? 0.85 : 1.0;
+  bool deforming =
+    length(uPullStretch) > 0.0005 ||
+    length(uBend) > 0.01 ||
+    length(uArmFlap) > 0.005;
+  float scaleSafety = deforming ? 0.84 : 1.0;
   return sdBody(deformPoint(pView)) * scaleSafety;
 }
 
@@ -707,48 +770,64 @@ void main() {
     float aa = max(pixelRadius * hitT * 1.10, 0.0042);
     vec3 eyeCol = vec3(0.067, 0.094, 0.153);
 
-    if (uMood == 1) {
-      // Soft blush ellipses aligned to Pokat head tilt
-      vec2 blL = (pl - vec2(-0.135, -0.115)) / vec2(0.088, 0.048);
-      vec2 blR = (pr - vec2(0.135, -0.115)) / vec2(0.088, 0.048);
-      float blush = max(smoothstep(1.0, 0.15, length(blL)), smoothstep(1.0, 0.15, length(blR)));
-      col = mix(col, vec3(1.0, 0.56, 0.69), blush * 0.24 * frontFade);
+    float wHappy = clamp(uExprA.x, 0.0, 1.0);
+    float wSleepy = clamp(uExprA.y, 0.0, 1.0);
+    float wError = clamp(uExprA.z, 0.0, 1.0);
+    float wSurp = clamp(uExprA.w, 0.0, 1.0);
+    float blink = clamp(uExprB.x, 0.0, 1.0);
+    float wWorking = clamp(uExprB.y, 0.0, 1.0);
+    float wApproval = clamp(uExprB.z, 0.0, 1.0);
 
-      float dL = sdSmileArc(pl - vec2(0.0, -0.026), 0.072, 0.056, 0.026);
-      float dR = sdSmileArc(pr - vec2(0.0, -0.026), 0.072, 0.056, 0.026);
-      float d = min(dL, dR);
-      float m = smoothstep(aa, -aa, d) * frontFade;
-      col = mix(col, eyeCol, m);
-    } else if (uMood == 2) {
-      float dL = sdEyeChevron(pl, 1.0, 0.056, 0.054, 0.024);
-      float dR = sdEyeChevron(pr, -1.0, 0.056, 0.054, 0.024);
-      float d = min(dL, dR);
-      float m = smoothstep(aa, -aa, d) * frontFade;
-      col = mix(col, eyeCol, m);
-    } else if (uMood == 3) {
-      float dL = sdSmileArc(pl - vec2(0.0, 0.022), 0.068, -0.036, 0.024);
-      float dR = sdSmileArc(pr - vec2(0.0, 0.022), 0.068, -0.036, 0.024);
-      float d = min(dL, dR);
-      float m = smoothstep(aa, -aa, d) * frontFade;
-      col = mix(col, eyeCol, m);
-    } else {
-      float eyeScale = (uMood == 4) ? 1.12 : ((uMood == 6) ? 1.08 : 1.0);
-      float blinkScale = (uMood == 0) ? max(0.12, mix(1.0, 0.14, uBlink)) : 1.0;
-      vec2 qSample = (qAligned.x < 0.0)
-        ? vec2(-0.1453, 0.0) + vec2(pl.x / eyeScale, pl.y / (eyeScale * blinkScale))
-        : vec2(0.1453, 0.0) + vec2(pr.x / eyeScale, pr.y / (eyeScale * blinkScale));
-      vec2 pSample = fromAligned * qSample;
-      float dEye = sampleEyeSdf(pSample) * eyeScale * blinkScale;
-      float m = smoothstep(aa, -aa, dEye) * frontFade;
-      col = mix(col, eyeCol, m);
+    // Soft rosy blush on happy, gentle fluster blush on error
+    vec2 blL = (pl - vec2(-0.135, -0.115)) / vec2(0.088, 0.048);
+    vec2 blR = (pr - vec2(0.135, -0.115)) / vec2(0.088, 0.048);
+    float blush = max(smoothstep(1.0, 0.15, length(blL)), smoothstep(1.0, 0.15, length(blR)));
+    float blushAmt = clamp(wHappy * 0.25 + wError * 0.14, 0.0, 0.30) * blush * frontFade;
+    vec3 blushCol = mix(vec3(1.0, 0.56, 0.69), vec3(1.0, 0.44, 0.48), clamp(wError, 0.0, 1.0));
+    col = mix(col, blushCol, blushAmt);
 
-      // Pure solid SVG eyes for normal/pulling/approval; subtle blue dot only while working
-      if (uMood == 5) {
-        vec2 dotOff = vec2(-0.004, 0.028);
-        float dDot = min(length(pl - dotOff), length(pr - dotOff));
-        float g = smoothstep(0.015 + aa * 0.5, 0.015 - aa * 0.5, dDot) * frontFade * m;
-        col = mix(col, vec3(0.231, 0.510, 0.965), g * 0.85);
-      }
+    // Base exact SVG eye with smooth asymmetric upper-lid blink & dilation
+    float eyeScaleX = (1.0 + 0.08 * wSurp + 0.05 * wApproval) * (1.0 + 0.09 * blink);
+    float eyeScaleY = (1.0 + 0.14 * wSurp + 0.07 * wApproval) * max(0.11, mix(1.0, 0.13, blink));
+    float blinkShiftY = blink * -0.018;
+    vec2 qSample = (qAligned.x < 0.0)
+      ? vec2(-0.1453, 0.0) + vec2(pl.x / eyeScaleX, (pl.y - blinkShiftY) / eyeScaleY)
+      : vec2(0.1453, 0.0) + vec2(pr.x / eyeScaleX, (pr.y - blinkShiftY) / eyeScaleY);
+    vec2 pSample = fromAligned * qSample;
+    float dEye = sampleEyeSdf(pSample) * min(eyeScaleX, eyeScaleY);
+    float mNormal = smoothstep(aa, -aa, dEye);
+
+    // Continuous special-expression eye masks
+    float dHappy = min(
+      sdSmileArc(pl - vec2(0.0, -0.026 + (1.0 - wHappy) * -0.016), 0.072, 0.056 * mix(0.30, 1.0, wHappy), 0.026),
+      sdSmileArc(pr - vec2(0.0, -0.026 + (1.0 - wHappy) * -0.016), 0.072, 0.056 * mix(0.30, 1.0, wHappy), 0.026)
+    );
+    float mHappy = smoothstep(aa, -aa, dHappy);
+
+    float dSleepy = min(
+      sdSmileArc(pl - vec2(0.0, 0.022), 0.068, -0.036 * mix(0.25, 1.0, wSleepy), 0.024),
+      sdSmileArc(pr - vec2(0.0, 0.022), 0.068, -0.036 * mix(0.25, 1.0, wSleepy), 0.024)
+    );
+    float mSleepy = smoothstep(aa, -aa, dSleepy);
+
+    float dError = min(
+      sdEyeChevron(pl, 1.0, 0.056, 0.054, 0.024),
+      sdEyeChevron(pr, -1.0, 0.056, 0.054, 0.024)
+    );
+    float mError = smoothstep(aa, -aa, dError);
+
+    float specialW = clamp(wHappy + wSleepy + wError, 0.0, 1.0);
+    float specialMask = (mHappy * wHappy + mSleepy * wSleepy + mError * wError) / max(specialW, 1e-4);
+    float m = mix(mNormal, specialMask, smoothstep(0.05, 0.95, specialW)) * frontFade;
+    col = mix(col, eyeCol, m);
+
+    // Subtle pulsing blue focus glint while actively working / streaming
+    if (wWorking > 0.01) {
+      vec2 dotOff = vec2(-0.004, 0.028);
+      float dDot = min(length(pl - dotOff), length(pr - dotOff));
+      float pulse = 0.62 + 0.38 * sin(uExprB.w);
+      float g = smoothstep(0.015 + aa * 0.5, 0.015 - aa * 0.5, dDot) * frontFade * m;
+      col = mix(col, vec3(0.231, 0.510, 0.965), g * 0.88 * pulse * wWorking * (1.0 - specialW));
     }
   }
 
@@ -770,9 +849,12 @@ interface GlBundle {
   uInvRotMat: WebGLUniformLocation | null;
   uPullStretch: WebGLUniformLocation | null;
   uSquash: WebGLUniformLocation | null;
+  uBend: WebGLUniformLocation | null;
+  uArmFlap: WebGLUniformLocation | null;
+  uBreath: WebGLUniformLocation | null;
   uLook: WebGLUniformLocation | null;
-  uBlink: WebGLUniformLocation | null;
-  uMood: WebGLUniformLocation | null;
+  uExprA: WebGLUniformLocation | null;
+  uExprB: WebGLUniformLocation | null;
   uIsDark: WebGLUniformLocation | null;
   uOpacity: WebGLUniformLocation | null;
   uSdfTex: WebGLUniformLocation | null;
@@ -936,9 +1018,12 @@ function initWebGlBundle(canvas: HTMLCanvasElement): GlBundle | null {
     uInvRotMat: gl.getUniformLocation(program, 'uInvRotMat'),
     uPullStretch: gl.getUniformLocation(program, 'uPullStretch'),
     uSquash: gl.getUniformLocation(program, 'uSquash'),
+    uBend: gl.getUniformLocation(program, 'uBend'),
+    uArmFlap: gl.getUniformLocation(program, 'uArmFlap'),
+    uBreath: gl.getUniformLocation(program, 'uBreath'),
     uLook: gl.getUniformLocation(program, 'uLook'),
-    uBlink: gl.getUniformLocation(program, 'uBlink'),
-    uMood: gl.getUniformLocation(program, 'uMood'),
+    uExprA: gl.getUniformLocation(program, 'uExprA'),
+    uExprB: gl.getUniformLocation(program, 'uExprB'),
     uIsDark: gl.getUniformLocation(program, 'uIsDark'),
     uOpacity: gl.getUniformLocation(program, 'uOpacity'),
     uSdfTex: gl.getUniformLocation(program, 'uSdfTex'),
@@ -1019,6 +1104,22 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     scaleY: 1,
     velScaleX: 0,
     velScaleY: 0,
+    bendX: 0,
+    bendY: 0,
+    velBendX: 0,
+    velBendY: 0,
+    armL: 0,
+    armR: 0,
+    velArmL: 0,
+    velArmR: 0,
+    breath: 0,
+    exprHappy: 0,
+    exprSleepy: 0,
+    exprError: 0,
+    exprSurprised: 0,
+    exprWorking: 0,
+    exprApproval: 0,
+    pulsePhase: 0,
     popPhase: 'none' as PopPhase,
     popElapsed: 0,
     popScale: 1,
@@ -1030,6 +1131,8 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     launchStartQuat: quatIdentity() as Quat,
     cursorLookX: 0,
     cursorLookY: 0,
+    targetLookX: 0,
+    targetLookY: 0,
     hoverTiltX: 0,
     hoverTiltY: 0,
     hovering: false,
@@ -1042,8 +1145,22 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     lastPointerY: 0,
     lastMoveAt: 0,
     blinkValue: 0,
-    blinkTimer: 3.4,
+    blinkTimer: 3.0,
     blinkPhase: 0,
+    doubleBlinkPending: false,
+    doubleBlinkGap: 0,
+    prevPosY: 0,
+    crouchTimer: 0,
+    crouchKind: 'none' as 'none' | 'tap' | 'double' | 'done',
+    crouchSide: 1,
+    waveTimer: 0,
+    petLastX: 0,
+    petLastDir: 0,
+    petReversals: 0,
+    petWindowStart: 0,
+    petCooldownUntil: 0,
+    thinkPoseIdx: 0,
+    thinkPoseTimer: 0,
     time: 0,
     idleBehavior: 'none' as IdleBehavior,
     idleBehaviorEnd: 0,
@@ -1081,16 +1198,27 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     }
 
     if (glowRef.current) {
-      glowRef.current.style.transform = `translate3d(${(p.posX * 0.88).toFixed(2)}px, ${(p.posY * 0.88).toFixed(2)}px, 0) scale(${(0.55 + 0.45 * p.popScale).toFixed(3)})`;
-      glowRef.current.style.opacity = (p.popOpacity * 0.85).toFixed(3);
+      const st = effectiveStateRef.current;
+      const breathGlow = 1 + p.breath * 0.055;
+      const activeBoost =
+        st === 'working' || st === 'streaming'
+          ? 0.09 * (0.5 + 0.5 * Math.sin(p.pulsePhase))
+          : st === 'thinking'
+            ? 0.06 * (0.5 + 0.5 * Math.sin(p.time * 2.4))
+            : 0;
+      const gScale = (0.55 + 0.45 * p.popScale) * (breathGlow + activeBoost);
+      const baseOp = isActiveState(st) ? 0.9 : 0.72;
+      glowRef.current.style.transform = `translate3d(${(p.posX * 0.88).toFixed(2)}px, ${(p.posY * 0.88).toFixed(2)}px, 0) scale(${gScale.toFixed(3)})`;
+      glowRef.current.style.opacity = clamp(p.popOpacity * (baseOp + activeBoost * 0.8), 0, 1).toFixed(3);
     }
 
     if (shadowRef.current) {
       const lift = clamp(-p.posY, -10, 42);
       const distFade = clamp(1 - Math.hypot(p.posX, p.posY) / 140, 0.15, 1);
-      const sx = clamp(1 - lift / 120, 0.56, 1.12);
+      const sx = clamp((1 - lift / 115) * (0.88 + 0.12 * p.scaleX), 0.52, 1.18);
+      const sy = clamp(1 - lift / 160, 0.65, 1.08);
       const op = clamp((0.92 - lift / 64) * distFade * p.popOpacity, 0, 1);
-      shadowRef.current.style.transform = `translateX(calc(-50% + ${(p.posX * 0.55).toFixed(1)}px)) scaleX(${sx.toFixed(2)})`;
+      shadowRef.current.style.transform = `translateX(calc(-50% + ${(p.posX * 0.55).toFixed(1)}px)) scale(${sx.toFixed(2)}, ${sy.toFixed(2)})`;
       shadowRef.current.style.opacity = op.toFixed(2);
     }
 
@@ -1117,8 +1245,11 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     const st = effectiveStateRef.current;
     if (!p.frozen) {
       if (st === 'thinking') {
-        lx = Math.sin(p.time * 1.9) * 0.044;
-        ly = 0.036 + Math.cos(p.time * 1.1) * 0.008;
+        const pose = p.thinkPoseIdx % 3;
+        const tgx = pose === 0 ? -0.042 : pose === 1 ? 0.044 : 0.0;
+        const tgy = pose === 0 ? 0.032 : pose === 1 ? 0.028 : 0.038;
+        lx = tgx + Math.sin(p.time * 1.3) * 0.006;
+        ly = tgy + Math.cos(p.time * 1.1) * 0.004;
       } else if (st === 'working') {
         lx = Math.sin(p.time * 4.2) * 0.032;
         ly = Math.cos(p.time * 4.2) * 0.01;
@@ -1136,7 +1267,6 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     lx = clamp(lx, -0.052, 0.052);
     ly = clamp(ly, -0.046, 0.046);
 
-    const mood: MoodExpression = p.pullingMood ? 'pulling' : activeMoodRef.current;
     const invMat = invMatRef.current;
     quatToInvMat3(p.quat, invMat);
 
@@ -1152,9 +1282,24 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     gl.uniformMatrix3fv(bundle.uInvRotMat, false, invMat);
     gl.uniform2f(bundle.uPullStretch, p.stretchX, p.stretchY);
     gl.uniform2f(bundle.uSquash, p.scaleX, p.scaleY);
+    gl.uniform2f(bundle.uBend, clamp(p.bendX, -0.22, 0.22), clamp(p.bendY, -0.25, 0.35));
+    gl.uniform2f(bundle.uArmFlap, clamp(p.armL, -0.065, 0.065), clamp(p.armR, -0.065, 0.065));
+    gl.uniform1f(bundle.uBreath, clamp(p.breath, -1, 1));
     gl.uniform2f(bundle.uLook, lx, ly);
-    gl.uniform1f(bundle.uBlink, mood === 'normal' ? p.blinkValue : 0);
-    gl.uniform1i(bundle.uMood, moodToInt(mood));
+    gl.uniform4f(
+      bundle.uExprA,
+      clamp(p.exprHappy, 0, 1),
+      clamp(p.exprSleepy, 0, 1),
+      clamp(p.exprError, 0, 1),
+      clamp(p.exprSurprised, 0, 1),
+    );
+    gl.uniform4f(
+      bundle.uExprB,
+      clamp(p.blinkValue, 0, 1),
+      clamp(p.exprWorking, 0, 1),
+      clamp(p.exprApproval, 0, 1),
+      p.pulsePhase,
+    );
     gl.uniform1f(bundle.uIsDark, isDarkRef.current ? 1 : 0);
     gl.uniform1f(bundle.uOpacity, 1);
 
@@ -1163,48 +1308,71 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     gl.bindVertexArray(null);
   }, [canvasCssSize, size]);
 
-  const startLoop = useCallback(() => {
-    if (!interactive || webglFailed) return;
-    const p = physicsRef.current;
-    if (p.rafId !== null || p.frozen) return;
-    p.lastFrameAt = performance.now();
-
-    const tick = (now: number) => {
-      p.rafId = null;
-      if (p.frozen) {
-        renderFrame();
-        return;
-      }
-
-      const rawDt = (now - p.lastFrameAt) / 1000;
-      p.lastFrameAt = now;
-      const dt = Math.min(0.032, Math.max(0.001, rawDt));
+  const stepPhysics = useCallback(
+    (dt: number, now: number) => {
+      const p = physicsRef.current;
       p.time += dt;
+      p.pulsePhase += dt * 4.8;
 
       const st = effectiveStateRef.current;
       const reduced = reducedMotionRef.current;
 
-      // Smooth blink animation when normal
-      if ((animateIdle || float) && activeMoodRef.current === 'normal' && !p.pullingMood && !reduced) {
+      // Smooth cursor eye tracking (eyes lead, head follows in 3D below)
+      const lookAlpha = 1 - Math.exp(-16 * dt);
+      p.cursorLookX += (p.targetLookX - p.cursorLookX) * lookAlpha;
+      p.cursorLookY += (p.targetLookY - p.cursorLookY) * lookAlpha;
+
+      // Continuous expression weight smoothing (zero hard cuts)
+      const targetMood: MoodExpression = p.pullingMood ? 'pulling' : activeMoodRef.current;
+      applyMoodTargets(targetMood, p, reduced ? 1 : 1 - Math.exp(-12 * dt));
+
+      // Layered organic breathing
+      const breathFreq = st === 'loading_model' ? 0.92 : st === 'working' ? 2.15 : 1.55;
+      p.breath = reduced
+        ? 0
+        : 0.65 * Math.sin(p.time * breathFreq) + 0.35 * Math.sin(p.time * (breathFreq * 0.52) + 1.1);
+
+      // Asymmetrical natural blink (fast close, brief hold, soft open + ~22% double-blink)
+      const canBlink = (animateIdle || float) && targetMood === 'normal' && !p.pullingMood && !reduced;
+      if (canBlink) {
         if (p.blinkPhase === 0) {
-          p.blinkTimer -= dt;
-          if (p.blinkTimer <= 0) {
-            p.blinkPhase = 0.001;
+          if (p.doubleBlinkPending) {
+            p.doubleBlinkGap -= dt;
+            if (p.doubleBlinkGap <= 0) {
+              p.doubleBlinkPending = false;
+              p.blinkPhase = 0.001;
+            }
+          } else {
+            p.blinkTimer -= dt;
+            if (p.blinkTimer <= 0) {
+              p.blinkPhase = 0.001;
+            }
           }
         } else {
           p.blinkPhase += dt;
-          const dur = 0.16;
-          if (p.blinkPhase >= dur) {
+          if (p.blinkPhase < 0.055) {
+            const u = p.blinkPhase / 0.055;
+            p.blinkValue = u * u * u;
+          } else if (p.blinkPhase < 0.075) {
+            p.blinkValue = 1;
+          } else if (p.blinkPhase < 0.175) {
+            const u = (p.blinkPhase - 0.075) / 0.1;
+            p.blinkValue = 1 - (1 - (1 - u) * (1 - u));
+          } else {
             p.blinkPhase = 0;
             p.blinkValue = 0;
-            p.blinkTimer = 3.2 + Math.random() * 2.8;
-          } else {
-            p.blinkValue = Math.sin((p.blinkPhase / dur) * Math.PI);
+            if (Math.random() < 0.22 && !p.doubleBlinkPending) {
+              p.doubleBlinkPending = true;
+              p.doubleBlinkGap = 0.13;
+            } else {
+              p.blinkTimer = 2.8 + Math.random() * 2.9;
+            }
           }
         }
       } else {
         p.blinkValue = 0;
         p.blinkPhase = 0;
+        p.doubleBlinkPending = false;
       }
 
       // Clear expired idle micro-behavior
@@ -1212,7 +1380,22 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
         p.idleBehavior = 'none';
       }
 
-      // Handle Gemini-style pull-away launch & smooth return state machine
+      // Thinking pose phrasing (purposeful ponder poses, not a sine pendulum)
+      if (st === 'thinking') {
+        p.thinkPoseTimer -= dt;
+        if (p.thinkPoseTimer <= 0) {
+          p.thinkPoseIdx = (p.thinkPoseIdx + 1) % 3;
+          p.thinkPoseTimer = 2.3 + Math.random() * 0.8;
+        }
+      } else {
+        p.thinkPoseTimer = 0.2;
+      }
+
+      if (p.waveTimer > 0) {
+        p.waveTimer = Math.max(0, p.waveTimer - dt);
+      }
+
+      // Pull-away launch & elastic return state machine
       if (p.popPhase !== 'none') {
         p.popElapsed += dt;
         if (p.popPhase === 'launching') {
@@ -1240,14 +1423,20 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
             p.velPosY = 0;
             p.velStretchX = 0;
             p.velStretchY = 0;
+            p.bendX = 0;
+            p.bendY = 0;
+            p.velBendX = 0;
+            p.velBendY = 0;
+            p.armL = 0;
+            p.armR = 0;
+            p.velArmL = 0;
+            p.velArmR = 0;
             p.omegaX = 0;
             p.omegaY = 0;
             p.omegaZ = 0;
             p.pullingMood = false;
             p.quat = quatFromEulerYXZ(0.45, -0.22, 0.14);
           }
-          renderFrame();
-          p.rafId = window.requestAnimationFrame(tick);
           return;
         }
 
@@ -1263,11 +1452,12 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
             p.popScale = 0.52;
             p.scaleX = 1.06;
             p.scaleY = 0.94;
+            p.armL = 0.045;
+            p.armR = 0.045;
+            p.waveTimer = 0.95;
             p.quat = quatFromEulerYXZ(-0.95, 0.24, 0.1);
-            flashMood('happy', 780);
+            flashMood('happy', 850);
           }
-          renderFrame();
-          p.rafId = window.requestAnimationFrame(tick);
           return;
         }
 
@@ -1275,14 +1465,14 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
           const t = clamp(p.popElapsed / 0.56, 0, 1);
           const fadeT = clamp(p.popElapsed / 0.18, 0, 1);
           p.popOpacity = fadeT;
-          // Smooth damped elastic pop-in: 0.52 -> ~1.07 -> 1.0
-          const spring =
-            1 - Math.exp(-7.4 * t) * Math.cos(t * Math.PI * 2.15);
+          const spring = 1 - Math.exp(-7.4 * t) * Math.cos(t * Math.PI * 2.15);
           p.popScale = 0.52 + 0.48 * spring;
           p.posY += (0 - p.posY) * Math.min(1, dt * 11);
           p.quat = quatSlerp(p.quat, quatIdentity(), 1 - Math.exp(-7.2 * dt));
           p.scaleX += (1 - p.scaleX) * Math.min(1, dt * 10);
           p.scaleY += (1 - p.scaleY) * Math.min(1, dt * 10);
+          p.armL += (Math.sin(p.time * 14) * 0.04 - p.armL) * Math.min(1, dt * 10);
+          p.armR += (Math.sin(p.time * 14 + 0.5) * 0.04 - p.armR) * Math.min(1, dt * 10);
 
           if (t >= 1) {
             p.popPhase = 'none';
@@ -1294,13 +1484,61 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
             p.scaleX = 1;
             p.scaleY = 1;
           }
-          renderFrame();
-          p.rafId = window.requestAnimationFrame(tick);
           return;
         }
       }
 
-      // Target orientation & posture
+      // 2-phase anticipation crouch before hops / celebrations
+      let crouchYaw = 0;
+      let crouchRoll = 0;
+      let crouchPosY = 0;
+      let crouchScaleX = 1;
+      let crouchScaleY = 1;
+      let crouchArmOffset = 0;
+      if (p.crouchTimer > 0) {
+        p.crouchTimer -= dt;
+        crouchPosY = 3.2;
+        crouchScaleX = 1.11;
+        crouchScaleY = 0.89;
+        crouchArmOffset = -0.042;
+        crouchRoll = -0.09 * p.crouchSide;
+        crouchYaw = -0.14 * p.crouchSide;
+        if (p.crouchTimer <= 0) {
+          const kind = p.crouchKind;
+          const side = p.crouchSide;
+          p.crouchKind = 'none';
+          if (kind === 'double') {
+            p.omegaY += 14.5 * side;
+            p.velPosY -= 220;
+            p.scaleX = 0.89;
+            p.scaleY = 1.13;
+            p.armL = 0.05;
+            p.armR = 0.05;
+            p.waveTimer = 1.15;
+            flashMood('happy', 1150);
+          } else if (kind === 'done') {
+            p.omegaY += 11.5;
+            p.velPosY -= 195;
+            p.scaleX = 0.9;
+            p.scaleY = 1.12;
+            p.armL = 0.05;
+            p.armR = 0.05;
+            p.waveTimer = 1.3;
+          } else if (kind === 'tap') {
+            p.omegaZ += 2.6 * side;
+            p.omegaY += 3.8 * side;
+            p.velPosY -= 185;
+            p.scaleX = 0.91;
+            p.scaleY = 1.11;
+            p.armL = 0.042;
+            p.armR = 0.042;
+            p.waveTimer = 0.65;
+            flashMood('happy', 780);
+          }
+        }
+      }
+
+      // Expressive state choreography
       let targetYaw = 0;
       let targetPitch = 0;
       let targetRoll = 0;
@@ -1308,47 +1546,108 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
       let targetPosY = 0;
       let targetScaleX = 1;
       let targetScaleY = 1;
+      let targetArmL = 0;
+      let targetArmR = 0;
 
       if (!reduced) {
         if (st === 'loading_model') {
-          targetYaw += Math.sin(p.time * 1.2) * 0.2;
-          targetRoll = Math.sin(p.time * 0.9) * 0.06;
-          targetPosY = Math.sin(p.time * 1.4) * 2.5;
+          targetYaw += Math.sin(p.time * 0.72) * 0.14;
+          targetRoll = Math.sin(p.time * 0.62) * 0.07;
+          targetPosY = Math.sin(p.time * 0.92) * 2.2;
+          targetArmL = -0.014 + p.breath * 0.01;
+          targetArmR = -0.014 - p.breath * 0.008;
         } else if (st === 'thinking') {
-          targetYaw += Math.sin(p.time * 1.5) * 0.28;
-          targetPitch = -0.08 + Math.cos(p.time * 1.1) * 0.07;
-          targetRoll = Math.sin(p.time * 1.2) * 0.1;
-          targetPosY = Math.sin(p.time * 1.9) * 3.0;
+          const pose = p.thinkPoseIdx % 3;
+          targetYaw += pose === 0 ? -0.24 : pose === 1 ? 0.24 : 0.0;
+          targetPitch = pose === 2 ? -0.14 : -0.07;
+          targetRoll = pose === 0 ? 0.11 : pose === 1 ? -0.1 : 0.04;
+          targetPosY = Math.sin(p.time * 1.65) * 2.4;
+          targetArmL = pose === 0 ? 0.025 : -0.01;
+          targetArmR = pose === 1 ? 0.025 : -0.01;
         } else if (st === 'working') {
-          targetPitch = 0.14 + Math.sin(p.time * 5.2) * 0.06;
-          targetYaw += Math.sin(p.time * 3.1) * 0.16;
-          targetPosY = -Math.abs(Math.sin(p.time * 5.2)) * 4.2;
-          const sq = Math.sin(p.time * 5.2) * 0.035;
+          targetPitch = 0.13 + Math.sin(p.time * 5.2) * 0.055;
+          targetYaw += Math.sin(p.time * 2.8) * 0.14;
+          targetPosY = -Math.abs(Math.sin(p.time * 5.2)) * 3.8;
+          const sq = Math.sin(p.time * 5.2) * 0.032;
           targetScaleX = 1 + sq;
           targetScaleY = 1 - sq;
+          targetArmL = Math.sin(p.time * 5.2) * 0.028;
+          targetArmR = -Math.sin(p.time * 5.2) * 0.028;
         } else if (st === 'streaming') {
-          targetPitch = Math.sin(p.time * 5.4) * 0.1;
-          targetRoll = Math.sin(p.time * 2.8) * 0.05;
-          targetPosY = Math.sin(p.time * 5.4) * 1.6;
+          targetPitch = 0.06 + Math.sin(p.time * 5.6) * 0.085;
+          targetRoll = Math.sin(p.time * 2.7) * 0.048;
+          targetPosY = Math.sin(p.time * 5.6) * 1.8;
+          targetArmL = Math.sin(p.time * 5.6) * 0.018;
+          targetArmR = Math.sin(p.time * 5.6 + 0.8) * 0.018;
         } else if (st === 'approval') {
-          targetYaw += -0.22 + Math.sin(p.time * 1.8) * 0.06;
-          targetRoll = 0.11;
-          targetPosY = Math.sin(p.time * 2.2) * 2.2;
+          targetYaw += -0.2 + Math.sin(p.time * 1.6) * 0.06;
+          targetRoll = 0.12;
+          targetPosY = Math.sin(p.time * 2.0) * 2.0;
+          targetArmL = 0.02;
+          targetArmR = -0.012;
         } else if (st === 'error') {
           const elap = (now - p.errorStart) / 1000;
-          const env = Math.max(0, Math.exp(-elap * 3.4));
-          targetYaw += Math.sin(elap * 24) * 0.38 * env;
-          targetRoll = Math.sin(elap * 20) * 0.1 * env;
-          targetPitch = 0.1 * env;
-        } else if (float) {
-          targetPosY = Math.sin(p.time * 1.75) * 3.2;
-          targetRoll = Math.sin(p.time * 1.15) * 0.03;
+          const env = Math.max(0, Math.exp(-elap * 3.1));
+          const recoil = Math.max(0, Math.exp(-elap * 6.5));
+          targetYaw += Math.sin(elap * 24) * 0.36 * env;
+          targetRoll = Math.sin(elap * 20) * 0.11 * env;
+          targetPitch = 0.1 * env - 0.14 * recoil;
+          targetPosY = -2.2 * recoil;
+          targetArmL = -0.035 * env;
+          targetArmR = -0.035 * env;
+        } else {
+          // Living idle (subtle float on chat, richer float on home hero)
+          const floatAmp = float ? 3.4 : 1.5;
+          targetPosY = Math.sin(p.time * 1.55) * floatAmp + Math.sin(p.time * 0.78) * (floatAmp * 0.28);
+          targetRoll = Math.sin(p.time * 1.05) * (float ? 0.035 : 0.02);
+          targetArmL = p.breath * 0.011;
+          targetArmR = p.breath * 0.011;
         }
 
         if (st === 'idle' && p.idleBehavior !== 'none') {
-          if (p.idleBehavior === 'peek_left') targetYaw -= 0.34;
-          else if (p.idleBehavior === 'peek_right') targetYaw += 0.34;
-          else if (p.idleBehavior === 'tilt') targetRoll += 0.16;
+          if (p.idleBehavior === 'peek_left') {
+            targetYaw -= 0.34;
+            targetArmL = 0.028;
+          } else if (p.idleBehavior === 'peek_right') {
+            targetYaw += 0.34;
+            targetArmR = 0.028;
+          } else if (p.idleBehavior === 'tilt') {
+            targetRoll += 0.16;
+            targetArmL = -0.02;
+            targetArmR = 0.024;
+          } else if (p.idleBehavior === 'cozy_stretch') {
+            targetScaleX = 0.94;
+            targetScaleY = 1.06;
+            targetArmL = 0.042;
+            targetArmR = 0.042;
+            targetPosY -= 2.2;
+          } else if (p.idleBehavior === 'wiggle') {
+            targetRoll += Math.sin(p.time * 14) * 0.11;
+            targetArmL = Math.sin(p.time * 14) * 0.032;
+            targetArmR = -Math.sin(p.time * 14) * 0.032;
+          }
+        }
+
+        if (p.waveTimer > 0) {
+          const wEnv = Math.min(1, p.waveTimer * 2.2);
+          targetArmL += Math.sin(p.time * 14) * 0.048 * wEnv;
+          targetArmR += Math.sin(p.time * 14 + 0.55) * 0.048 * wEnv;
+        }
+
+        // Smooth 3D head follow-through toward cursor gaze
+        if (!p.dragging && st === 'idle' && p.idleBehavior === 'none') {
+          targetYaw += p.cursorLookX * 2.5;
+          targetPitch += -p.cursorLookY * 1.8;
+        }
+
+        if (p.crouchTimer > 0) {
+          targetYaw += crouchYaw;
+          targetRoll += crouchRoll;
+          targetPosY += crouchPosY;
+          targetScaleX *= crouchScaleX;
+          targetScaleY *= crouchScaleY;
+          targetArmL += crouchArmOffset;
+          targetArmR += crouchArmOffset;
         }
       }
 
@@ -1360,30 +1659,47 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
       const targetQuat = quatFromEulerYXZ(targetYaw, targetPitch, targetRoll);
 
       if (!p.dragging) {
-        // Silky inertial 3D tumbling momentum
+        // True 2nd-order quaternion spring-damper (lets high flick spins glide, then bounce into rest)
         const omegaMag = Math.hypot(p.omegaX, p.omegaY, p.omegaZ);
-        if (omegaMag > 0.04) {
-          const stepQuat = quatFromAxisAngle(p.omegaX, p.omegaY, p.omegaZ, omegaMag * dt);
-          p.quat = quatNormalize(quatMul(stepQuat, p.quat));
-          const damp = Math.exp(-2.3 * dt);
-          p.omegaX *= damp;
-          p.omegaY *= damp;
-          p.omegaZ *= damp;
+        let qErr = quatMul(targetQuat, quatConj(p.quat));
+        if (qErr[3] < 0) qErr = [-qErr[0], -qErr[1], -qErr[2], -qErr[3]];
+        const vLen = Math.hypot(qErr[0], qErr[1], qErr[2]);
+        if (vLen > 1e-5) {
+          const errAngle = 2 * Math.atan2(vLen, clamp(qErr[3], -1, 1));
+          const springScale = omegaMag > 4.0 ? 0.12 : omegaMag > 1.8 ? 0.48 : 1.0;
+          const kRot = (p.hovering ? 92 : 68) * springScale;
+          const invV = errAngle / vLen;
+          p.omegaX += qErr[0] * invV * kRot * dt;
+          p.omegaY += qErr[1] * invV * kRot * dt;
+          p.omegaZ += qErr[2] * invV * kRot * dt;
         }
+        const dampRot = omegaMag > 3.0 ? 2.4 : p.hovering ? 8.2 : 6.8;
+        const rotDecay = Math.exp(-dampRot * dt);
+        p.omegaX *= rotDecay;
+        p.omegaY *= rotDecay;
+        p.omegaZ *= rotDecay;
 
-        // Smooth spherical spring back to target orientation once momentum slows
-        if (omegaMag < 1.35) {
-          const settleRate = p.hovering ? 6.5 : 4.8;
-          p.quat = quatSlerp(p.quat, targetQuat, 1 - Math.exp(-settleRate * dt));
+        const nextOmegaMag = Math.hypot(p.omegaX, p.omegaY, p.omegaZ);
+        if (nextOmegaMag > 1e-4) {
+          const stepQuat = quatFromAxisAngle(p.omegaX, p.omegaY, p.omegaZ, nextOmegaMag * dt);
+          p.quat = quatNormalize(quatMul(stepQuat, p.quat));
         }
 
         // Elastic position spring back to resting anchor
-        const kPos = 210;
-        const dPos = 13.5;
+        const kPos = 215;
+        const dPos = 13.0;
         p.velPosX += ((targetPosX - p.posX) * kPos - p.velPosX * dPos) * dt;
         p.velPosY += ((targetPosY - p.posY) * kPos - p.velPosY * dPos) * dt;
+        p.prevPosY = p.posY;
         p.posX += p.velPosX * dt;
         p.posY += p.velPosY * dt;
+
+        // Marshmallow landing squash on downward return crossing
+        if (p.prevPosY < -1.5 && p.posY >= -1.5 && p.velPosY > 35 && !reduced) {
+          p.velScaleX += 2.6;
+          p.velScaleY -= 2.4;
+          p.velBendY += 4.0;
+        }
 
         // Elastic mochi stretch rebound
         const kStr = 240;
@@ -1394,8 +1710,8 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
         p.stretchY += p.velStretchY * dt;
 
         // Squash-and-stretch spring
-        const kSc = 220;
-        const dSc = 14.5;
+        const kSc = 225;
+        const dSc = 13.8;
         p.velScaleX += ((targetScaleX - p.scaleX) * kSc - p.velScaleX * dSc) * dt;
         p.velScaleY += ((targetScaleY - p.scaleY) * kSc - p.velScaleY * dSc) * dt;
         p.scaleX += p.velScaleX * dt;
@@ -1406,43 +1722,66 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
         p.scaleY += (0.97 - p.scaleY) * Math.min(1, dt * 16);
       }
 
+      // Velocity-driven soft-body bend & bottom-heavy marshmallow flare
+      const targetBendX = clamp(p.velPosX * 0.00055 - p.omegaY * 0.011, -0.18, 0.18);
+      const targetBendY = clamp((p.scaleX - p.scaleY) * 1.15, -0.22, 0.32);
+      const kBend = 185;
+      const dBend = 11.5;
+      p.velBendX += ((targetBendX - p.bendX) * kBend - p.velBendX * dBend) * dt;
+      p.velBendY += ((targetBendY - p.bendY) * kBend - p.velBendY * dBend) * dt;
+      p.bendX += p.velBendX * dt;
+      p.bendY += p.velBendY * dt;
+
+      // Independent inertial arm lag springs (arms trail upward/downward hops & body tilt)
+      const inertialArm = clamp(-p.velPosY * 0.00024, -0.048, 0.048);
+      const rollArm = clamp(p.omegaZ * 0.008, -0.025, 0.025);
+      const kArm = 195;
+      const dArm = 10.5;
+      p.velArmL += (((targetArmL + inertialArm - rollArm) - p.armL) * kArm - p.velArmL * dArm) * dt;
+      p.velArmR += (((targetArmR + inertialArm + rollArm) - p.armR) * kArm - p.velArmR * dArm) * dt;
+      p.armL = clamp(p.armL + p.velArmL * dt, -0.065, 0.065);
+      p.armR = clamp(p.armR + p.velArmR * dt, -0.065, 0.065);
+    },
+    [animateIdle, flashMood, float, size],
+  );
+
+  const startLoop = useCallback(() => {
+    if (!interactive || webglFailed) return;
+    const p = physicsRef.current;
+    if (p.rafId !== null || p.frozen || (typeof document !== 'undefined' && document.hidden)) return;
+    p.lastFrameAt = performance.now();
+
+    const tick = (now: number) => {
+      p.rafId = null;
+      if (p.frozen || (typeof document !== 'undefined' && document.hidden)) {
+        renderFrame();
+        return;
+      }
+
+      const rawDt = (now - p.lastFrameAt) / 1000;
+      p.lastFrameAt = now;
+      const dt = Math.min(0.032, Math.max(0.001, rawDt));
+
+      stepPhysics(dt, now);
       renderFrame();
 
-      // Auto-sleep check: pause rAF cleanly when settled (0% idle CPU/GPU)
-      const qDiff = quatAngle(p.quat, targetQuat);
-      const omegaLeft = Math.hypot(p.omegaX, p.omegaY, p.omegaZ);
-      const settled =
-        !p.dragging &&
-        !p.hovering &&
-        st === 'idle' &&
-        !float &&
-        p.idleBehavior === 'none' &&
-        p.blinkPhase === 0 &&
-        omegaLeft < 0.04 &&
-        qDiff < 0.004 &&
-        Math.abs(p.velPosX) < 0.25 &&
-        Math.abs(p.velPosY) < 0.25 &&
-        Math.abs(p.posX) < 0.2 &&
-        Math.abs(p.posY) < 0.2 &&
-        Math.abs(p.stretchX) < 0.002 &&
-        Math.abs(p.stretchY) < 0.002 &&
-        Math.abs(p.velStretchX) < 0.01 &&
-        Math.abs(p.velStretchY) < 0.01 &&
-        Math.abs(p.scaleX - 1) < 0.004 &&
-        Math.abs(p.scaleY - 1) < 0.004;
+      const st = effectiveStateRef.current;
+      const keepAlive =
+        !reducedMotionRef.current &&
+        (animateIdle ||
+          float ||
+          isActiveState(st) ||
+          p.dragging ||
+          p.hovering ||
+          p.popPhase !== 'none' ||
+          p.crouchTimer > 0 ||
+          p.waveTimer > 0 ||
+          p.blinkPhase > 0 ||
+          Math.hypot(p.omegaX, p.omegaY, p.omegaZ) > 0.03 ||
+          Math.hypot(p.velPosX, p.velPosY) > 0.2 ||
+          Math.hypot(p.cursorLookX - p.targetLookX, p.cursorLookY - p.targetLookY) > 0.001);
 
-      if (settled) {
-        p.quat = targetQuat;
-        p.omegaX = 0;
-        p.omegaY = 0;
-        p.omegaZ = 0;
-        p.posX = 0;
-        p.posY = 0;
-        p.stretchX = 0;
-        p.stretchY = 0;
-        p.scaleX = 1;
-        p.scaleY = 1;
-        renderFrame();
+      if (!keepAlive && reducedMotionRef.current) {
         return;
       }
 
@@ -1450,7 +1789,7 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     };
 
     p.rafId = window.requestAnimationFrame(tick);
-  }, [animateIdle, flashMood, float, interactive, renderFrame, size, webglFailed]);
+  }, [animateIdle, float, interactive, renderFrame, stepPhysics, webglFailed]);
 
   // Initialize WebGL2 context once when interactive
   useEffect(() => {
@@ -1489,10 +1828,23 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
       attributeFilter: ['class', 'data-theme'],
     });
 
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (physicsRef.current.rafId !== null) {
+          window.cancelAnimationFrame(physicsRef.current.rafId);
+          physicsRef.current.rafId = null;
+        }
+      } else {
+        startLoop();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     renderFrame();
     startLoop();
 
     return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
       observer.disconnect();
       canvas.removeEventListener('webglcontextlost', onContextLost);
       const p = physicsRef.current;
@@ -1513,13 +1865,12 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
       setJustFinished(true);
       if (interactive && !webglFailed && !reducedMotionRef.current) {
         const p = physicsRef.current;
-        p.omegaY += 10.5;
-        p.velPosY -= 155;
-        p.scaleX = 1.12;
-        p.scaleY = 0.88;
+        p.crouchTimer = 0.07;
+        p.crouchKind = 'done';
+        p.crouchSide = 1;
         startLoop();
       }
-      const timer = window.setTimeout(() => setJustFinished(false), 1050);
+      const timer = window.setTimeout(() => setJustFinished(false), 1250);
       return () => window.clearTimeout(timer);
     }
     if (state === 'error' && interactive && !webglFailed) {
@@ -1535,12 +1886,12 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     return undefined;
   }, [interactive, justFinished, renderFrame, startLoop, state, webglFailed]);
 
-  // Subtle idle micro-behaviors (no particles, just natural glance/tilt/hop)
+  // Subtle idle micro-behaviors (no particles, natural glance/tilt/hop/stretch/wiggle)
   useEffect(() => {
     if (!interactive || webglFailed || !animateIdle) return undefined;
     let timer: number | null = null;
     const schedule = () => {
-      const delay = 8500 + Math.round(Math.random() * 6500);
+      const delay = 6500 + Math.round(Math.random() * 3500);
       timer = window.setTimeout(() => {
         const p = physicsRef.current;
         if (
@@ -1549,16 +1900,24 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
           !p.hovering &&
           !p.frozen &&
           p.popPhase === 'none' &&
+          p.crouchTimer <= 0 &&
           !reducedMotionRef.current
         ) {
-          const choices: IdleBehavior[] = ['peek_left', 'peek_right', 'tilt', 'hop'];
+          const choices: IdleBehavior[] = [
+            'peek_left',
+            'peek_right',
+            'tilt',
+            'hop',
+            'cozy_stretch',
+            'wiggle',
+          ];
           const pick = choices[Math.floor(Math.random() * choices.length)];
           p.idleBehavior = pick;
-          p.idleBehaviorEnd = performance.now() + (pick === 'hop' ? 720 : 1900);
+          p.idleBehaviorEnd = performance.now() + (pick === 'hop' ? 760 : pick === 'wiggle' ? 920 : 1850);
           if (pick === 'hop') {
-            p.velPosY -= 115;
-            p.scaleX = 1.09;
-            p.scaleY = 0.91;
+            p.crouchTimer = 0.06;
+            p.crouchKind = 'tap';
+            p.crouchSide = Math.random() < 0.5 ? -1 : 1;
           }
           startLoop();
         }
@@ -1585,9 +1944,11 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     };
   }, []);
 
-  // Cursor eye-tracking
+  // Cursor eye-tracking (writes ONLY targets so rAF smoothly eases eyes + 3D head follow-through)
   useEffect(() => {
     if (!trackCursor) {
+      physicsRef.current.targetLookX = 0;
+      physicsRef.current.targetLookY = 0;
       physicsRef.current.cursorLookX = 0;
       physicsRef.current.cursorLookY = 0;
       if (eyeTrackRef.current) {
@@ -1617,13 +1978,11 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
       const ny = dist > 0 ? (dy / dist) * ratio : 0;
 
       // World Y is UP, pointer Y is DOWN
-      physicsRef.current.cursorLookX = nx * 0.048;
-      physicsRef.current.cursorLookY = -ny * 0.036;
+      physicsRef.current.targetLookX = nx * 0.048;
+      physicsRef.current.targetLookY = -ny * 0.036;
 
       if (interactive && !webglFailed) {
-        if (physicsRef.current.rafId === null && !physicsRef.current.frozen) {
-          renderFrame();
-        }
+        startLoop();
       } else if (eyeTrackRef.current && effectiveStateRef.current === 'idle') {
         eyeTrackRef.current.style.transform = `translate(${(nx * 3.8).toFixed(2)}px, ${(ny * 2.6).toFixed(2)}px)`;
       }
@@ -1638,12 +1997,10 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     };
 
     const onMouseLeave = () => {
-      physicsRef.current.cursorLookX = 0;
-      physicsRef.current.cursorLookY = 0;
+      physicsRef.current.targetLookX = 0;
+      physicsRef.current.targetLookY = 0;
       if (interactive && !webglFailed) {
-        if (physicsRef.current.rafId === null && !physicsRef.current.frozen) {
-          renderFrame();
-        }
+        startLoop();
       } else if (eyeTrackRef.current) {
         eyeTrackRef.current.style.transform = 'translate(0px, 0px)';
       }
@@ -1656,7 +2013,7 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
       document.removeEventListener('mouseleave', onMouseLeave);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [interactive, renderFrame, trackCursor, webglFailed]);
+  }, [interactive, renderFrame, startLoop, trackCursor, webglFailed]);
 
   // Smoke verification hooks
   useEffect(() => {
@@ -1689,15 +2046,81 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
         p.stretchX = 0;
         p.stretchY = 0;
       }
+      p.bendX = 0;
+      p.bendY = 0;
+      p.armL = 0;
+      p.armR = 0;
+      p.breath = 0;
       p.scaleX = 1;
       p.scaleY = 1;
       p.blinkValue = 0;
       const parsed = parseMood(mood);
       if (parsed === 'pulling') {
         p.pullingMood = true;
+        applyMoodTargets('pulling', p, 1);
       } else {
         p.pullingMood = false;
         setOverrideMood(parsed);
+        applyMoodTargets(parsed ?? stateToMood(effectiveStateRef.current), p, 1);
+      }
+      renderFrame();
+    };
+    window.__pokatSmokePose = (opts: MascotSmokePoseOpts) => {
+      const p = physicsRef.current;
+      p.frozen = true;
+      if (p.rafId !== null) {
+        window.cancelAnimationFrame(p.rafId);
+        p.rafId = null;
+      }
+      p.popPhase = 'none';
+      p.popScale = 1;
+      p.popOpacity = 1;
+      p.quat = quatFromEulerYXZ(
+        ((opts.rotY ?? 0) * Math.PI) / 180,
+        ((opts.rotX ?? 0) * Math.PI) / 180,
+        ((opts.rotZ ?? 0) * Math.PI) / 180,
+      );
+      p.posX = opts.pullX ?? 0;
+      p.posY = opts.pullY ?? 0;
+      const pullDist = Math.hypot(p.posX, p.posY);
+      if (pullDist > 8) {
+        const str = Math.min(0.21, (pullDist / 115) * 0.21);
+        p.stretchX = (p.posX / pullDist) * str;
+        p.stretchY = (-p.posY / pullDist) * str;
+      } else {
+        p.stretchX = 0;
+        p.stretchY = 0;
+      }
+      p.armL = opts.armL ?? 0;
+      p.armR = opts.armR ?? 0;
+      p.bendX = opts.bendX ?? 0;
+      p.bendY = opts.bendY ?? 0;
+      p.breath = opts.breath ?? 0;
+      p.blinkValue = opts.blink ?? 0;
+      p.scaleX = opts.scaleX ?? 1;
+      p.scaleY = opts.scaleY ?? 1;
+      p.cursorLookX = opts.lookX ?? 0;
+      p.cursorLookY = opts.lookY ?? 0;
+      if (opts.pulsePhase !== undefined) p.pulsePhase = opts.pulsePhase;
+      const parsed = parseMood(opts.mood);
+      if (parsed === 'pulling') {
+        p.pullingMood = true;
+        applyMoodTargets('pulling', p, 1);
+      } else {
+        p.pullingMood = false;
+        setOverrideMood(parsed);
+        applyMoodTargets(parsed ?? stateToMood(effectiveStateRef.current), p, 1);
+      }
+      renderFrame();
+    };
+    window.__pokatSmokeStepSim = (ms: number) => {
+      const p = physicsRef.current;
+      p.frozen = false;
+      const steps = Math.max(1, Math.round(ms / 16));
+      let simNow = performance.now();
+      for (let i = 0; i < steps; i++) {
+        simNow += 16;
+        stepPhysics(0.016, simNow);
       }
       renderFrame();
     };
@@ -1711,13 +2134,20 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
         posY: Number(p.posY.toFixed(2)),
         opacity: Number(p.popOpacity.toFixed(3)),
         stretchMag: Number(Math.hypot(p.stretchX, p.stretchY).toFixed(3)),
+        armFlap: [Number(p.armL.toFixed(3)), Number(p.armR.toFixed(3))],
+        bendMag: Number(Math.hypot(p.bendX, p.bendY).toFixed(3)),
+        exprHappy: Number(p.exprHappy.toFixed(2)),
+        lookX: Number(p.cursorLookX.toFixed(4)),
+        lookY: Number(p.cursorLookY.toFixed(4)),
       };
     };
     return () => {
       delete window.__pokatSmokeSpinMascot;
+      delete window.__pokatSmokePose;
+      delete window.__pokatSmokeStepSim;
       delete window.__pokatSmokeMascotInfo;
     };
-  }, [enableSmokeHook, interactive, renderFrame, webglFailed]);
+  }, [enableSmokeHook, interactive, renderFrame, stepPhysics, webglFailed]);
 
   const triggerLaunch = useCallback(
     (dirX: number, dirY: number) => {
@@ -1798,10 +2228,17 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
         p.omegaZ *= 0.85;
       }
 
-      // Elastic pull follow + gentler volume-preserving mochi stretch (no accidental overlap while spinning)
+      // Elastic pull follow + subtle resistance tremble before release launch
       const maxFollow = Math.max(26, size * 0.42);
-      p.posX = maxFollow * Math.tanh(totalDx / 110);
-      p.posY = maxFollow * Math.tanh(totalDy / 110);
+      let fx = maxFollow * Math.tanh(totalDx / 110);
+      let fy = maxFollow * Math.tanh(totalDy / 110);
+      if (pullDist > 105) {
+        const tension = clamp((pullDist - 105) / 55, 0, 1);
+        fx += Math.sin(p.time * 42) * tension * 0.9;
+        fy += Math.cos(p.time * 46) * tension * 0.7;
+      }
+      p.posX = fx;
+      p.posY = fy;
 
       if (pullDist > 26) {
         const str = Math.min(0.16, ((pullDist - 26) / 145) * 0.16);
@@ -1832,7 +2269,7 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
       return;
     }
 
-    // Soft magnetic hover 3D tilt
+    // Soft magnetic hover 3D tilt + gentle petting detector
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       const nx = clamp(((e.clientX - rect.left) / rect.width) * 2 - 1, -1, 1);
@@ -1840,6 +2277,30 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
       p.hovering = true;
       p.hoverTiltY = nx * 0.24;
       p.hoverTiltX = ny * 0.2;
+
+      const now = performance.now();
+      const dxPet = e.clientX - p.petLastX;
+      if (Math.abs(dxPet) > 6) {
+        const dir = dxPet > 0 ? 1 : -1;
+        if (now - p.petWindowStart > 900) {
+          p.petWindowStart = now;
+          p.petReversals = 0;
+        }
+        if (p.petLastDir !== 0 && dir !== p.petLastDir) {
+          p.petReversals += 1;
+          if (p.petReversals >= 3 && now > p.petCooldownUntil) {
+            p.petReversals = 0;
+            p.petCooldownUntil = now + 2200;
+            p.waveTimer = 1.25;
+            p.idleBehavior = 'wiggle';
+            p.idleBehaviorEnd = now + 900;
+            flashMood('happy', 1500);
+          }
+        }
+        p.petLastDir = dir;
+        p.petLastX = e.clientX;
+      }
+
       startLoop();
     }
   };
@@ -1869,33 +2330,23 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
 
     if (p.didDrag) {
       if (Math.hypot(p.omegaX, p.omegaY) > 7.5) {
+        p.waveTimer = 0.85;
         flashMood('happy', 1000);
       }
       startLoop();
       return;
     }
 
-    // Tap / double-tap reactions (clean, zero particles)
+    // 2-phase anticipation crouch -> buoyant hop / pirouette (zero particles)
     const now = performance.now();
     const isDouble = now - lastTapRef.current < 320;
     lastTapRef.current = now;
     const rect = e.currentTarget.getBoundingClientRect();
     const tapSide = e.clientX >= rect.left + rect.width / 2 ? 1 : -1;
 
-    if (isDouble) {
-      p.omegaY += 12.5 * tapSide;
-      p.velPosY -= 210;
-      p.scaleX = 1.16;
-      p.scaleY = 0.84;
-      flashMood('happy', 1050);
-    } else {
-      p.velPosY -= 165;
-      p.omegaZ += 2.2 * tapSide;
-      p.omegaY += 3.2 * tapSide;
-      p.scaleX = 1.15;
-      p.scaleY = 0.85;
-      flashMood('happy', 700);
-    }
+    p.crouchKind = isDouble ? 'double' : 'tap';
+    p.crouchTimer = isDouble ? 0.07 : 0.065;
+    p.crouchSide = tapSide;
     startLoop();
   };
 
