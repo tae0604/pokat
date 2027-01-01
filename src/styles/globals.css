@@ -199,24 +199,25 @@
   pointer-events: auto;
 }
 
-/* Dot-style soft rounded AI speech bubble */
+/* Borderless flat messenger AI speech bubble (no outer box chrome) */
 .chat-bubble-ai {
-  background-color: #f4f5f7;
-  border: 1px solid oklch(0 0 0 / 0.065);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  background-color: #f2f3f5;
+  border: none;
+  box-shadow: none;
 }
 .dark .chat-bubble-ai,
 [data-theme='dark'] .chat-bubble-ai {
-  background-color: #1f2024;
-  border-color: oklch(1 0 0 / 0.07);
+  background-color: #202124;
+  border: none;
   box-shadow: none;
 }
 .chat-bubble-ai .code-frame {
   background-color: #ffffff;
+  border-color: oklch(0 0 0 / 0.08);
 }
 .dark .chat-bubble-ai .code-frame,
 [data-theme='dark'] .chat-bubble-ai .code-frame {
-  background-color: #141518;
+  background-color: #131416;
   border-color: oklch(1 0 0 / 0.08);
 }
 .chat-bubble-ai .markdown-prose code {
@@ -872,26 +873,26 @@
 }
 .dark .pokat-home-canvas,
 [data-theme='dark'] .pokat-home-canvas {
-  background-color: var(--color-base-900);
+  background-color: #131416;
 }
 .pokat-home-orb {
   position: absolute;
   left: 50%;
-  top: 36%;
-  width: 144%;
-  height: 156%;
+  top: 40%;
+  width: 136%;
+  height: 148%;
   transform: translateX(-50%);
   border-radius: 50%;
-  background: linear-gradient(150deg, #6eb4ff 0%, #1d86ff 48%, #0077ff 100%);
-  opacity: 0.68;
-  filter: blur(clamp(92px, 9.5vw, 200px));
+  background: radial-gradient(circle at 50% 42%, rgba(92, 166, 255, 0.55) 0%, rgba(0, 119, 255, 0.32) 45%, transparent 72%);
+  opacity: 0.30;
+  filter: blur(clamp(96px, 9vw, 190px));
   pointer-events: none;
   z-index: 0;
 }
 .dark .pokat-home-orb,
 [data-theme='dark'] .pokat-home-orb {
-  opacity: 0.26;
-  filter: blur(clamp(108px, 10.5vw, 220px));
+  opacity: 0.12;
+  filter: blur(clamp(108px, 10vw, 210px));
 }
 .pokat-home-noise {
   position: absolute;

@@ -11,10 +11,14 @@ import {
   type DotActivityItem,
   type HardwareProfile,
   type LocalEngineStatus,
+  type MemoryEntry,
   type OllamaProgressEvent,
   type OllamaStatus,
+  type PokatActionItem,
+  type PokatNote,
   type PokatRoutine,
   type PokatSettings,
+  type PokatWatcher,
   type ProviderId,
   type ReasoningEffort,
   type ThemeMode,
@@ -22,12 +26,13 @@ import {
   type UpdateCheckResult,
   type UpdateProgressEvent,
 } from '../shared/types';
+import { curateTurnAutonomously } from './agent/autoCurator';
 import { runAgentTurn } from './agent/runner';
 import { ChatArea } from './components/ChatArea';
 import { CommandPalette } from './components/CommandPalette';
-import { DotActivityModal, type DotActivityTab } from './components/DotActivityModal';
 import { FirstRunSetup } from './components/FirstRunSetup';
 import { InspectorDrawer } from './components/InspectorDrawer';
+import { PokatHubDrawer, type PokatHubTab } from './components/PokatHubDrawer';
 import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
 
@@ -40,7 +45,7 @@ declare global {
     ) => void;
     __pokatSmokeCloseSettings?: () => void;
     __pokatSmokePreviewOnboarding?: (open: boolean) => void;
-    __pokatSmokePreviewActivity?: (tab?: DotActivityTab) => void;
+    __pokatSmokePreviewActivity?: (tab?: PokatHubTab) => void;
     __pokatSmokeSetDotPaused?: (paused: boolean) => void;
     __pokatSmokePreviewPalette?: (open: boolean) => void;
     __pokatSmokePreviewInspector?: (tab?: 'screen' | 'system' | 'terminal' | 'files') => void;
@@ -105,6 +110,15 @@ function classifyTurnActivity(tools: ToolResult[]): {
   title: string;
 } {
   const names = new Set(tools.map((t) => t.name));
+  if (names.has('manage_action_item')) {
+    return { kind: 'turn', title: '할 일 업데이트됨' };
+  }
+  if (names.has('manage_note')) {
+    return { kind: 'turn', title: '노트 저장됨' };
+  }
+  if (names.has('create_watcher') || names.has('toggle_watcher') || names.has('delete_watcher')) {
+    return { kind: 'schedule', title: '감시 조건 업데이트됨' };
+  }
   if (names.has('create_schedule')) {
     return { kind: 'reminder', title: '포켓이 예약을 추가함' };
   }
@@ -180,11 +194,17 @@ export const App: React.FC = () => {
   const [ollamaProgress, setOllamaProgress] = useState<OllamaProgressEvent | null>(null);
 
   const [threads, setThreads] = useState<ChatThread[]>([createMainThread()]);
+  const [actionItems, setActionItems] = useState<PokatActionItem[]>([]);
+  const [notes, setNotes] = useState<PokatNote[]>([]);
+  const [watchers, setWatchers] = useState<PokatWatcher[]>([]);
+  const [memories, setMemories] = useState<MemoryEntry[]>([]);
   const [routines, setRoutines] = useState<PokatRoutine[]>([]);
   const [activity, setActivity] = useState<DotActivityItem[]>([]);
   const [clipboardItems, setClipboardItems] = useState<ClipboardHistoryItem[]>([]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
+  const [hubOpen, setHubOpen] = useState(false);
+  const [hubTab, setHubTab] = useState<PokatHubTab>('tasks');
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<'terminal' | 'screen' | 'system' | 'files'>('screen');
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -194,8 +214,6 @@ export const App: React.FC = () => {
   const [bootReady, setBootReady] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [onboardingReopen, setOnboardingReopen] = useState(false);
-  const [routinesOpen, setRoutinesOpen] = useState(false);
-  const [activityInitialTab, setActivityInitialTab] = useState<DotActivityTab>('activity');
   const [isMaximized, setIsMaximized] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
@@ -228,6 +246,8 @@ export const App: React.FC = () => {
   settingsRef.current = settings;
   const threadsRef = useRef(threads);
   threadsRef.current = threads;
+  const actionItemsRef = useRef(actionItems);
+  actionItemsRef.current = actionItems;
 
   const mainThread = threads.find((t) => t.id === MAIN_THREAD_ID) ?? threads[0] ?? createMainThread();
   const isAgentBusy =
@@ -353,6 +373,7 @@ export const App: React.FC = () => {
         source?: 'user' | 'schedule' | 'proactive';
         sourceLabel?: string;
         routineId?: string;
+        replyTo?: { id: string; role: 'user' | 'assistant'; excerpt: string } | null;
       },
     ) => {
       const current =
@@ -371,6 +392,7 @@ export const App: React.FC = () => {
         createdAt: turnStartedAt,
         source: overrides?.source ?? 'user',
         sourceLabel: overrides?.sourceLabel,
+        replyTo: overrides?.replyTo ?? undefined,
         imageBase64: attachScreen?.base64,
         imageMimeType: attachScreen?.mimeType,
       };
@@ -459,10 +481,27 @@ export const App: React.FC = () => {
             }
           }
         } else {
-          // Auto-populate activity feed for regular user turns that executed real tools
+          // Auto-populate activity feed & autonomous notes/tasks/watchers chips for user turns
           const turnTools = result.messages
             .slice(baseMessages.length)
             .flatMap((m) => (m.role === 'tool' && m.toolResults ? m.toolResults : []));
+          const autoChips = await curateTurnAutonomously({
+            userText: text,
+            turnTools,
+            existingActionItems: actionItemsRef.current,
+          }).catch(() => []);
+          if (autoChips.length > 0 && lastAsst) {
+            const latestThread = threadsRef.current[0] ?? nextThread;
+            const updatedMsgs = latestThread.messages.map((m) =>
+              m.id === lastAsst.id
+                ? {
+                    ...m,
+                    autonomousUpdates: [...(m.autonomousUpdates ?? []), ...autoChips],
+                  }
+                : m,
+            );
+            persistThreads([{ ...latestThread, id: MAIN_THREAD_ID, messages: updatedMsgs, updatedAt: Date.now() }], true);
+          }
           if (turnTools.length > 0) {
             const meta = classifyTurnActivity(turnTools);
             const nextAct = await window.pokat
@@ -519,17 +558,33 @@ export const App: React.FC = () => {
   useEffect(() => {
     let mounted = true;
     void (async () => {
-      const [loadedSettings, loadedThreads, loadedRoutines, loadedActivity, loadedClips, isMax, hw, smoke] =
-        await Promise.all([
-          window.pokat.getSettings(),
-          window.pokat.getThreads(),
-          window.pokat.getRoutines(),
-          window.pokat.getActivity().catch(() => []),
-          window.pokat.getClipboardHistory().catch(() => []),
-          window.pokat.windowIsMaximized(),
-          window.pokat.getHardwareProfile(),
-          window.pokat.isSmokeMode(),
-        ]);
+      const [
+        loadedSettings,
+        loadedThreads,
+        loadedActionItems,
+        loadedNotes,
+        loadedWatchers,
+        loadedMemories,
+        loadedRoutines,
+        loadedActivity,
+        loadedClips,
+        isMax,
+        hw,
+        smoke,
+      ] = await Promise.all([
+        window.pokat.getSettings(),
+        window.pokat.getThreads(),
+        window.pokat.getActionItems().catch(() => []),
+        window.pokat.getNotes().catch(() => []),
+        window.pokat.getWatchers().catch(() => []),
+        window.pokat.getMemories().catch(() => []),
+        window.pokat.getRoutines(),
+        window.pokat.getActivity().catch(() => []),
+        window.pokat.getClipboardHistory().catch(() => []),
+        window.pokat.windowIsMaximized(),
+        window.pokat.getHardwareProfile(),
+        window.pokat.isSmokeMode(),
+      ]);
       if (!mounted) return;
       let effectiveSettings = loadedSettings;
       if (
@@ -555,6 +610,10 @@ export const App: React.FC = () => {
       document.documentElement.classList.toggle('dark', effectiveSettings.theme === 'dark');
       setSettings(effectiveSettings);
       setHardware(hw);
+      setActionItems(Array.isArray(loadedActionItems) ? loadedActionItems : []);
+      setNotes(Array.isArray(loadedNotes) ? loadedNotes : []);
+      setWatchers(Array.isArray(loadedWatchers) ? loadedWatchers : []);
+      setMemories(Array.isArray(loadedMemories) ? loadedMemories : []);
       setRoutines(loadedRoutines);
       setActivity(Array.isArray(loadedActivity) ? loadedActivity : []);
       setClipboardItems(Array.isArray(loadedClips) ? loadedClips : []);
@@ -699,12 +758,21 @@ export const App: React.FC = () => {
           id: 'sm_a0',
           role: 'assistant',
           content: '확인 완료했습니다. 총 **3개(261.6 MB)**의 임시 파일이 남아 있습니다.',
+          autonomousUpdates: [
+            { kind: 'action_item', label: '할 일 추가됨: 임시 파일 정리 검토', tab: 'tasks' },
+            { kind: 'note', label: '노트 저장됨: 다운로드 정리 현황', tab: 'notes' },
+          ],
           createdAt: now - 12 * 60_000 + 3500,
           status: 'done',
         },
         {
           id: 'sm_u1',
           role: 'user',
+          replyTo: {
+            id: 'sm_a0',
+            role: 'assistant',
+            excerpt: '확인 완료했습니다. 총 3개(261.6 MB)의 임시 파일이 남아 있습니다.',
+          },
           content: '모델별 차이랑 정리 스크립트 알려줘',
           createdAt: now - 45_000,
         },
@@ -731,6 +799,7 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
       threadsRef.current = [demo];
       setThreads([demo]);
       setInspectorOpen(false);
+      setHubOpen(false);
     };
 
     window.__pokatSmokePreviewSettings = (tab) => {
@@ -760,7 +829,94 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
 
     window.__pokatSmokePreviewActivity = (tab) => {
       setSettingsOpen(false);
+      setInspectorOpen(false);
       const now = Date.now();
+      setActionItems([
+        {
+          id: 'sm_task_1',
+          title: '다운로드 폴더 sha256 임시 파일 정리',
+          detail: '총 261.6 MB 확인됨',
+          status: 'open',
+          source: 'pokat',
+          dueAt: now + 3 * 3_600_000,
+          priority: 'high',
+          createdAt: now - 25 * 60_000,
+          updatedAt: now - 5 * 60_000,
+        },
+        {
+          id: 'sm_task_2',
+          title: '그래픽 드라이버 업데이트 확인',
+          status: 'open',
+          source: 'pokat',
+          priority: 'normal',
+          createdAt: now - 4 * 3_600_000,
+          updatedAt: now - 4 * 3_600_000,
+        },
+        {
+          id: 'sm_task_3',
+          title: '주간 PC 백업 폴더 점검',
+          status: 'done',
+          source: 'user',
+          priority: 'normal',
+          createdAt: now - 24 * 3_600_000,
+          updatedAt: now - 2 * 3_600_000,
+          completedAt: now - 2 * 3_600_000,
+        },
+      ]);
+      setNotes([
+        {
+          id: 'sm_note_1',
+          scope: 'agent_note',
+          title: 'PC 상태 및 작업 맥락',
+          content: '메모리 46% 사용 중, C 드라이브 여유 공간 184 GB.\n다운로드 폴더에 임시 파일 3개(261.6 MB) 감지됨.\n활성 감시 2건, 등록된 예약 1건.',
+          tags: ['heartbeat'],
+          createdAt: now - 2 * 3_600_000,
+          updatedAt: now - 10 * 60_000,
+        },
+        {
+          id: 'sm_note_2',
+          scope: 'user_note',
+          title: '응답 및 작업 선호',
+          content: '항상 간결하고 핵심 위주의 한국어로 답변하며 파일 삭제 전에는 먼저 목록을 보여줍니다.',
+          tags: ['auto'],
+          createdAt: now - 6 * 3_600_000,
+          updatedAt: now - 6 * 3_600_000,
+        },
+      ]);
+      setWatchers([
+        {
+          id: 'sm_watch_1',
+          name: '다운로드 새 파일 감지',
+          kind: 'folder_change',
+          target: 'C:\\Users\\aeyey\\Downloads',
+          prompt: '새로 받은 파일을 확인하고 정리 방법을 제안해줘.',
+          enabled: true,
+          lastCheckedAt: now - 15_000,
+          createdAt: now - 3 * 3_600_000,
+        },
+        {
+          id: 'sm_watch_2',
+          name: '블렌더 렌더링 완료 알림',
+          kind: 'process_exit',
+          target: 'blender.exe',
+          prompt: '렌더링이 끝났음을 알려주고 결과 폴더를 확인해줘.',
+          enabled: true,
+          lastCheckedAt: now - 15_000,
+          createdAt: now - 1 * 3_600_000,
+        },
+      ]);
+      setRoutines([
+        {
+          id: 'sm_rt_1',
+          name: '오전 PC 상태 점검',
+          prompt: '오늘 날씨와 C 드라이브 여유 공간을 간단히 점검해줘.',
+          schedule: { kind: 'daily', dailyTime: '09:00' },
+          enabled: true,
+          enableTerminal: true,
+          enableComputerUse: false,
+          createdAt: now - 48 * 3_600_000,
+        },
+      ]);
       setActivity((prev) =>
         prev.length > 0
           ? prev
@@ -778,24 +934,15 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
                 id: 'sm_act_2',
                 kind: 'reminder',
                 title: '포켓이 예약을 추가함',
-                summary: '30분 뒤 스트레칭 알림을 등록했습니다.',
+                summary: '오전 PC 상태 점검 예약을 등록했습니다.',
                 createdAt: now - 14 * 60_000,
                 read: false,
                 status: 'ok',
               },
-              {
-                id: 'sm_act_3',
-                kind: 'briefing',
-                title: '아침 데일리 브리핑',
-                summary: '서울 맑음 2도, 주요 IT 뉴스 3건 및 C 드라이브 여유 공간 점검 완료.',
-                createdAt: now - 2 * 3_600_000,
-                read: true,
-                status: 'ok',
-              },
             ],
       );
-      setActivityInitialTab(tab ?? 'activity');
-      setRoutinesOpen(true);
+      setHubTab(tab ?? 'tasks');
+      setHubOpen(true);
     };
 
     window.__pokatSmokeSetDotPaused = (paused: boolean) => {
@@ -804,13 +951,13 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
 
     window.__pokatSmokePreviewPalette = (open: boolean) => {
       setSettingsOpen(false);
-      setRoutinesOpen(false);
+      setHubOpen(false);
       setPaletteOpen(open);
     };
 
     window.__pokatSmokePreviewInspector = (tab) => {
       setSettingsOpen(false);
-      setRoutinesOpen(false);
+      setHubOpen(false);
       setPaletteOpen(false);
       setInspectorTab(tab ?? 'system');
       setInspectorOpen(true);
@@ -825,12 +972,13 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
       if (e.ctrlKey && e.altKey && key === 'u') {
         e.preventDefault();
         setPaletteOpen(false);
-        setActivityInitialTab('activity');
-        setRoutinesOpen((v) => !v);
+        setInspectorOpen(false);
+        setHubTab('tasks');
+        setHubOpen((v) => !v);
       } else if (e.ctrlKey && !e.altKey && !e.shiftKey && key === 'k') {
         e.preventDefault();
         setSettingsOpen(false);
-        setRoutinesOpen(false);
+        setHubOpen(false);
         setPaletteOpen((v) => !v);
       } else if (e.ctrlKey && !e.altKey && !e.shiftKey && key === 'f') {
         const curMsgs = threadsRef.current[0]?.messages ?? [];
@@ -904,6 +1052,41 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
     const uRoutinesUpdated = window.pokat.onRoutinesUpdated((next) => {
       if (Array.isArray(next)) setRoutines(next);
     });
+    const uActionItemsUpdated = window.pokat.onActionItemsUpdated((next) => {
+      if (Array.isArray(next)) setActionItems(next);
+    });
+    const uNotesUpdated = window.pokat.onNotesUpdated((next) => {
+      if (Array.isArray(next)) setNotes(next);
+    });
+    const uWatchersUpdated = window.pokat.onWatchersUpdated((next) => {
+      if (Array.isArray(next)) setWatchers(next);
+    });
+    const uWatcherTrigger = window.pokat.onWatcherTrigger(({ watcher, eventDetail }) => {
+      if (settingsRef.current.dotPaused) return;
+      const prompt = watcher.prompt?.trim()
+        ? `${watcher.name} 감지됨: ${eventDetail}\n\n요청 작업: ${watcher.prompt}`
+        : `${watcher.name} 감시 조건이 충족되었습니다: ${eventDetail}\n간단히 확인하고 핵심만 알려줘.`;
+      const item = {
+        prompt,
+        enableTerminal: true,
+        enableComputerUse: false,
+        source: 'proactive' as const,
+        sourceLabel: watcher.name,
+      };
+      if (isAgentBusyRef.current) {
+        const exists = pendingTriggersRef.current.some((q) => q.sourceLabel === item.sourceLabel);
+        if (!exists && pendingTriggersRef.current.length < 5) {
+          pendingTriggersRef.current.push(item);
+        }
+        return;
+      }
+      void handleSendInMain(item.prompt, null, {
+        enableTerminal: item.enableTerminal,
+        enableComputerUse: item.enableComputerUse,
+        source: item.source,
+        sourceLabel: item.sourceLabel,
+      });
+    });
     const uActivityUpdated = window.pokat.onActivityUpdated((items) => {
       if (Array.isArray(items)) setActivity(items);
     });
@@ -912,7 +1095,7 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
     });
     const uProactive = window.pokat.onProactiveEvent((ev) => {
       if (settingsRef.current.dotPaused) return;
-      if (ev.kind === 'health') {
+      if (ev.kind === 'health' || ev.kind === 'heartbeat') {
         const current =
           threadsRef.current.find((t) => t.id === MAIN_THREAD_ID) ??
           threadsRef.current[0] ??
@@ -920,10 +1103,14 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
         const cardMsg: ChatMessage = {
           id: `pro_${Date.now()}`,
           role: 'assistant',
-          content: `**${ev.title}**\n\n${ev.message}`,
+          content: ev.message ? `**${ev.title}**\n\n${ev.message}` : `**${ev.title}**`,
           createdAt: ev.createdAt || Date.now(),
           source: 'proactive',
           sourceLabel: ev.title,
+          autonomousUpdates:
+            ev.kind === 'heartbeat'
+              ? [{ kind: 'note', label: 'PC 상태 노트 갱신됨', tab: 'notes' }]
+              : undefined,
           status: 'done',
         };
         persistThreads(
@@ -958,8 +1145,9 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
     });
     const uOpenAct = window.pokat.onOpenActivityRequested(() => {
       setSettingsOpen(false);
-      setActivityInitialTab('activity');
-      setRoutinesOpen(true);
+      setInspectorOpen(false);
+      setHubTab('tasks');
+      setHubOpen(true);
     });
 
     return () => {
@@ -989,6 +1177,10 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
       uLog();
       uRoutine();
       uRoutinesUpdated();
+      uActionItemsUpdated();
+      uNotesUpdated();
+      uWatchersUpdated();
+      uWatcherTrigger();
       uActivityUpdated();
       uClipboardUpdated();
       uProactive();
@@ -1117,40 +1309,27 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
     >
       <main className="flex-1 min-w-0 h-full flex flex-col bg-base-0 dark:bg-base-900 relative overflow-hidden">
         <TopBar
-          settings={settings}
+          hubOpen={hubOpen}
           inspectorOpen={inspectorOpen}
           isMaximized={isMaximized}
           isAgentBusy={isAgentBusy}
-          hasMessages={mainThread.messages.length > 0}
           unreadActivityCount={activity.reduce((acc, item) => acc + (item.read ? 0 : 1), 0)}
           dotPaused={Boolean(settings.dotPaused)}
           availableUpdate={
             !updateDismissed && updateInfo?.updateAvailable ? updateInfo.latestVersion : null
           }
-          onOpenRoutines={() => {
-            setActivityInitialTab('activity');
-            setRoutinesOpen(true);
+          onToggleHub={() => {
+            setInspectorOpen(false);
+            setHubOpen((v) => !v);
           }}
-          onPickWorkspace={async () => {
-            const picked = await window.pokat.pickFolder();
-            if (picked) void patchSettings({ workspaceDir: picked });
-          }}
-          onClearTimeline={handleClearTimeline}
           onOpenUpdate={() => {
             setSettingsInitialTab('general');
             setSettingsOpen(true);
           }}
-          onOpenCommandPalette={() => {
-            setSettingsOpen(false);
-            setRoutinesOpen(false);
-            setPaletteOpen(true);
+          onToggleInspector={() => {
+            setHubOpen(false);
+            setInspectorOpen((v) => !v);
           }}
-          onToggleInspector={() => setInspectorOpen((v) => !v)}
-          onToggleTheme={() =>
-            void patchSettings({
-              theme: settingsRef.current.theme === 'light' ? 'dark' : 'light',
-            })
-          }
           onOpenSettings={() => setSettingsOpen(true)}
         />
 
@@ -1168,21 +1347,24 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
             enableComputerUse={mainThread.enableComputerUse}
             enableWebSearch={mainThread.enableWebSearch !== false}
             dotPaused={Boolean(settings.dotPaused)}
-            activeScheduleCount={routines.filter((r) => r.enabled).length}
+            activeScheduleCount={
+              routines.filter((r) => r.enabled).length + watchers.filter((w) => w.enabled).length
+            }
             unreadActivityCount={activity.reduce((acc, item) => acc + (item.read ? 0 : 1), 0)}
             chatSearchOpen={chatSearchOpen}
             onCloseChatSearch={() => setChatSearchOpen(false)}
             onOpenCommandPalette={() => {
               setSettingsOpen(false);
-              setRoutinesOpen(false);
+              setHubOpen(false);
               setPaletteOpen(true);
             }}
             onToggleDotPaused={(paused) =>
               void patchSettings({ dotPaused: paused })
             }
             onOpenDotActivity={(tab) => {
-              setActivityInitialTab(tab ?? 'activity');
-              setRoutinesOpen(true);
+              setInspectorOpen(false);
+              setHubTab(tab ?? 'tasks');
+              setHubOpen(true);
             }}
             onToggleTerminal={() => {
               persistThreads([
@@ -1259,9 +1441,12 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
               void window.pokat.ollamaCancelBootstrap();
             }}
             onOpenSettings={() => setSettingsOpen(true)}
-            onOpenInspector={() => setInspectorOpen(true)}
-            onSend={(text, attach) => {
-              void handleSendInMain(text, attach ?? null);
+            onOpenInspector={() => {
+              setHubOpen(false);
+              setInspectorOpen(true);
+            }}
+            onSend={(text, attach, replyTo) => {
+              void handleSendInMain(text, attach ?? null, replyTo ? { replyTo } : undefined);
             }}
             onStop={() => void window.pokat.emergencyStop()}
             onApprovalDecision={(decision) => {
@@ -1271,6 +1456,124 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
               resolve?.(decision);
             }}
           />
+
+          <div
+            inert={!hubOpen}
+            className={`w-[356px] shrink-0 h-full transition-[margin-right,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              hubOpen ? 'mr-0 opacity-100' : '-mr-[356px] opacity-0 pointer-events-none'
+            }`}
+          >
+            <PokatHubDrawer
+              open={hubOpen}
+              initialTab={hubTab}
+              dotPaused={Boolean(settings.dotPaused)}
+              computerHistoryEnabled={settings.computerHistoryEnabled !== false}
+              theme={settings.theme}
+              hasMessages={mainThread.messages.length > 0}
+              actionItems={actionItems}
+              notes={notes}
+              memories={memories}
+              watchers={watchers}
+              routines={routines}
+              activity={activity}
+              onToggleDotPaused={(paused) => void patchSettings({ dotPaused: paused })}
+              onToggleComputerHistory={(enabled) =>
+                void patchSettings({ computerHistoryEnabled: enabled })
+              }
+              onAddActionItem={(title) => {
+                void window.pokat
+                  .upsertActionItem({
+                    title,
+                    status: 'open',
+                    source: 'user',
+                    priority: 'normal',
+                  })
+                  .then((next) => setActionItems(next))
+                  .catch(() => {});
+              }}
+              onToggleActionItem={(id, nextStatus) => {
+                void window.pokat
+                  .toggleActionItem(id, nextStatus)
+                  .then((res) => setActionItems(res.items))
+                  .catch(() => {});
+              }}
+              onDeleteActionItem={(id) => {
+                void window.pokat
+                  .deleteActionItem(id)
+                  .then((res) => setActionItems(res.items))
+                  .catch(() => {});
+              }}
+              onDeleteNote={(id) => {
+                void window.pokat
+                  .deleteNote(id)
+                  .then((res) => setNotes(res.notes))
+                  .catch(() => {});
+              }}
+              onDeleteMemory={(id) => {
+                void window.pokat
+                  .deleteMemory(id)
+                  .then(() => setMemories((prev) => prev.filter((m) => m.id !== id)))
+                  .catch(() => {});
+              }}
+              onToggleWatcher={(id, enabled) => {
+                void window.pokat
+                  .toggleWatcher(id, enabled)
+                  .then((res) => setWatchers(res.watchers))
+                  .catch(() => {});
+              }}
+              onDeleteWatcher={(id) => {
+                void window.pokat
+                  .deleteWatcher(id)
+                  .then((res) => setWatchers(res.watchers))
+                  .catch(() => {});
+              }}
+              onSaveRoutines={(next) => {
+                setRoutines(next);
+                void window.pokat.saveRoutines(next);
+              }}
+              onRunRoutineNow={(rt) => {
+                if (isAgentBusyRef.current) return;
+                void handleSendInMain(rt.prompt, null, {
+                  enableTerminal: rt.enableTerminal ?? true,
+                  enableComputerUse: rt.enableComputerUse ?? false,
+                  source: 'schedule',
+                  sourceLabel: rt.name,
+                  routineId: rt.id,
+                });
+              }}
+              onMarkAllRead={() => {
+                void window.pokat
+                  .markAllActivityRead()
+                  .then((next) => setActivity(next))
+                  .catch(() => {});
+              }}
+              onClearActivity={() => {
+                void window.pokat
+                  .clearActivity()
+                  .then(() => setActivity([]))
+                  .catch(() => {});
+              }}
+              onAskPrompt={(prompt) => {
+                if (!isAgentBusyRef.current) void handleSendInMain(prompt, null);
+              }}
+              onPickWorkspace={() => {
+                void window.pokat.pickFolder().then((picked) => {
+                  if (picked) void patchSettings({ workspaceDir: picked });
+                });
+              }}
+              onToggleTheme={() =>
+                void patchSettings({
+                  theme: settingsRef.current.theme === 'light' ? 'dark' : 'light',
+                })
+              }
+              onOpenChatSearch={() => {
+                setHubOpen(false);
+                setChatSearchOpen(true);
+              }}
+              onClearTimeline={handleClearTimeline}
+              onClose={() => setHubOpen(false)}
+            />
+          </div>
 
           <div
             inert={!inspectorOpen}
@@ -1398,53 +1701,6 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
           </div>
         )}
 
-      {routinesOpen && (
-        <DotActivityModal
-          initialTab={activityInitialTab}
-          dotPaused={Boolean(settings.dotPaused)}
-          computerHistoryEnabled={settings.computerHistoryEnabled !== false}
-          activity={activity}
-          routines={routines}
-          onToggleDotPaused={(paused) =>
-            void patchSettings({ dotPaused: paused })
-          }
-          onToggleComputerHistory={(enabled) =>
-            void patchSettings({ computerHistoryEnabled: enabled })
-          }
-          onMarkAllRead={() => {
-            void window.pokat
-              .markAllActivityRead()
-              .then((next) => setActivity(next))
-              .catch(() => {});
-          }}
-          onClearActivity={() => {
-            void window.pokat
-              .clearActivity()
-              .then(() => setActivity([]))
-              .catch(() => {});
-          }}
-          onSaveRoutines={(next) => {
-            setRoutines(next);
-            void window.pokat.saveRoutines(next);
-          }}
-          onRunRoutineNow={(rt) => {
-            if (isAgentBusyRef.current) return;
-            void handleSendInMain(rt.prompt, null, {
-              enableTerminal: rt.enableTerminal ?? true,
-              enableComputerUse: rt.enableComputerUse ?? false,
-              source: 'schedule',
-              sourceLabel: rt.name,
-              routineId: rt.id,
-            });
-          }}
-          onAskSummary={(prompt) => {
-            if (isAgentBusyRef.current) return;
-            void handleSendInMain(prompt, null);
-          }}
-          onClose={() => setRoutinesOpen(false)}
-        />
-      )}
-
       {paletteOpen && (
         <CommandPalette
           settings={settings}
@@ -1476,13 +1732,17 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
               .catch(() => {});
           }}
           onOpenActivity={(tab) => {
-            setActivityInitialTab(tab ?? 'activity');
-            setRoutinesOpen(true);
+            setInspectorOpen(false);
+            setHubTab(tab === 'schedules' ? 'watch' : tab === 'history' || tab === 'activity' ? 'history' : 'tasks');
+            setHubOpen(true);
           }}
           onTogglePause={(paused) =>
             void patchSettings({ dotPaused: paused })
           }
-          onToggleInspector={() => setInspectorOpen((v) => !v)}
+          onToggleInspector={() => {
+            setHubOpen(false);
+            setInspectorOpen((v) => !v);
+          }}
           onToggleTheme={() =>
             void patchSettings({
               theme: settingsRef.current.theme === 'light' ? 'dark' : 'light',

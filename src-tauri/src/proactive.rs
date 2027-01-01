@@ -11,9 +11,11 @@ use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATU
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::GetSystemTimes;
 
-use crate::{storage, win32};
+use crate::{context_tracker, storage, win32};
 
 const ALERT_COOLDOWN_MS: i64 = 60 * 60 * 1000;
+const TASK_REMIND_COOLDOWN_MS: i64 = 4 * 60 * 60 * 1000;
+const DOWNLOAD_REMIND_COOLDOWN_MS: i64 = 24 * 60 * 60 * 1000;
 const RAM_WARN_PCT: u32 = 92;
 const DISK_WARN_GB: f64 = 8.0;
 
@@ -216,6 +218,239 @@ pub fn evaluate_health_alerts(
     None
 }
 
+fn inspect_downloads_stats() -> (usize, f64) {
+    let Some(dl_dir) = dirs::download_dir() else {
+        return (0, 0.0);
+    };
+    let Ok(rd) = std::fs::read_dir(dl_dir) else {
+        return (0, 0.0);
+    };
+    let mut count = 0usize;
+    let mut total_bytes = 0u64;
+    for entry in rd.flatten() {
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_file() {
+                count += 1;
+                total_bytes = total_bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    let gb = total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+    (count, (gb * 10.0).round() / 10.0)
+}
+
+pub fn evaluate_heartbeat_state(
+    action_items: &mut [serde_json::Value],
+    notes: &mut Vec<serde_json::Value>,
+    snap: Option<SystemHealthSnapshot>,
+    top_app_line: &str,
+    active_watchers: usize,
+    active_routines: usize,
+    downloads_count: usize,
+    downloads_gb: f64,
+    now_ms: i64,
+    manual: bool,
+    last_dl_remind_ms: &mut i64,
+) -> (Vec<String>, bool, String) {
+    let mut findings: Vec<String> = Vec::new();
+    let mut open_count = 0usize;
+
+    for item in action_items.iter_mut() {
+        if item["status"].as_str().unwrap_or("open") != "open" {
+            continue;
+        }
+        open_count += 1;
+        if let Some(due_at) = item["dueAt"].as_i64() {
+            let last_rem = item["lastRemindedAt"].as_i64().unwrap_or(0);
+            let cooldown_ok = manual || (now_ms - last_rem >= TASK_REMIND_COOLDOWN_MS);
+            if cooldown_ok && due_at <= now_ms + 30 * 60 * 1000 {
+                let title = item["title"].as_str().unwrap_or("할 일");
+                if due_at <= now_ms {
+                    findings.push(format!("기한이 지난 할 일: {title}"));
+                } else {
+                    findings.push(format!("30분 내 예정된 할 일: {title}"));
+                }
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("lastRemindedAt".to_string(), json!(now_ms));
+                }
+            }
+        }
+    }
+
+    if let Some(s) = snap {
+        if s.memory_load_pct >= RAM_WARN_PCT {
+            findings.push(format!(
+                "메모리 사용률이 {}%입니다 (여유 {:.1} GB).",
+                s.memory_load_pct, s.avail_ram_gb
+            ));
+        }
+        if s.free_disk_gb < DISK_WARN_GB {
+            findings.push(format!(
+                "C 드라이브 여유 공간이 {:.1} GB로 부족합니다.",
+                s.free_disk_gb
+            ));
+        }
+    }
+
+    if (downloads_count >= 25 || downloads_gb >= 5.0)
+        && (manual || now_ms - *last_dl_remind_ms >= DOWNLOAD_REMIND_COOLDOWN_MS)
+    {
+        *last_dl_remind_ms = now_ms;
+        findings.push(format!(
+            "다운로드 폴더에 파일 {}개({:.1} GB)가 쌓여 있습니다.",
+            downloads_count, downloads_gb
+        ));
+    }
+
+    let health_line = match snap {
+        Some(s) => format!(
+            "메모리 {}% ({:.1} GB 여유), C 드라이브 {:.1} GB 여유",
+            s.memory_load_pct, s.avail_ram_gb, s.free_disk_gb
+        ),
+        None => "시스템 수치 조회 대기".to_string(),
+    };
+    let time_label = Local::now().format("%m월 %d일 %H:%M").to_string();
+    let note_content = format!(
+        "최근 점검: {time_label}\n- 시스템: {health_line}\n- 최근 주 사용 앱: {top_app_line}\n- 열린 할 일: {open_count}개, 활성 감시: {active_watchers}개, 활성 예약: {active_routines}개\n- 다운로드 폴더: 파일 {downloads_count}개 ({downloads_gb:.1} GB)"
+    );
+
+    let updated_note = storage::upsert_note_in_list(
+        notes,
+        json!({
+            "scope": "agent_note",
+            "title": "PC 상태 및 작업 맥락",
+            "content": note_content,
+            "tags": ["heartbeat", "pc"],
+        }),
+    )
+    .is_ok();
+
+    let summary = if findings.is_empty() {
+        "점검 완료 (특이 사항 없음)".to_string()
+    } else {
+        findings.join(" / ")
+    };
+
+    (findings, updated_note, summary)
+}
+
+pub fn run_heartbeat_sweep(app: Option<&AppHandle>, manual: bool) -> serde_json::Value {
+    static LAST_DL_REMIND: OnceLock<Mutex<i64>> = OnceLock::new();
+    let mut dl_guard = LAST_DL_REMIND
+        .get_or_init(|| Mutex::new(0))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    let now_ms = Local::now().timestamp_millis();
+    let snap = read_system_health();
+    let mut action_items = storage::load_action_items()
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut notes = storage::load_notes().as_array().cloned().unwrap_or_default();
+    let watchers = storage::load_watchers()
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let routines = storage::load_routines()
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let active_watchers = watchers
+        .iter()
+        .filter(|w| w["enabled"].as_bool().unwrap_or(false))
+        .count();
+    let active_routines = routines
+        .iter()
+        .filter(|r| r["enabled"].as_bool().unwrap_or(false))
+        .count();
+
+    let pc_hist = context_tracker::query_pc_history(Some(6.0), None);
+    let top_app_line = pc_hist["topApps"]
+        .as_array()
+        .map(|arr| {
+            let parts: Vec<String> = arr
+                .iter()
+                .take(2)
+                .filter_map(|x| {
+                    let name = x["appName"].as_str()?;
+                    let mins = (x["totalSec"].as_i64().unwrap_or(0) / 60).max(1);
+                    Some(format!("{name} {mins}분"))
+                })
+                .collect();
+            if parts.is_empty() {
+                "기록 없음".to_string()
+            } else {
+                parts.join(", ")
+            }
+        })
+        .unwrap_or_else(|| "기록 없음".to_string());
+
+    let (dl_count, dl_gb) = inspect_downloads_stats();
+    let (findings, updated_note, summary) = evaluate_heartbeat_state(
+        &mut action_items,
+        &mut notes,
+        snap,
+        &top_app_line,
+        active_watchers,
+        active_routines,
+        dl_count,
+        dl_gb,
+        now_ms,
+        manual,
+        &mut dl_guard,
+    );
+
+    let _ = storage::save_action_items(serde_json::Value::Array(action_items.clone()));
+    if updated_note {
+        let _ = storage::save_notes(serde_json::Value::Array(notes.clone()));
+    }
+
+    let mut notified = false;
+    if let Some(handle) = app {
+        if updated_note {
+            let _ = handle.emit("pokat:notes-updated", serde_json::Value::Array(notes));
+        }
+        let _ = handle.emit(
+            "pokat:action-items-updated",
+            serde_json::Value::Array(action_items),
+        );
+        if !findings.is_empty() {
+            let title = "백그라운드 점검".to_string();
+            let message = findings.join("\n");
+            if let Ok(updated_act) =
+                storage::append_activity_item("health", &title, &message, "info", false, None)
+            {
+                let _ = handle.emit("pokat:activity-updated", updated_act);
+            }
+            let _ = handle.emit(
+                "pokat:proactive-event",
+                json!({
+                    "kind": "heartbeat",
+                    "title": title,
+                    "message": message,
+                    "findings": findings,
+                    "severity": "info",
+                    "createdAt": now_ms,
+                }),
+            );
+            notified = true;
+            let settings = storage::load_settings();
+            if settings["notificationMode"].as_str().unwrap_or("background") != "never" {
+                let _ = win32::send_notification(&title, &message);
+            }
+        }
+    }
+
+    json!({
+        "checkedAt": now_ms,
+        "findings": findings,
+        "updatedNote": updated_note,
+        "notified": notified,
+        "summary": summary,
+    })
+}
+
 pub fn spawn_proactive_watcher(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(60));
@@ -299,6 +534,10 @@ pub fn spawn_proactive_watcher(app: AppHandle) {
                     }
                 }
             }
+            // 3) Quiet autonomous heartbeat sweep every 30 minutes
+            if tick_count % 30 == 0 {
+                let _ = run_heartbeat_sweep(Some(&app), false);
+            }
         }
     });
 }
@@ -348,5 +587,43 @@ mod tests {
         assert!(t.total_ram_gb > 0.0);
         assert!(t.cpu_percent <= 100);
         assert!(t.disk_used_pct <= 100);
+    }
+
+    #[test]
+    fn heartbeat_detects_due_action_items_and_updates_agent_note() {
+        let now = 2_000_000_000_000i64;
+        let mut items = vec![json!({
+            "id": "ai1",
+            "title": "백업 외장하드 연결",
+            "status": "open",
+            "dueAt": now - 60_000,
+        })];
+        let mut notes = Vec::new();
+        let mut last_dl = 0i64;
+        let (findings, updated_note, summary) = evaluate_heartbeat_state(
+            &mut items,
+            &mut notes,
+            Some(SystemHealthSnapshot {
+                memory_load_pct: 48,
+                avail_ram_gb: 16.0,
+                total_ram_gb: 32.0,
+                free_disk_gb: 110.0,
+                total_disk_gb: 500.0,
+            }),
+            "VS Code 42분",
+            2,
+            1,
+            30,
+            6.2,
+            now,
+            false,
+            &mut last_dl,
+        );
+        assert!(updated_note);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0]["scope"].as_str(), Some("agent_note"));
+        assert!(findings.iter().any(|f| f.contains("백업 외장하드 연결")));
+        assert!(findings.iter().any(|f| f.contains("다운로드 폴더")));
+        assert!(summary.contains("백업 외장하드 연결"));
     }
 }

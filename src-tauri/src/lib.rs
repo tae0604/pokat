@@ -13,6 +13,7 @@ mod routines;
 mod storage;
 mod terminal;
 mod updater;
+mod watchers;
 mod web;
 mod win32;
 
@@ -437,6 +438,102 @@ fn clear_activity_cmd(app: AppHandle) -> Result<(), String> {
     storage::clear_activity()?;
     let _ = app.emit("pokat:activity-updated", json!([]));
     Ok(())
+}
+
+#[tauri::command]
+fn get_action_items_cmd() -> Value {
+    storage::load_action_items()
+}
+
+#[tauri::command]
+fn upsert_action_item_cmd(app: AppHandle, item: Value) -> Result<Value, String> {
+    let next = storage::upsert_action_item_entry(item)?;
+    let _ = app.emit("pokat:action-items-updated", next.clone());
+    Ok(next)
+}
+
+#[tauri::command]
+fn toggle_action_item_cmd(
+    app: AppHandle,
+    id_or_title: String,
+    status: String,
+) -> Result<Value, String> {
+    let res = storage::toggle_action_item_entry(&id_or_title, &status)?;
+    if res["ok"].as_bool() == Some(true) {
+        let _ = app.emit("pokat:action-items-updated", res["items"].clone());
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+fn delete_action_item_cmd(app: AppHandle, id_or_title: String) -> Result<Value, String> {
+    let res = storage::delete_action_item_entry(&id_or_title)?;
+    if res["ok"].as_bool() == Some(true) {
+        let _ = app.emit("pokat:action-items-updated", res["items"].clone());
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+fn get_notes_cmd() -> Value {
+    storage::load_notes()
+}
+
+#[tauri::command]
+fn upsert_note_cmd(app: AppHandle, note: Value) -> Result<Value, String> {
+    let next = storage::upsert_note_entry(note)?;
+    let _ = app.emit("pokat:notes-updated", next.clone());
+    Ok(next)
+}
+
+#[tauri::command]
+fn delete_note_cmd(app: AppHandle, id_or_title: String) -> Result<Value, String> {
+    let res = storage::delete_note_entry(&id_or_title)?;
+    if res["ok"].as_bool() == Some(true) {
+        let _ = app.emit("pokat:notes-updated", res["notes"].clone());
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+fn get_watchers_cmd() -> Value {
+    storage::load_watchers()
+}
+
+#[tauri::command]
+fn upsert_watcher_cmd(app: AppHandle, watcher: Value) -> Result<Value, String> {
+    let next = storage::upsert_watcher_entry(watcher)?;
+    let _ = app.emit("pokat:watchers-updated", next.clone());
+    Ok(next)
+}
+
+#[tauri::command]
+fn toggle_watcher_cmd(
+    app: AppHandle,
+    id_or_name: String,
+    enabled: bool,
+) -> Result<Value, String> {
+    let res = storage::toggle_watcher_entry(&id_or_name, enabled)?;
+    if res["ok"].as_bool() == Some(true) {
+        let _ = app.emit("pokat:watchers-updated", res["watchers"].clone());
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+fn delete_watcher_cmd(app: AppHandle, id_or_name: String) -> Result<Value, String> {
+    let res = storage::delete_watcher_entry(&id_or_name)?;
+    if res["ok"].as_bool() == Some(true) {
+        let _ = app.emit("pokat:watchers-updated", res["watchers"].clone());
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+async fn run_heartbeat_now_cmd(app: AppHandle) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || proactive::run_heartbeat_sweep(Some(&app), true))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1200,6 +1297,7 @@ pub fn run() {
                 routines::spawn_routine_scheduler(handle.clone());
                 context_tracker::spawn_context_tracker();
                 clipboard_watch::spawn_clipboard_watcher(handle.clone());
+                watchers::spawn_watcher_daemon(handle.clone());
                 proactive::spawn_proactive_watcher(handle);
             }
 
@@ -1227,6 +1325,18 @@ pub fn run() {
             append_activity_cmd,
             mark_all_activity_read_cmd,
             clear_activity_cmd,
+            get_action_items_cmd,
+            upsert_action_item_cmd,
+            toggle_action_item_cmd,
+            delete_action_item_cmd,
+            get_notes_cmd,
+            upsert_note_cmd,
+            delete_note_cmd,
+            get_watchers_cmd,
+            upsert_watcher_cmd,
+            toggle_watcher_cmd,
+            delete_watcher_cmd,
+            run_heartbeat_now_cmd,
             get_pc_history_cmd,
             clear_pc_history_cmd,
             get_system_telemetry_cmd,

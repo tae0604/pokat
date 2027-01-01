@@ -217,6 +217,12 @@ export interface ToolResult {
   running?: boolean;
 }
 
+export interface AutonomousUpdateChip {
+  kind: 'note' | 'action_item' | 'watcher' | 'schedule';
+  label: string;
+  tab: 'tasks' | 'notes' | 'watch';
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'tool';
@@ -224,6 +230,8 @@ export interface ChatMessage {
   createdAt: number;
   source?: 'user' | 'schedule' | 'proactive';
   sourceLabel?: string;
+  replyTo?: { id: string; role: 'user' | 'assistant'; excerpt: string };
+  autonomousUpdates?: AutonomousUpdateChip[];
   imageBase64?: string;
   imageMimeType?: string;
   toolCalls?: ToolCall[];
@@ -284,6 +292,57 @@ export interface DotActivityItem {
   routineId?: string;
 }
 
+export interface PokatActionItem {
+  id: string;
+  title: string;
+  detail?: string;
+  status: 'open' | 'done';
+  priority?: 'normal' | 'high';
+  dueAt?: number;
+  source: 'pokat' | 'user';
+  createdAt: number;
+  updatedAt: number;
+  completedAt?: number;
+  lastRemindedAt?: number;
+}
+
+export interface PokatNote {
+  id: string;
+  scope: 'user_note' | 'agent_note';
+  title: string;
+  content: string;
+  tags: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type WatcherKind = 'process_exit' | 'folder_change' | 'web_change';
+
+export interface PokatWatcher {
+  id: string;
+  name: string;
+  kind: WatcherKind;
+  target: string;
+  prompt: string;
+  enabled: boolean;
+  oneShot?: boolean;
+  checkIntervalMinutes?: number;
+  statusText?: string;
+  seenRunning?: boolean;
+  lastCheckedAt?: number;
+  lastTriggeredAt?: number;
+  triggerCount?: number;
+  createdAt: number;
+}
+
+export interface HeartbeatRunResult {
+  checkedAt: number;
+  findings: string[];
+  updatedNote: boolean;
+  notified: boolean;
+  summary: string;
+}
+
 export interface PcHistoryEntry {
   id: string;
   appName: string;
@@ -337,10 +396,11 @@ export interface AttachedFileItem {
 }
 
 export interface ProactiveEventPayload {
-  kind: 'health' | 'briefing';
+  kind: 'health' | 'briefing' | 'heartbeat' | 'watcher';
   title: string;
   prompt?: string;
   message: string;
+  findings?: string[];
   severity?: 'info' | 'warn';
   createdAt: number;
 }
@@ -568,6 +628,30 @@ export interface PokatBridge {
     idOrName: string,
   ) => Promise<{ ok: boolean; deleted?: string; routines: PokatRoutine[] }>;
   getActivity: () => Promise<DotActivityItem[]>;
+  getActionItems: () => Promise<PokatActionItem[]>;
+  upsertActionItem: (item: Partial<PokatActionItem> & { title: string }) => Promise<PokatActionItem[]>;
+  toggleActionItem: (
+    idOrTitle: string,
+    status: 'open' | 'done',
+  ) => Promise<{ ok: boolean; item?: PokatActionItem; items: PokatActionItem[] }>;
+  deleteActionItem: (
+    idOrTitle: string,
+  ) => Promise<{ ok: boolean; deleted?: string; items: PokatActionItem[] }>;
+  getNotes: () => Promise<PokatNote[]>;
+  upsertNote: (note: Partial<PokatNote> & { scope: 'user_note' | 'agent_note'; title: string; content: string }) => Promise<PokatNote[]>;
+  deleteNote: (
+    idOrTitle: string,
+  ) => Promise<{ ok: boolean; deleted?: string; notes: PokatNote[] }>;
+  getWatchers: () => Promise<PokatWatcher[]>;
+  upsertWatcher: (watcher: Partial<PokatWatcher> & { name: string; kind: WatcherKind; target: string; prompt: string }) => Promise<PokatWatcher[]>;
+  toggleWatcher: (
+    idOrName: string,
+    enabled: boolean,
+  ) => Promise<{ ok: boolean; watcher?: PokatWatcher; watchers: PokatWatcher[] }>;
+  deleteWatcher: (
+    idOrName: string,
+  ) => Promise<{ ok: boolean; deleted?: string; watchers: PokatWatcher[] }>;
+  runHeartbeatNow: () => Promise<HeartbeatRunResult>;
   appendActivity: (
     item: Omit<DotActivityItem, 'id' | 'createdAt' | 'read'> & { read?: boolean },
   ) => Promise<DotActivityItem[]>;
@@ -654,6 +738,10 @@ export interface PokatBridge {
   onRoutineTrigger: (cb: (routine: PokatRoutine) => void) => () => void;
   onRoutinesUpdated: (cb: (routines: PokatRoutine[]) => void) => () => void;
   onActivityUpdated: (cb: (items: DotActivityItem[]) => void) => () => void;
+  onActionItemsUpdated: (cb: (items: PokatActionItem[]) => void) => () => void;
+  onNotesUpdated: (cb: (notes: PokatNote[]) => void) => () => void;
+  onWatchersUpdated: (cb: (watchers: PokatWatcher[]) => void) => () => void;
+  onWatcherTrigger: (cb: (ev: { watcher: PokatWatcher; eventDetail: string }) => void) => () => void;
   onClipboardUpdated: (cb: (items: ClipboardHistoryItem[]) => void) => () => void;
   onProactiveEvent: (cb: (ev: ProactiveEventPayload) => void) => () => void;
   onDotPauseToggled: (cb: (paused: boolean) => void) => () => void;

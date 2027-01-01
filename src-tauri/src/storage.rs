@@ -610,6 +610,502 @@ pub fn delete_memory_entry(id_or_query: &str) -> Result<Value, String> {
     Ok(res)
 }
 
+// --- Persistent Dot Action Items (Open Loops) ---
+
+pub fn load_action_items() -> Value {
+    read_json("action_items.json", json!([]))
+}
+
+pub fn save_action_items(items: Value) -> Result<(), String> {
+    write_json("action_items.json", &items)
+}
+
+pub fn upsert_action_item_in_list(
+    list: &mut Vec<Value>,
+    mut item: Value,
+) -> Result<Value, String> {
+    let title = item["title"].as_str().unwrap_or("").trim().to_string();
+    if title.is_empty() {
+        return Err("할 일 제목이 비어 있습니다.".to_string());
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let explicit_id = item["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let norm_title = title.to_lowercase();
+
+    let existing_pos = explicit_id
+        .as_deref()
+        .and_then(|eid| list.iter().position(|x| x["id"].as_str() == Some(eid)))
+        .or_else(|| {
+            list.iter().position(|x| {
+                x["status"].as_str().unwrap_or("open") == "open"
+                    && x["title"]
+                        .as_str()
+                        .map(|t| t.trim().to_lowercase() == norm_title)
+                        .unwrap_or(false)
+            })
+        });
+
+    if let Some(pos) = existing_pos {
+        let mut cur = list.remove(pos);
+        if let (Some(dst), Some(src)) = (cur.as_object_mut(), item.as_object()) {
+            dst.insert("title".to_string(), json!(title));
+            if let Some(d) = src.get("detail") {
+                dst.insert("detail".to_string(), d.clone());
+            }
+            if let Some(p) = src.get("priority") {
+                dst.insert("priority".to_string(), p.clone());
+            }
+            if let Some(due) = src.get("dueAt") {
+                dst.insert("dueAt".to_string(), due.clone());
+            }
+            if let Some(st) = src.get("status").and_then(|v| v.as_str()) {
+                dst.insert("status".to_string(), json!(st));
+                if st == "done" {
+                    dst.insert("completedAt".to_string(), json!(now));
+                }
+            }
+            if let Some(lr) = src.get("lastRemindedAt") {
+                dst.insert("lastRemindedAt".to_string(), lr.clone());
+            }
+            dst.insert("updatedAt".to_string(), json!(now));
+        }
+        list.insert(0, cur);
+    } else {
+        let id = explicit_id.unwrap_or_else(|| format!("act_item_{now}_{}", list.len()));
+        if let Some(obj) = item.as_object_mut() {
+            obj.insert("id".to_string(), json!(id));
+            obj.insert("title".to_string(), json!(title));
+            let st = obj
+                .get("status")
+                .and_then(|v| v.as_str())
+                .filter(|s| *s == "done" || *s == "open")
+                .unwrap_or("open")
+                .to_string();
+            obj.insert("status".to_string(), json!(st));
+            let src = obj
+                .get("source")
+                .and_then(|v| v.as_str())
+                .filter(|s| *s == "user" || *s == "pokat")
+                .unwrap_or("pokat")
+                .to_string();
+            obj.insert("source".to_string(), json!(src));
+            if obj.get("priority").and_then(|v| v.as_str()).is_none() {
+                obj.insert("priority".to_string(), json!("normal"));
+            }
+            obj.insert("createdAt".to_string(), json!(now));
+            obj.insert("updatedAt".to_string(), json!(now));
+        }
+        list.insert(0, item);
+    }
+
+    if list.len() > 150 {
+        list.truncate(150);
+    }
+    Ok(Value::Array(list.clone()))
+}
+
+pub fn toggle_action_item_in_list(
+    list: &mut [Value],
+    id_or_title: &str,
+    status: &str,
+) -> Value {
+    let needle = id_or_title.trim().to_lowercase();
+    if needle.is_empty() {
+        return json!({ "ok": false, "items": list });
+    }
+    let next_status = if status.trim().eq_ignore_ascii_case("done") {
+        "done"
+    } else {
+        "open"
+    };
+    let pos = list
+        .iter()
+        .position(|x| x["id"].as_str().map(|s| s.to_lowercase() == needle).unwrap_or(false))
+        .or_else(|| {
+            list.iter().position(|x| {
+                x["title"]
+                    .as_str()
+                    .map(|s| s.to_lowercase().contains(&needle))
+                    .unwrap_or(false)
+            })
+        });
+    if let Some(idx) = pos {
+        let now = chrono::Utc::now().timestamp_millis();
+        if let Some(obj) = list[idx].as_object_mut() {
+            obj.insert("status".to_string(), json!(next_status));
+            obj.insert("updatedAt".to_string(), json!(now));
+            if next_status == "done" {
+                obj.insert("completedAt".to_string(), json!(now));
+            } else {
+                obj.remove("completedAt");
+            }
+        }
+        let cloned = list[idx].clone();
+        return json!({ "ok": true, "item": cloned, "items": list });
+    }
+    json!({ "ok": false, "items": list })
+}
+
+pub fn delete_action_item_in_list(list: &mut Vec<Value>, id_or_title: &str) -> Value {
+    let needle = id_or_title.trim().to_lowercase();
+    if needle.is_empty() {
+        return json!({ "ok": false, "items": list });
+    }
+    let pos = list
+        .iter()
+        .position(|x| x["id"].as_str().map(|s| s.to_lowercase() == needle).unwrap_or(false))
+        .or_else(|| {
+            list.iter().position(|x| {
+                x["title"]
+                    .as_str()
+                    .map(|s| s.to_lowercase().contains(&needle))
+                    .unwrap_or(false)
+            })
+        });
+    if let Some(idx) = pos {
+        let removed = list.remove(idx);
+        let deleted = removed["title"].as_str().unwrap_or("").to_string();
+        return json!({ "ok": true, "deleted": deleted, "items": list });
+    }
+    json!({ "ok": false, "items": list })
+}
+
+pub fn upsert_action_item_entry(item: Value) -> Result<Value, String> {
+    let mut list = load_action_items().as_array().cloned().unwrap_or_default();
+    let next = upsert_action_item_in_list(&mut list, item)?;
+    save_action_items(next.clone())?;
+    Ok(next)
+}
+
+pub fn toggle_action_item_entry(id_or_title: &str, status: &str) -> Result<Value, String> {
+    let mut list = load_action_items().as_array().cloned().unwrap_or_default();
+    let res = toggle_action_item_in_list(&mut list, id_or_title, status);
+    if res["ok"].as_bool() == Some(true) {
+        save_action_items(Value::Array(list))?;
+    }
+    Ok(res)
+}
+
+pub fn delete_action_item_entry(id_or_title: &str) -> Result<Value, String> {
+    let mut list = load_action_items().as_array().cloned().unwrap_or_default();
+    let res = delete_action_item_in_list(&mut list, id_or_title);
+    if res["ok"].as_bool() == Some(true) {
+        save_action_items(Value::Array(list))?;
+    }
+    Ok(res)
+}
+
+// --- Persistent Dot Notes (user_note / agent_note) ---
+
+pub fn load_notes() -> Value {
+    read_json("pokat_notes.json", json!([]))
+}
+
+pub fn save_notes(notes: Value) -> Result<(), String> {
+    write_json("pokat_notes.json", &notes)
+}
+
+pub fn upsert_note_in_list(list: &mut Vec<Value>, mut note: Value) -> Result<Value, String> {
+    let title = note["title"].as_str().unwrap_or("").trim().to_string();
+    let content = note["content"].as_str().unwrap_or("").trim().to_string();
+    if title.is_empty() || content.is_empty() {
+        return Err("노트 제목과 내용을 입력해야 합니다.".to_string());
+    }
+    let scope = match note["scope"].as_str().unwrap_or("user_note").trim() {
+        "agent_note" | "agent" => "agent_note",
+        _ => "user_note",
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    let norm_title = title.to_lowercase();
+    let explicit_id = note["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    let pos = explicit_id
+        .as_deref()
+        .and_then(|eid| list.iter().position(|n| n["id"].as_str() == Some(eid)))
+        .or_else(|| {
+            list.iter().position(|n| {
+                n["scope"].as_str().unwrap_or("user_note") == scope
+                    && n["title"]
+                        .as_str()
+                        .map(|t| t.trim().to_lowercase() == norm_title)
+                        .unwrap_or(false)
+            })
+        });
+
+    if let Some(idx) = pos {
+        let mut cur = list.remove(idx);
+        if let Some(obj) = cur.as_object_mut() {
+            obj.insert("scope".to_string(), json!(scope));
+            obj.insert("title".to_string(), json!(title));
+            obj.insert("content".to_string(), json!(content));
+            if let Some(tags) = note.get("tags") {
+                obj.insert("tags".to_string(), tags.clone());
+            }
+            obj.insert("updatedAt".to_string(), json!(now));
+        }
+        list.insert(0, cur);
+    } else {
+        let id = explicit_id.unwrap_or_else(|| format!("note_{now}_{}", list.len()));
+        if let Some(obj) = note.as_object_mut() {
+            obj.insert("id".to_string(), json!(id));
+            obj.insert("scope".to_string(), json!(scope));
+            obj.insert("title".to_string(), json!(title));
+            obj.insert("content".to_string(), json!(content));
+            if !obj.get("tags").map(|v| v.is_array()).unwrap_or(false) {
+                obj.insert("tags".to_string(), json!([]));
+            }
+            obj.insert("createdAt".to_string(), json!(now));
+            obj.insert("updatedAt".to_string(), json!(now));
+        }
+        list.insert(0, note);
+    }
+
+    if list.len() > 120 {
+        list.truncate(120);
+    }
+    Ok(Value::Array(list.clone()))
+}
+
+pub fn delete_note_in_list(list: &mut Vec<Value>, id_or_title: &str) -> Value {
+    let needle = id_or_title.trim().to_lowercase();
+    if needle.is_empty() {
+        return json!({ "ok": false, "notes": list });
+    }
+    let pos = list
+        .iter()
+        .position(|n| n["id"].as_str().map(|s| s.to_lowercase() == needle).unwrap_or(false))
+        .or_else(|| {
+            list.iter().position(|n| {
+                n["title"]
+                    .as_str()
+                    .map(|s| s.to_lowercase().contains(&needle))
+                    .unwrap_or(false)
+                    || n["content"]
+                        .as_str()
+                        .map(|s| s.to_lowercase().contains(&needle))
+                        .unwrap_or(false)
+            })
+        });
+    if let Some(idx) = pos {
+        let removed = list.remove(idx);
+        let deleted = removed["title"].as_str().unwrap_or("").to_string();
+        return json!({ "ok": true, "deleted": deleted, "notes": list });
+    }
+    json!({ "ok": false, "notes": list })
+}
+
+pub fn upsert_note_entry(note: Value) -> Result<Value, String> {
+    let mut list = load_notes().as_array().cloned().unwrap_or_default();
+    let next = upsert_note_in_list(&mut list, note)?;
+    save_notes(next.clone())?;
+    Ok(next)
+}
+
+pub fn delete_note_entry(id_or_title: &str) -> Result<Value, String> {
+    let mut list = load_notes().as_array().cloned().unwrap_or_default();
+    let res = delete_note_in_list(&mut list, id_or_title);
+    if res["ok"].as_bool() == Some(true) {
+        save_notes(Value::Array(list))?;
+    }
+    Ok(res)
+}
+
+// --- Persistent Condition Watchers ---
+
+pub fn load_watchers() -> Value {
+    read_json("watchers.json", json!([]))
+}
+
+pub fn save_watchers(watchers: Value) -> Result<(), String> {
+    write_json("watchers.json", &watchers)
+}
+
+pub fn upsert_watcher_in_list(
+    list: &mut Vec<Value>,
+    mut watcher: Value,
+) -> Result<Value, String> {
+    let name = watcher["name"].as_str().unwrap_or("").trim().to_string();
+    let target = watcher["target"].as_str().unwrap_or("").trim().to_string();
+    let prompt = watcher["prompt"].as_str().unwrap_or("").trim().to_string();
+    let kind = match watcher["kind"].as_str().unwrap_or("").trim() {
+        "process_exit" => "process_exit",
+        "folder_change" => "folder_change",
+        "web_change" => "web_change",
+        _ => return Err("지원하지 않는 감시 유형입니다.".to_string()),
+    };
+    if name.is_empty() || target.is_empty() || prompt.is_empty() {
+        return Err("감시 이름, 대상, 알림 지시가 필요합니다.".to_string());
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let explicit_id = watcher["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let norm_target = target.to_lowercase();
+
+    let pos = explicit_id
+        .as_deref()
+        .and_then(|eid| list.iter().position(|w| w["id"].as_str() == Some(eid)))
+        .or_else(|| {
+            list.iter().position(|w| {
+                w["kind"].as_str() == Some(kind)
+                    && w["target"]
+                        .as_str()
+                        .map(|t| t.trim().to_lowercase() == norm_target)
+                        .unwrap_or(false)
+            })
+        });
+
+    if let Some(idx) = pos {
+        let mut cur = list.remove(idx);
+        if let (Some(dst), Some(src)) = (cur.as_object_mut(), watcher.as_object()) {
+            dst.insert("name".to_string(), json!(name));
+            dst.insert("kind".to_string(), json!(kind));
+            dst.insert("target".to_string(), json!(target));
+            dst.insert("prompt".to_string(), json!(prompt));
+            dst.insert("enabled".to_string(), json!(src.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true)));
+            if let Some(iv) = src.get("checkIntervalMinutes") {
+                dst.insert("checkIntervalMinutes".to_string(), iv.clone());
+            }
+            if let Some(os) = src.get("oneShot") {
+                dst.insert("oneShot".to_string(), os.clone());
+            }
+        }
+        list.insert(0, cur);
+    } else {
+        let id = explicit_id.unwrap_or_else(|| format!("wt_{now}_{}", list.len()));
+        if let Some(obj) = watcher.as_object_mut() {
+            obj.insert("id".to_string(), json!(id));
+            obj.insert("name".to_string(), json!(name));
+            obj.insert("kind".to_string(), json!(kind));
+            obj.insert("target".to_string(), json!(target));
+            obj.insert("prompt".to_string(), json!(prompt));
+            if obj.get("enabled").and_then(|v| v.as_bool()).is_none() {
+                obj.insert("enabled".to_string(), json!(true));
+            }
+            if obj.get("oneShot").and_then(|v| v.as_bool()).is_none() {
+                obj.insert("oneShot".to_string(), json!(kind == "process_exit"));
+            }
+            if obj.get("checkIntervalMinutes").and_then(|v| v.as_u64()).is_none() {
+                obj.insert(
+                    "checkIntervalMinutes".to_string(),
+                    json!(if kind == "web_change" { 30 } else { 1 }),
+                );
+            }
+            if obj.get("triggerCount").and_then(|v| v.as_u64()).is_none() {
+                obj.insert("triggerCount".to_string(), json!(0));
+            }
+            obj.insert(
+                "statusText".to_string(),
+                json!(match kind {
+                    "process_exit" => "실행 감시 준비 중",
+                    "folder_change" => "폴더 기준선 수집 중",
+                    _ => "웹 변화 추적 준비 중",
+                }),
+            );
+            obj.insert("createdAt".to_string(), json!(now));
+        }
+        list.insert(0, watcher);
+    }
+
+    if list.len() > 40 {
+        list.truncate(40);
+    }
+    Ok(Value::Array(list.clone()))
+}
+
+pub fn toggle_watcher_in_list(list: &mut [Value], id_or_name: &str, enabled: bool) -> Value {
+    let needle = id_or_name.trim().to_lowercase();
+    if needle.is_empty() {
+        return json!({ "ok": false, "watchers": list });
+    }
+    let pos = list
+        .iter()
+        .position(|w| w["id"].as_str().map(|s| s.to_lowercase() == needle).unwrap_or(false))
+        .or_else(|| {
+            list.iter().position(|w| {
+                w["name"]
+                    .as_str()
+                    .map(|s| s.to_lowercase().contains(&needle))
+                    .unwrap_or(false)
+                    || w["target"]
+                        .as_str()
+                        .map(|s| s.to_lowercase().contains(&needle))
+                        .unwrap_or(false)
+            })
+        });
+    if let Some(idx) = pos {
+        if let Some(obj) = list[idx].as_object_mut() {
+            obj.insert("enabled".to_string(), json!(enabled));
+        }
+        let cloned = list[idx].clone();
+        return json!({ "ok": true, "watcher": cloned, "watchers": list });
+    }
+    json!({ "ok": false, "watchers": list })
+}
+
+pub fn delete_watcher_in_list(list: &mut Vec<Value>, id_or_name: &str) -> Value {
+    let needle = id_or_name.trim().to_lowercase();
+    if needle.is_empty() {
+        return json!({ "ok": false, "watchers": list });
+    }
+    let pos = list
+        .iter()
+        .position(|w| w["id"].as_str().map(|s| s.to_lowercase() == needle).unwrap_or(false))
+        .or_else(|| {
+            list.iter().position(|w| {
+                w["name"]
+                    .as_str()
+                    .map(|s| s.to_lowercase().contains(&needle))
+                    .unwrap_or(false)
+                    || w["target"]
+                        .as_str()
+                        .map(|s| s.to_lowercase().contains(&needle))
+                        .unwrap_or(false)
+            })
+        });
+    if let Some(idx) = pos {
+        let removed = list.remove(idx);
+        let deleted = removed["name"].as_str().unwrap_or("").to_string();
+        return json!({ "ok": true, "deleted": deleted, "watchers": list });
+    }
+    json!({ "ok": false, "watchers": list })
+}
+
+pub fn upsert_watcher_entry(watcher: Value) -> Result<Value, String> {
+    let mut list = load_watchers().as_array().cloned().unwrap_or_default();
+    let next = upsert_watcher_in_list(&mut list, watcher)?;
+    save_watchers(next.clone())?;
+    Ok(next)
+}
+
+pub fn toggle_watcher_entry(id_or_name: &str, enabled: bool) -> Result<Value, String> {
+    let mut list = load_watchers().as_array().cloned().unwrap_or_default();
+    let res = toggle_watcher_in_list(&mut list, id_or_name, enabled);
+    if res["ok"].as_bool() == Some(true) {
+        save_watchers(Value::Array(list))?;
+    }
+    Ok(res)
+}
+
+pub fn delete_watcher_entry(id_or_name: &str) -> Result<Value, String> {
+    let mut list = load_watchers().as_array().cloned().unwrap_or_default();
+    let res = delete_watcher_in_list(&mut list, id_or_name);
+    if res["ok"].as_bool() == Some(true) {
+        save_watchers(Value::Array(list))?;
+    }
+    Ok(res)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -673,5 +1169,48 @@ mod tests {
         assert!(!is_legacy_default_persona(""));
         assert!(!is_legacy_default_persona("친근한 반말로 짧게 답해줘."));
         assert!(!is_legacy_default_persona("당신은 Pokat이지만 반말로 짧게만 말해줘."));
+    }
+
+    #[test]
+    fn action_items_notes_and_watchers_crud_dedupe() {
+        let mut items = Vec::new();
+        upsert_action_item_in_list(&mut items, json!({ "title": "백업 파일 정리" })).unwrap();
+        upsert_action_item_in_list(&mut items, json!({ "title": "백업 파일 정리", "priority": "high" })).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["priority"].as_str(), Some("high"));
+        let tog = toggle_action_item_in_list(&mut items, "백업", "done");
+        assert_eq!(tog["ok"].as_bool(), Some(true));
+        assert_eq!(items[0]["status"].as_str(), Some("done"));
+        let del = delete_action_item_in_list(&mut items, "백업");
+        assert_eq!(del["ok"].as_bool(), Some(true));
+        assert!(items.is_empty());
+
+        let mut notes = Vec::new();
+        upsert_note_in_list(&mut notes, json!({ "scope": "user_note", "title": "기본 브라우저", "content": "Chrome" })).unwrap();
+        upsert_note_in_list(&mut notes, json!({ "scope": "user_note", "title": "기본 브라우저", "content": "Brave" })).unwrap();
+        upsert_note_in_list(&mut notes, json!({ "scope": "agent_note", "title": "기본 브라우저", "content": "설정 확인됨" })).unwrap();
+        assert_eq!(notes.len(), 2);
+        let del_n = delete_note_in_list(&mut notes, "Brave");
+        assert_eq!(del_n["ok"].as_bool(), Some(true));
+        assert_eq!(notes.len(), 1);
+
+        let mut watchers = Vec::new();
+        upsert_watcher_in_list(&mut watchers, json!({
+            "name": "렌더 감시",
+            "kind": "process_exit",
+            "target": "ffmpeg.exe",
+            "prompt": "렌더 끝났는지 알려줘"
+        })).unwrap();
+        upsert_watcher_in_list(&mut watchers, json!({
+            "name": "렌더 감시 갱신",
+            "kind": "process_exit",
+            "target": "FFMPEG.EXE",
+            "prompt": "완료 보고"
+        })).unwrap();
+        assert_eq!(watchers.len(), 1);
+        assert_eq!(watchers[0]["name"].as_str(), Some("렌더 감시 갱신"));
+        assert_eq!(toggle_watcher_in_list(&mut watchers, "ffmpeg", false)["ok"].as_bool(), Some(true));
+        assert_eq!(delete_watcher_in_list(&mut watchers, "렌더")["ok"].as_bool(), Some(true));
+        assert!(watchers.is_empty());
     }
 }

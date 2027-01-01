@@ -561,6 +561,117 @@ export const POKAT_TOOLS: ToolSchema[] = [
       },
     },
   },
+  {
+    name: 'manage_action_item',
+    description:
+      '포켓이 지속적으로 추적할 사용자의 할 일(오픈 루프)을 추가(add), 완료(complete), 재오픈(reopen), 삭제(delete), 목록 조회(list)합니다.',
+    group: 'dot',
+    mutating: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['add', 'complete', 'reopen', 'delete', 'list'],
+          description: '수행할 동작',
+        },
+        title: { type: 'string', description: '할 일 제목 (add 시 필수)' },
+        detail: { type: 'string', description: '선택 메모' },
+        priority: { type: 'string', enum: ['normal', 'high'] },
+        dueInMinutes: { type: 'number', description: '지금부터 몇 분 뒤가 기한인지 (선택)' },
+        idOrTitle: { type: 'string', description: 'complete/reopen/delete 대상 ID 또는 제목 키워드' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'manage_note',
+    description:
+      '포켓의 장기 노트(user_note: 사용자 취향/환경, agent_note: 포켓의 작업 조사 메모)를 저장(save), 삭제(delete), 조회(list)합니다.',
+    group: 'dot',
+    mutating: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['save', 'delete', 'list'],
+          description: '수행할 동작',
+        },
+        scope: {
+          type: 'string',
+          enum: ['user_note', 'agent_note'],
+          description: 'user_note(사용자 메모) 또는 agent_note(포켓 작업 노트)',
+        },
+        title: { type: 'string', description: '노트 제목' },
+        content: { type: 'string', description: '노트 본문' },
+        idOrTitle: { type: 'string', description: 'delete 대상 ID 또는 키워드' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'create_watcher',
+    description:
+      '백그라운드 조건 감시를 등록합니다. 프로세스 종료 감시(process_exit), 폴더 새 파일 감시(folder_change), 웹 신규 소식 감시(web_change)를 실제 Windows 데몬으로 추적합니다.',
+    group: 'dot',
+    mutating: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        kind: {
+          type: 'string',
+          enum: ['process_exit', 'folder_change', 'web_change'],
+          description: 'process_exit(앱/빌드 종료), folder_change(폴더 새 파일), web_change(웹 새 소식)',
+        },
+        name: { type: 'string', description: '감시 이름 (예: 인코딩 완료 감시)' },
+        target: {
+          type: 'string',
+          description: '프로세스명(ffmpeg.exe), 폴더 절대경로, 또는 웹 검색 키워드',
+        },
+        prompt: { type: 'string', description: '감지 시 포켓이 실행하거나 알려줄 내용' },
+        checkIntervalMinutes: { type: 'number', description: '웹 감시 주기(분, 최소 10)' },
+      },
+      required: ['kind', 'name', 'target', 'prompt'],
+    },
+  },
+  {
+    name: 'list_watchers',
+    description: '등록된 모든 조건 감시(프로세스/폴더/웹) 목록과 현재 상태를 조회합니다.',
+    group: 'dot',
+    mutating: false,
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    name: 'toggle_watcher',
+    description: '조건 감시를 ID 또는 이름으로 일시 중지(enabled=false)하거나 재개(enabled=true)합니다.',
+    group: 'dot',
+    mutating: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        idOrName: { type: 'string', description: '감시 ID 또는 이름 키워드' },
+        enabled: { type: 'boolean' },
+      },
+      required: ['idOrName', 'enabled'],
+    },
+  },
+  {
+    name: 'delete_watcher',
+    description: '조건 감시를 ID 또는 이름으로 삭제합니다.',
+    group: 'dot',
+    mutating: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        idOrName: { type: 'string', description: '감시 ID 또는 이름 키워드' },
+      },
+      required: ['idOrName'],
+    },
+  },
 ];
 
 export function filterTools(opts: {
@@ -613,7 +724,7 @@ export function needsToolsForTurn(messages: ChatMessage[]): boolean {
 }
 
 const PC_OR_ACTION_RE =
-  /(?:열어|열기|실행|켜\s*줘|꺼\s*줘|닫아|종료|틀.{0,2}어|재생|클릭|드래그|스크롤|캡처|스크린샷|화면\s*보|화면\s*확인|볼륨|소리|음량|음소거|밝기|잠금|복사|붙여넣|삭제|지워|저장|설치|업데이트|창\s*목록|열린\s*창|터미널|powershell|\bcmd\b|systeminfo|nvidia-smi|tasklist|내\s*pc|내\s*컴퓨터|사양|그래픽카드|\bgpu\b|\bcpu\b|\bram\b|메모장|크롬|브레이브|엣지|파이어폭스|브라우저|유튜브|카톡|카카오톡|디스코드|스포티파이|멜론|스팀|엑셀|워드|파워포인트|기억해|앞으로\s*.{0,16}(?:해\s*줘|해라)|예약|루틴|리마인더|알림\s*(?:보내|설정|해\s*줘|맞춰)|알려\s*줘.*(?:분|시간|시|내일|매일|매주)|뭐\s*하고\s*있었|pc\s*활동|어떤\s*앱|사용\s*기록|일시\s*중지|재개|만들어\s*줘|작성해\s*줘|수정해\s*줘|고쳐\s*줘|번역해\s*줘|요약해\s*줘|파이썬|자바스크립트|코드\s*(?:짜|작성|수정)|디버그|파일|폴더)/i;
+  /(?:열어|열기|실행|켜\s*줘|꺼\s*줘|닫아|종료|틀.{0,2}어|재생|클릭|드래그|스크롤|캡처|스크린샷|화면\s*보|화면\s*확인|볼륨|소리|음량|음소거|밝기|잠금|복사|붙여넣|삭제|지워|저장|설치|업데이트|창\s*목록|열린\s*창|터미널|powershell|\bcmd\b|systeminfo|nvidia-smi|tasklist|내\s*pc|내\s*컴퓨터|사양|그래픽카드|\bgpu\b|\bcpu\b|\bram\b|메모장|크롬|브레이브|엣지|파이어폭스|브라우저|유튜브|카톡|카카오톡|디스코드|스포티파이|멜론|스팀|엑셀|워드|파워포인트|기억해|앞으로\s*.{0,16}(?:해\s*줘|해라)|예약|루틴|리마인더|알림\s*(?:보내|설정|해\s*줘|맞춰)|알려\s*줘.*(?:분|시간|시|내일|매일|매주)|뭐\s*하고\s*있었|pc\s*활동|어떤\s*앱|사용\s*기록|일시\s*중지|재개|할\s*일|체크리스트|노트|메모해|감시|지켜봐|추적해|끝나면\s*알려|완료되면\s*알려|새\s*파일\s*(?:들어오|생기)면|소식\s*뜨면|바뀌면\s*알려|만들어\s*줘|작성해\s*줘|수정해\s*줘|고쳐\s*줘|번역해\s*줘|요약해\s*줘|파이썬|자바스크립트|코드\s*(?:짜|작성|수정)|디버그|파일|폴더)/i;
 
 const SELF_QUESTION_RE =
   /(?:^|\s)(?:너|넌|네가|니가|당신|포켓|pokat|pebble|페블)(?:은|는|이|가)?\s*.{0,16}(?:누구|뭐야|무슨\s*모델|어떤\s*모델|누가\s*만들|이름|정체|할\s*수\s*있)/i;

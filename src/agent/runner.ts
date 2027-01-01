@@ -6,11 +6,16 @@ import {
   type ChatMessage,
   type MemoryCategory,
   type MemoryEntry,
+  type PokatActionItem,
+  type PokatNote,
+  type PokatRoutine,
   type PokatSettings,
+  type PokatWatcher,
   type ReasoningEffort,
   type RiskLevel,
   type ToolCall,
   type ToolResult,
+  type WatcherKind,
 } from '../../shared/types';
 import { buildSystemPrompt } from './systemPrompt';
 import {
@@ -24,18 +29,28 @@ export function sliceRecentMessagesForLLM(
   messages: ChatMessage[],
   maxMessages = 24,
 ): ChatMessage[] {
-  if (messages.length <= maxMessages) return messages;
-  let start = messages.length - maxMessages;
-  while (start < messages.length && messages[start].role !== 'user') {
-    start += 1;
-  }
-  if (start >= messages.length) {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === 'user') return messages.slice(i);
+  const sliced = (() => {
+    if (messages.length <= maxMessages) return messages;
+    let start = messages.length - maxMessages;
+    while (start < messages.length && messages[start].role !== 'user') {
+      start += 1;
     }
-    return messages.slice(-maxMessages);
-  }
-  return messages.slice(start);
+    if (start >= messages.length) {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role === 'user') return messages.slice(i);
+      }
+      return messages.slice(-maxMessages);
+    }
+    return messages.slice(start);
+  })();
+  return sliced.map((m) =>
+    m.role === 'user' && m.replyTo?.excerpt
+      ? {
+          ...m,
+          content: `[이전 메시지 인용: "${m.replyTo.excerpt}"]\n\n${m.content}`,
+        }
+      : m,
+  );
 }
 
 export interface RunAgentCallbacks {
@@ -181,6 +196,41 @@ function describeToolAction(call: ToolCall): { title: string; detail: string } {
         title: 'PC 활동 기록 조회',
         detail: a.query ? `"${String(a.query)}"` : `최근 ${a.hours ?? 24}시간`,
       };
+    case 'manage_action_item': {
+      const act = String(a.action ?? 'list');
+      return {
+        title:
+          act === 'add'
+            ? '할 일 추가'
+            : act === 'complete'
+              ? '할 일 완료'
+              : act === 'reopen'
+                ? '할 일 다시 열기'
+                : act === 'delete'
+                  ? '할 일 삭제'
+                  : '할 일 목록 조회',
+        detail: String(a.title ?? a.idOrTitle ?? ''),
+      };
+    }
+    case 'manage_note': {
+      const act = String(a.action ?? 'list');
+      return {
+        title:
+          act === 'save' ? '노트 저장' : act === 'delete' ? '노트 삭제' : '노트 목록 조회',
+        detail: String(a.title ?? a.idOrTitle ?? ''),
+      };
+    }
+    case 'create_watcher':
+      return { title: '조건 감시 등록', detail: `${String(a.name ?? '')} (${String(a.target ?? '')})` };
+    case 'list_watchers':
+      return { title: '감시 목록 조회', detail: '등록된 백그라운드 조건 감시 확인' };
+    case 'toggle_watcher':
+      return {
+        title: a.enabled ? '감시 재개' : '감시 일시 중지',
+        detail: String(a.idOrName ?? ''),
+      };
+    case 'delete_watcher':
+      return { title: '감시 삭제', detail: String(a.idOrName ?? '') };
     case 'batch_actions': {
       const list = Array.isArray(a.actions) ? a.actions : [];
       const summary = list
@@ -216,10 +266,20 @@ export async function runAgentTurn(params: {
     ? filterTools({ enableTerminal, enableComputerUse, enableWebSearch })
     : [];
   let memories: MemoryEntry[] = [];
+  let actionItems: PokatActionItem[] = [];
+  let notes: PokatNote[] = [];
+  let watchers: PokatWatcher[] = [];
+  let routines: PokatRoutine[] = [];
   try {
-    memories = await window.pokat.getMemories();
+    [memories, actionItems, notes, watchers, routines] = await Promise.all([
+      window.pokat.getMemories().catch(() => []),
+      window.pokat.getActionItems().catch(() => []),
+      window.pokat.getNotes().catch(() => []),
+      window.pokat.getWatchers().catch(() => []),
+      window.pokat.getRoutines().catch(() => []),
+    ]);
   } catch {
-    memories = [];
+    // fallback empty context
   }
   const systemPrompt = buildSystemPrompt(settings, {
     enableTerminal,
@@ -227,6 +287,10 @@ export async function runAgentTurn(params: {
     enableWebSearch,
     includeTools: attachTools,
     memories,
+    actionItems,
+    notes,
+    watchers,
+    routines,
   });
   const providerConfig = settings.providers[settings.provider];
 
@@ -1738,6 +1802,183 @@ async function executeToolCall(
             : `최근 ${hours}시간 동안 기록된 PC 활동 없음`
           : 'PC 활동 기록 기능이 꺼져 있습니다.',
         data: { ...res },
+      };
+    }
+
+    case 'manage_action_item': {
+      const act = String(a.action ?? 'list').trim();
+      if (act === 'add') {
+        const title = String(a.title ?? '').trim();
+        if (!title) {
+          return { callId, name: tc.name, ok: false, summary: '할 일 제목이 필요합니다.', error: 'MISSING_TITLE' };
+        }
+        const dueMin = Number(a.dueInMinutes);
+        const dueAt = Number.isFinite(dueMin) && dueMin > 0 ? Date.now() + Math.round(dueMin) * 60_000 : undefined;
+        const items = await window.pokat.upsertActionItem({
+          title,
+          detail: typeof a.detail === 'string' ? a.detail.trim() : undefined,
+          priority: a.priority === 'high' ? 'high' : 'normal',
+          dueAt,
+          source: 'pokat',
+          status: 'open',
+        });
+        return {
+          callId,
+          name: tc.name,
+          ok: true,
+          summary: `할 일 추가됨: ${title}`,
+          data: { title, totalCount: items.length },
+        };
+      }
+      if (act === 'complete' || act === 'reopen') {
+        const needle = String(a.idOrTitle ?? a.title ?? '').trim();
+        const res = await window.pokat.toggleActionItem(needle, act === 'complete' ? 'done' : 'open');
+        return {
+          callId,
+          name: tc.name,
+          ok: res.ok,
+          summary: res.ok
+            ? `${res.item?.title ?? needle} ${act === 'complete' ? '완료 처리됨' : '다시 열림'}`
+            : `"${needle}" 항목을 찾지 못했습니다.`,
+          data: res,
+        };
+      }
+      if (act === 'delete') {
+        const needle = String(a.idOrTitle ?? a.title ?? '').trim();
+        const res = await window.pokat.deleteActionItem(needle);
+        return {
+          callId,
+          name: tc.name,
+          ok: res.ok,
+          summary: res.ok ? `할 일 삭제됨: ${res.deleted ?? needle}` : `"${needle}" 항목을 찾지 못했습니다.`,
+          data: res,
+        };
+      }
+      const list = await window.pokat.getActionItems();
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `할 일 ${list.length}건 조회됨`,
+        data: { count: list.length, items: list },
+      };
+    }
+
+    case 'manage_note': {
+      const act = String(a.action ?? 'list').trim();
+      if (act === 'save') {
+        const title = String(a.title ?? '').trim();
+        const content = String(a.content ?? '').trim();
+        const scope = a.scope === 'agent_note' ? 'agent_note' : 'user_note';
+        if (!title || !content) {
+          return { callId, name: tc.name, ok: false, summary: '노트 제목과 내용이 필요합니다.', error: 'MISSING_FIELDS' };
+        }
+        const notes = await window.pokat.upsertNote({ scope, title, content, tags: [] });
+        return {
+          callId,
+          name: tc.name,
+          ok: true,
+          summary: `노트 저장됨: ${title}`,
+          data: { title, scope, totalCount: notes.length },
+        };
+      }
+      if (act === 'delete') {
+        const needle = String(a.idOrTitle ?? a.title ?? '').trim();
+        const res = await window.pokat.deleteNote(needle);
+        return {
+          callId,
+          name: tc.name,
+          ok: res.ok,
+          summary: res.ok ? `노트 삭제됨: ${res.deleted ?? needle}` : `"${needle}" 노트를 찾지 못했습니다.`,
+          data: res,
+        };
+      }
+      const list = await window.pokat.getNotes();
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `노트 ${list.length}건 조회됨`,
+        data: { count: list.length, notes: list },
+      };
+    }
+
+    case 'create_watcher': {
+      const name = String(a.name ?? '').trim();
+      const target = String(a.target ?? '').trim();
+      const prompt = String(a.prompt ?? '').trim();
+      const kindRaw = String(a.kind ?? '').trim();
+      const kind: WatcherKind =
+        kindRaw === 'folder_change'
+          ? 'folder_change'
+          : kindRaw === 'web_change'
+            ? 'web_change'
+            : 'process_exit';
+      if (!name || !target || !prompt) {
+        return {
+          callId,
+          name: tc.name,
+          ok: false,
+          summary: '감시 이름, 대상, 알림 내용을 모두 지정해야 합니다.',
+          error: 'MISSING_FIELDS',
+        };
+      }
+      const iv = Number(a.checkIntervalMinutes);
+      const watchers = await window.pokat.upsertWatcher({
+        name,
+        kind,
+        target,
+        prompt,
+        enabled: true,
+        oneShot: kind === 'process_exit',
+        checkIntervalMinutes: Number.isFinite(iv) && iv >= 1 ? Math.round(iv) : kind === 'web_change' ? 30 : 1,
+      });
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `감시 등록됨: ${name} (${target})`,
+        data: { name, kind, target, totalCount: watchers.length },
+      };
+    }
+
+    case 'list_watchers': {
+      const list = await window.pokat.getWatchers();
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `조건 감시 ${list.length}건 조회됨`,
+        data: { count: list.length, watchers: list },
+      };
+    }
+
+    case 'toggle_watcher': {
+      const needle = String(a.idOrName ?? '').trim();
+      const enabled = Boolean(a.enabled);
+      const res = await window.pokat.toggleWatcher(needle, enabled);
+      return {
+        callId,
+        name: tc.name,
+        ok: res.ok,
+        summary: res.ok
+          ? `${res.watcher?.name ?? needle} ${enabled ? '재개됨' : '일시 중지됨'}`
+          : `"${needle}" 감시를 찾지 못했습니다.`,
+        data: res,
+      };
+    }
+
+    case 'delete_watcher': {
+      const needle = String(a.idOrName ?? '').trim();
+      const res = await window.pokat.deleteWatcher(needle);
+      return {
+        callId,
+        name: tc.name,
+        ok: res.ok,
+        summary: res.ok
+          ? `감시 삭제됨: ${res.deleted ?? needle}`
+          : `"${needle}" 감시를 찾지 못했습니다.`,
+        data: res,
       };
     }
 

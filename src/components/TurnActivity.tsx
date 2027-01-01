@@ -37,6 +37,11 @@ function activeToolLabel(name: string): string {
   if (name === 'inspect_ui') return 'UI 요소 분석 중…';
   if (name === 'clipboard_read') return '클립보드 확인 중…';
   if (name === 'clipboard_write') return '클립보드 복사 중…';
+  if (name === 'manage_action_item') return '할 일 정리 중…';
+  if (name === 'manage_note') return '노트 기록 중…';
+  if (name === 'create_watcher') return '조건 감시 등록 중…';
+  if (name === 'list_watchers') return '감시 목록 확인 중…';
+  if (name === 'toggle_watcher' || name === 'delete_watcher') return '감시 설정 변경 중…';
   if (name === 'save_memory') return '기억 저장 중…';
   if (name === 'search_memory') return '기억 검색 중…';
   if (name === 'delete_memory') return '기억 삭제 중…';
@@ -119,7 +124,13 @@ function stepIcon(result: ToolResult) {
   if (
     result.name === 'save_memory' ||
     result.name === 'search_memory' ||
-    result.name === 'delete_memory'
+    result.name === 'delete_memory' ||
+    result.name === 'manage_note' ||
+    result.name === 'manage_action_item' ||
+    result.name === 'create_watcher' ||
+    result.name === 'list_watchers' ||
+    result.name === 'toggle_watcher' ||
+    result.name === 'delete_watcher'
   ) {
     return <Brain size={12.5} className={cls} aria-hidden="true" />;
   }
