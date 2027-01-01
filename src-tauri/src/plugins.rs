@@ -3,9 +3,15 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 use crate::{mail_proto, power, secrets, storage, win32};
 
@@ -2111,6 +2117,534 @@ pub fn spawn_plugin_poller(app: AppHandle) {
     });
 }
 
+// ============================================================
+// SMART CONNECT, LOCAL AUTO-DISCOVERY & AUTO-PICK HELPERS
+// ============================================================
+
+pub fn parse_obsidian_vaults_json(raw: &str) -> Vec<(String, String)> {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(vaults) = v.get("vaults").and_then(|x| x.as_object()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (_id, entry) in vaults {
+        let Some(p) = entry.get("path").and_then(|x| x.as_str()).map(str::trim) else {
+            continue;
+        };
+        if p.is_empty() {
+            continue;
+        }
+        let name = Path::new(p)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Obsidian 볼트")
+            .to_string();
+        out.push((name, p.to_string()));
+    }
+    out
+}
+
+pub fn extract_feed_url_from_html(base_url: &str, html: &str) -> Option<String> {
+    let lower_base = base_url.to_lowercase();
+    if lower_base.contains("youtube.com") || lower_base.contains("youtu.be") {
+        let re_yt = Regex::new(r#""channelId"\s*:\s*"(UC[A-Za-z0-9_-]{20,})""#).ok()?;
+        if let Some(caps) = re_yt.captures(html) {
+            return Some(format!(
+                "https://www.youtube.com/feeds/videos.xml?channel_id={}",
+                &caps[1]
+            ));
+        }
+        let re_yt_meta =
+            Regex::new(r#"<meta[^>]+itemprop=["']channelId["'][^>]+content=["'](UC[A-Za-z0-9_-]{20,})["']"#)
+                .ok()?;
+        if let Some(caps) = re_yt_meta.captures(html) {
+            return Some(format!(
+                "https://www.youtube.com/feeds/videos.xml?channel_id={}",
+                &caps[1]
+            ));
+        }
+    }
+    let re_link = Regex::new(r"(?is)<link\b([^>]+)>").ok()?;
+    let re_type = Regex::new(r#"(?i)type\s*=\s*["']application/(?:rss|atom)\+xml["']"#).ok()?;
+    let re_href = Regex::new(r#"(?i)href\s*=\s*["']([^"']+)["']"#).ok()?;
+    let base = url::Url::parse(base_url).ok();
+    for caps in re_link.captures_iter(html) {
+        let attrs = &caps[1];
+        if !re_type.is_match(attrs) {
+            continue;
+        }
+        if let Some(hc) = re_href.captures(attrs) {
+            let href = hc[1].trim().replace("&amp;", "&");
+            if href.starts_with("http://") || href.starts_with("https://") {
+                return Some(href);
+            }
+            if let Some(ref b) = base {
+                if let Ok(joined) = b.join(&href) {
+                    return Some(joined.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+pub async fn resolve_rss_feed_url(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let low = trimmed.to_lowercase();
+    if low.ends_with(".xml")
+        || low.ends_with(".rss")
+        || low.ends_with(".atom")
+        || low.contains("/feeds/videos.xml")
+        || low.contains("/rss")
+        || low.contains("/feed")
+    {
+        return trimmed.to_string();
+    }
+    if let Ok(re_ch) = Regex::new(r"youtube\.com/channel/(UC[A-Za-z0-9_-]{20,})") {
+        if let Some(caps) = re_ch.captures(trimmed) {
+            return format!(
+                "https://www.youtube.com/feeds/videos.xml?channel_id={}",
+                &caps[1]
+            );
+        }
+    }
+    if let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .user_agent("Pokat/1.6.1")
+        .build()
+    {
+        if let Ok(res) = client.get(trimmed).send().await {
+            if let Ok(html) = res.text().await {
+                if let Some(found) = extract_feed_url_from_html(trimmed, &html) {
+                    return found;
+                }
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+pub fn classify_quick_connect_input(raw: &str) -> Result<(String, String, String, bool), String> {
+    let val = raw.trim();
+    if val.is_empty() {
+        return Err("연결할 토큰, 웹훅, 폴더 경로 또는 주소를 입력하세요.".to_string());
+    }
+    let low = val.to_lowercase();
+
+    if low.starts_with("https://discord.com/api/webhooks/")
+        || low.starts_with("https://discordapp.com/api/webhooks/")
+        || low.starts_with("https://ptb.discord.com/api/webhooks/")
+        || low.starts_with("https://canary.discord.com/api/webhooks/")
+    {
+        return Ok(("discord".to_string(), "webhookUrl".to_string(), val.to_string(), true));
+    }
+    if low.starts_with("https://hooks.slack.com/services/") {
+        return Ok(("slack".to_string(), "webhookUrl".to_string(), val.to_string(), true));
+    }
+    if val.starts_with("xoxb-") || val.starts_with("xoxp-") {
+        return Ok(("slack".to_string(), "botToken".to_string(), val.to_string(), true));
+    }
+    if (val.starts_with("ntn_") || val.starts_with("secret_")) && val.len() >= 20 {
+        return Ok(("notion".to_string(), "apiToken".to_string(), val.to_string(), true));
+    }
+    if val.starts_with("ghp_") || val.starts_with("github_pat_") || val.starts_with("gho_") {
+        return Ok(("github".to_string(), "token".to_string(), val.to_string(), true));
+    }
+    if let Ok(re_tg) = Regex::new(r"^\d{6,14}:[A-Za-z0-9_-]{25,}$") {
+        if re_tg.is_match(val) {
+            return Ok(("telegram".to_string(), "botToken".to_string(), val.to_string(), true));
+        }
+    }
+    if (low.starts_with("http://") || low.starts_with("https://"))
+        && (low.contains(".ics") || low.contains("/calendar/ical/"))
+    {
+        return Ok(("calendar".to_string(), "icsUrl".to_string(), val.to_string(), false));
+    }
+    let as_path = Path::new(val);
+    if as_path.is_dir() && as_path.join(".obsidian").exists() {
+        return Ok(("obsidian".to_string(), "vaultPath".to_string(), val.to_string(), false));
+    }
+    if low.starts_with("http://") || low.starts_with("https://") {
+        return Ok(("rss".to_string(), "feedUrl".to_string(), val.to_string(), false));
+    }
+
+    Err("입력한 값을 자동으로 인식하지 못했습니다. 웹훅 URL, 토큰(GitHub/Notion/Slack/Telegram), ICS 주소, Obsidian 볼트 폴더, 블로그/유튜브 URL을 붙여넣어 주세요.".to_string())
+}
+
+fn read_gh_cli_token() -> Option<String> {
+    let mut cmd = Command::new("gh");
+    cmd.args(["auth", "token"]);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let tok = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if tok.is_empty() {
+        None
+    } else {
+        Some(tok)
+    }
+}
+
+fn read_gh_cli_login() -> Option<String> {
+    let mut cmd = Command::new("gh");
+    cmd.args(["api", "user", "--jq", ".login"]);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let login = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if login.is_empty() {
+        None
+    } else {
+        Some(login)
+    }
+}
+
+pub fn discover_local_plugins() -> Vec<Value> {
+    let state = storage::load_plugins_state();
+    let mut out = Vec::new();
+
+    // 1) Obsidian local vaults from %APPDATA%\obsidian\obsidian.json
+    let existing_vault = state["obsidian"]["config"]["vaultPath"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    if let Some(cfg_dir) = dirs::config_dir() {
+        let obs_json = cfg_dir.join("obsidian").join("obsidian.json");
+        if let Ok(raw) = fs::read_to_string(&obs_json) {
+            for (name, vp) in parse_obsidian_vaults_json(&raw) {
+                let p = Path::new(&vp);
+                if p.exists() && p.is_dir() && vp.to_lowercase() != existing_vault {
+                    out.push(json!({
+                        "id": "obsidian",
+                        "key": format!("obsidian:{vp}"),
+                        "label": format!("Obsidian ({name})"),
+                        "detail": vp,
+                        "payload": {
+                            "vaultPath": vp,
+                            "dailyNoteFolder": "Daily"
+                        }
+                    }));
+                }
+            }
+        }
+    }
+
+    // 2) Signed-in GitHub CLI account (never exposes raw token to frontend)
+    if !secrets::has_secret(&secret_key("github", "token")) {
+        if read_gh_cli_token().is_some() {
+            let login = read_gh_cli_login().unwrap_or_else(|| "계정 감지됨".to_string());
+            let label = if login == "계정 감지됨" {
+                "GitHub CLI".to_string()
+            } else {
+                format!("GitHub (@{login})")
+            };
+            out.push(json!({
+                "id": "github",
+                "key": "github:gh_cli",
+                "label": label,
+                "detail": "설치된 GitHub CLI 계정 바로 연결",
+                "payload": { "importGhCli": true }
+            }));
+        }
+    }
+
+    out
+}
+
+pub async fn fetch_plugin_options(plugin_id: &str) -> Result<Value, String> {
+    let id = plugin_id.trim().to_lowercase();
+    match id.as_str() {
+        "telegram" => {
+            let tok = secrets::get_secret(&secret_key("telegram", "botToken"))
+                .ok_or_else(|| "Telegram 봇 토큰을 먼저 입력하세요.".to_string())?;
+            let c = http_client()?;
+            let me = c
+                .get(format!("https://api.telegram.org/bot{tok}/getMe"))
+                .send()
+                .await
+                .map_err(|e| format!("Telegram 연결 실패: {e}"))?
+                .json::<Value>()
+                .await
+                .map_err(|e| format!("Telegram 응답 파싱 실패: {e}"))?;
+            if me["ok"].as_bool() != Some(true) {
+                return Err("Telegram 봇 토큰이 유효하지 않습니다.".to_string());
+            }
+            let bot_username = me["result"]["username"].as_str().unwrap_or("").to_string();
+            let bot_url = if bot_username.is_empty() {
+                String::new()
+            } else {
+                format!("https://t.me/{bot_username}")
+            };
+            let upd = c
+                .get(format!("https://api.telegram.org/bot{tok}/getUpdates?limit=20"))
+                .send()
+                .await
+                .map_err(|e| format!("Telegram 대화 조회 실패: {e}"))?
+                .json::<Value>()
+                .await
+                .unwrap_or_default();
+            let mut seen = HashSet::new();
+            let mut items = Vec::new();
+            for u in upd["result"].as_array().into_iter().flatten().rev() {
+                let chat = &u["message"]["chat"];
+                if let Some(cid) = chat["id"].as_i64() {
+                    let cid_str = cid.to_string();
+                    if seen.insert(cid_str.clone()) {
+                        let name = chat["title"]
+                            .as_str()
+                            .or_else(|| chat["first_name"].as_str())
+                            .or_else(|| chat["username"].as_str())
+                            .unwrap_or("대화방");
+                        items.push(json!({ "id": cid_str, "label": format!("{name} ({cid})") }));
+                    }
+                }
+            }
+            Ok(json!({
+                "items": items,
+                "botUsername": bot_username,
+                "botUrl": bot_url,
+            }))
+        }
+        "slack" => {
+            let tok = secrets::get_secret(&secret_key("slack", "botToken"))
+                .ok_or_else(|| "채널 목록을 불러오려면 Slack 봇 토큰(xoxb-)이 필요합니다.".to_string())?;
+            let c = http_client()?;
+            let v = c
+                .get("https://slack.com/api/conversations.list?types=public_channel,private_channel&limit=50")
+                .bearer_auth(tok)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?
+                .json::<Value>()
+                .await
+                .map_err(|e| e.to_string())?;
+            if v["ok"].as_bool() != Some(true) {
+                return Err(format!("Slack 조회 실패: {}", v["error"].as_str().unwrap_or("unknown")));
+            }
+            let items: Vec<Value> = v["channels"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|ch| {
+                            json!({
+                                "id": ch["id"].as_str().unwrap_or(""),
+                                "label": format!("#{}", ch["name"].as_str().unwrap_or("channel")),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(json!({ "items": items }))
+        }
+        "notion" => {
+            let tok = secrets::get_secret(&secret_key("notion", "apiToken"))
+                .ok_or_else(|| "Notion 토큰을 먼저 입력하세요.".to_string())?;
+            let c = http_client()?;
+            let v = c
+                .post("https://api.notion.com/v1/search")
+                .bearer_auth(tok)
+                .header("Notion-Version", "2022-06-28")
+                .json(&json!({
+                    "filter": { "property": "object", "value": "database" },
+                    "page_size": 25
+                }))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?
+                .json::<Value>()
+                .await
+                .map_err(|e| e.to_string())?;
+            let items: Vec<Value> = v["results"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|r| {
+                            let title = r["title"]
+                                .as_array()
+                                .and_then(|t| t.first())
+                                .and_then(|x| x["plain_text"].as_str())
+                                .unwrap_or("(이름 없음)");
+                            json!({ "id": r["id"].as_str().unwrap_or(""), "label": title })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(json!({ "items": items }))
+        }
+        "todoist" => {
+            let tok = secrets::get_secret(&secret_key("todoist", "apiToken"))
+                .ok_or_else(|| "Todoist API 토큰을 먼저 입력하세요.".to_string())?;
+            let c = http_client()?;
+            let v = c
+                .get("https://api.todoist.com/rest/v2/projects")
+                .bearer_auth(tok)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?
+                .json::<Value>()
+                .await
+                .map_err(|e| e.to_string())?;
+            let items: Vec<Value> = v
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|p| {
+                            json!({
+                                "id": p["id"].as_str().unwrap_or(""),
+                                "label": p["name"].as_str().unwrap_or("프로젝트"),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(json!({ "items": items }))
+        }
+        _ => Err("자동 목록 조회를 지원하지 않는 플러그인입니다.".to_string()),
+    }
+}
+
+pub async fn connect_plugin_one_click(
+    app: &AppHandle,
+    plugin_id: &str,
+    mut config: Value,
+    mut secrets_in: Option<Value>,
+    clear_secrets: Option<Vec<String>>,
+    import_gh_cli: bool,
+) -> Result<Value, String> {
+    let meta = find_meta(plugin_id)
+        .ok_or_else(|| format!("알 수 없는 플러그인입니다: {plugin_id}"))?;
+
+    if meta.id == "github" && import_gh_cli {
+        let tok = read_gh_cli_token()
+            .ok_or_else(|| "GitHub CLI 로그인 토큰을 읽지 못했습니다.".to_string())?;
+        let mut obj = secrets_in
+            .as_ref()
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+        obj.insert("token".to_string(), json!(tok));
+        secrets_in = Some(Value::Object(obj));
+    }
+
+    if meta.id == "rss" {
+        if let Some(arr) = config.get("feedUrls").and_then(|v| v.as_array()).cloned() {
+            let mut resolved = Vec::new();
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    let r = resolve_rss_feed_url(s).await;
+                    if !r.is_empty() && !resolved.contains(&r) {
+                        resolved.push(r);
+                    }
+                }
+            }
+            if let Some(obj) = config.as_object_mut() {
+                obj.insert("feedUrls".to_string(), json!(resolved));
+            }
+        }
+    }
+
+    save_plugin_config(meta.id, true, config.clone(), secrets_in, clear_secrets)?;
+
+    let mut extra = json!({});
+    if meta.id == "telegram" {
+        let state = storage::load_plugins_state();
+        let (_, cur_cfg, _, _, _) = get_plugin_record(&state, meta);
+        let cur_chat = cur_cfg["chatId"].as_str().unwrap_or("").trim().to_string();
+        if cur_chat.is_empty() {
+            if let Ok(opts) = fetch_plugin_options("telegram").await {
+                if let Some(bu) = opts["botUsername"].as_str().filter(|s| !s.is_empty()) {
+                    extra["botUsername"] = json!(bu);
+                    extra["botUrl"] = json!(format!("https://t.me/{bu}"));
+                }
+                if let Some(first_id) = opts["items"]
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .and_then(|x| x["id"].as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    let mut next_cfg = cur_cfg.clone();
+                    if let Some(obj) = next_cfg.as_object_mut() {
+                        obj.insert("chatId".to_string(), json!(first_id));
+                    }
+                    let _ = save_plugin_config("telegram", true, next_cfg, None, None);
+                    extra["detectedChatId"] = json!(first_id);
+                }
+            }
+        }
+    }
+
+    let test_res = test_plugin(meta.id).await;
+    let ok = test_res["ok"].as_bool().unwrap_or(false);
+    let mut message = test_res["message"]
+        .as_str()
+        .unwrap_or(if ok { "연결되었습니다." } else { "연결 확인에 실패했습니다." })
+        .to_string();
+
+    if meta.id == "telegram" && ok && extra.get("detectedChatId").is_none() {
+        let state = storage::load_plugins_state();
+        let (_, cur_cfg, _, _, _) = get_plugin_record(&state, meta);
+        if cur_cfg["chatId"].as_str().unwrap_or("").trim().is_empty() {
+            message = "봇 연결됨: 텔레그램에서 시작을 누른 뒤 Chat ID를 자동으로 찾으세요.".to_string();
+        }
+    }
+
+    let plugins = list_plugins_with_status();
+    let _ = app.emit("pokat:plugins-updated", Value::Array(plugins.clone()));
+
+    Ok(json!({
+        "ok": ok,
+        "pluginId": meta.id,
+        "pluginName": meta.name,
+        "message": message,
+        "plugins": plugins,
+        "extra": extra,
+    }))
+}
+
+pub async fn quick_connect_input(app: &AppHandle, raw: &str) -> Result<Value, String> {
+    let (plugin_id, field, val, is_secret) = classify_quick_connect_input(raw)?;
+    let meta = find_meta(&plugin_id)
+        .ok_or_else(|| format!("알 수 없는 플러그인입니다: {plugin_id}"))?;
+    let state = storage::load_plugins_state();
+    let (_, mut cfg, _, _, _) = get_plugin_record(&state, meta);
+    let mut sec_obj = None;
+
+    if is_secret {
+        let mut m = serde_json::Map::new();
+        m.insert(field, json!(val));
+        sec_obj = Some(Value::Object(m));
+    } else if plugin_id == "rss" {
+        let resolved = resolve_rss_feed_url(&val).await;
+        let mut urls: Vec<String> = cfg["feedUrls"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        if !urls.iter().any(|u| u == &resolved) {
+            urls.push(resolved);
+        }
+        if let Some(obj) = cfg.as_object_mut() {
+            obj.insert("feedUrls".to_string(), json!(urls));
+        }
+    } else if let Some(obj) = cfg.as_object_mut() {
+        obj.insert(field, json!(val));
+    }
+
+    connect_plugin_one_click(app, &plugin_id, cfg, sec_obj, None, false).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2178,5 +2712,67 @@ mod tests {
         assert_eq!(wmo_weather_description(61), "비");
         assert_eq!(wmo_weather_description(73), "눈");
         assert_eq!(wmo_weather_description(95), "뇌우");
+    }
+
+    #[test]
+    fn classifies_quick_connect_tokens_and_urls() {
+        assert_eq!(
+            classify_quick_connect_input("https://discord.com/api/webhooks/123456/abcdef").unwrap(),
+            ("discord".into(), "webhookUrl".into(), "https://discord.com/api/webhooks/123456/abcdef".into(), true)
+        );
+        assert_eq!(
+            classify_quick_connect_input("https://hooks.slack.com/services/T1/B1/X1").unwrap().0,
+            "slack"
+        );
+        assert_eq!(classify_quick_connect_input("xoxb-1234567890-abcdef").unwrap().1, "botToken");
+        assert_eq!(
+            classify_quick_connect_input("ntn_12345678901234567890").unwrap().0,
+            "notion"
+        );
+        assert_eq!(
+            classify_quick_connect_input("ghp_1234567890abcdef").unwrap().0,
+            "github"
+        );
+        assert_eq!(
+            classify_quick_connect_input("123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw").unwrap().0,
+            "telegram"
+        );
+        assert_eq!(
+            classify_quick_connect_input("https://calendar.google.com/calendar/ical/test/basic.ics").unwrap().0,
+            "calendar"
+        );
+        assert_eq!(
+            classify_quick_connect_input("https://www.youtube.com/@PokatChannel").unwrap().0,
+            "rss"
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_quick_connect_input() {
+        assert!(classify_quick_connect_input("").is_err());
+        assert!(classify_quick_connect_input("그냥 아무 텍스트").is_err());
+    }
+
+    #[test]
+    fn extracts_rss_and_youtube_feeds_from_html() {
+        let yt_html = r#"<html><script>var x = {"channelId":"UC_x5XG1OV2P6uZZ5FSM9Ttw"};</script></html>"#;
+        assert_eq!(
+            extract_feed_url_from_html("https://www.youtube.com/@GoogleDevelopers", yt_html).as_deref(),
+            Some("https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw")
+        );
+
+        let blog_html = r#"<html><head><link rel="alternate" type="application/rss+xml" href="/rss.xml" /></head></html>"#;
+        assert_eq!(
+            extract_feed_url_from_html("https://blog.example.com/posts", blog_html).as_deref(),
+            Some("https://blog.example.com/rss.xml")
+        );
+    }
+
+    #[test]
+    fn parses_obsidian_vaults_json_cleanly() {
+        let raw = r#"{"vaults":{"a1":{"path":"C:\\Users\\me\\Documents\\MyVault","ts":123},"b2":{"path":""}}}"#;
+        let vaults = parse_obsidian_vaults_json(raw);
+        assert_eq!(vaults.len(), 1);
+        assert!(vaults[0].1.ends_with("MyVault"));
     }
 }

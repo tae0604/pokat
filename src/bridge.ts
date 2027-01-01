@@ -4,6 +4,7 @@ import type {
   AgentStatusPayload,
   AutomationTriggerPayload,
   ClipboardHistoryItem,
+  DiscoveredLocalPlugin,
   DotActivityItem,
   HardwareProfile,
   HeartbeatRunResult,
@@ -14,7 +15,9 @@ import type {
   OllamaStatus,
   PcHistoryResult,
   PluginActionResult,
+  PluginConnectResult,
   PluginInfo,
+  PluginOptionsResult,
   PluginTestResult,
   PokatActionItem,
   PokatAutomationRule,
@@ -101,6 +104,19 @@ export function installTauriBridge(): void {
       }),
     syncPluginsNow: (pluginId) =>
       invoke('sync_plugins_now_cmd', { pluginId: pluginId ?? null }),
+    discoverLocalPlugins: () => invoke<DiscoveredLocalPlugin[]>('discover_local_plugins_cmd'),
+    connectPlugin: (args) =>
+      invoke<PluginConnectResult>('connect_plugin_cmd', {
+        pluginId: args.pluginId,
+        config: args.config,
+        secrets: args.secrets ?? null,
+        clearSecrets: args.clearSecrets ?? null,
+        importGhCli: args.importGhCli ?? false,
+      }),
+    quickConnectPlugin: (raw) =>
+      invoke<PluginConnectResult>('quick_connect_plugin_cmd', { raw }),
+    fetchPluginOptions: (pluginId) =>
+      invoke<PluginOptionsResult>('fetch_plugin_options_cmd', { pluginId }),
     getAutomationRules: () => invoke<PokatAutomationRule[]>('get_automation_rules_cmd'),
     upsertAutomationRule: (rule) =>
       invoke<PokatAutomationRule[]>('upsert_automation_rule_cmd', { rule }),

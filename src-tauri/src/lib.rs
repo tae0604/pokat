@@ -590,6 +590,43 @@ async fn sync_plugins_now_cmd(app: AppHandle, plugin_id: Option<String>) -> Resu
 }
 
 #[tauri::command]
+async fn discover_local_plugins_cmd() -> Result<Value, String> {
+    tokio::task::spawn_blocking(|| Value::Array(plugins::discover_local_plugins()))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn connect_plugin_cmd(
+    app: AppHandle,
+    plugin_id: String,
+    config: Value,
+    secrets: Option<Value>,
+    clear_secrets: Option<Vec<String>>,
+    import_gh_cli: Option<bool>,
+) -> Result<Value, String> {
+    plugins::connect_plugin_one_click(
+        &app,
+        &plugin_id,
+        config,
+        secrets,
+        clear_secrets,
+        import_gh_cli.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn quick_connect_plugin_cmd(app: AppHandle, raw: String) -> Result<Value, String> {
+    plugins::quick_connect_input(&app, &raw).await
+}
+
+#[tauri::command]
+async fn fetch_plugin_options_cmd(plugin_id: String) -> Result<Value, String> {
+    plugins::fetch_plugin_options(&plugin_id).await
+}
+
+#[tauri::command]
 fn get_automation_rules_cmd() -> Value {
     storage::load_automation_rules()
 }
@@ -1465,6 +1502,10 @@ pub fn run() {
             test_plugin_cmd,
             execute_plugin_action_cmd,
             sync_plugins_now_cmd,
+            discover_local_plugins_cmd,
+            connect_plugin_cmd,
+            quick_connect_plugin_cmd,
+            fetch_plugin_options_cmd,
             get_automation_rules_cmd,
             upsert_automation_rule_cmd,
             toggle_automation_rule_cmd,

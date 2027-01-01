@@ -442,6 +442,33 @@ export interface PluginActionResult {
   error?: string;
 }
 
+export interface DiscoveredLocalPlugin {
+  id: PluginId;
+  key: string;
+  label: string;
+  detail: string;
+  payload: Record<string, unknown>;
+}
+
+export interface PluginConnectResult {
+  ok: boolean;
+  pluginId: PluginId;
+  pluginName?: string;
+  message: string;
+  plugins: PluginInfo[];
+  extra?: {
+    botUsername?: string;
+    botUrl?: string;
+    detectedChatId?: string;
+  };
+}
+
+export interface PluginOptionsResult {
+  items: Array<{ id: string; label: string }>;
+  botUsername?: string;
+  botUrl?: string;
+}
+
 export interface PokatAutomationRule {
   id: string;
   name: string;
@@ -758,6 +785,16 @@ export interface PokatBridge {
     params?: Record<string, unknown>,
   ) => Promise<PluginActionResult>;
   syncPluginsNow: (pluginId?: PluginId) => Promise<{ ok: boolean; summary: string; events: number }>;
+  discoverLocalPlugins: () => Promise<DiscoveredLocalPlugin[]>;
+  connectPlugin: (args: {
+    pluginId: PluginId;
+    config: Record<string, unknown>;
+    secrets?: Record<string, string>;
+    clearSecrets?: string[];
+    importGhCli?: boolean;
+  }) => Promise<PluginConnectResult>;
+  quickConnectPlugin: (raw: string) => Promise<PluginConnectResult>;
+  fetchPluginOptions: (pluginId: PluginId) => Promise<PluginOptionsResult>;
   getAutomationRules: () => Promise<PokatAutomationRule[]>;
   upsertAutomationRule: (
     rule: Partial<PokatAutomationRule> & { name: string; triggerSource: string; actionPrompt: string },
