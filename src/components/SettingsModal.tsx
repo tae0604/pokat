@@ -68,6 +68,7 @@ interface SettingsModalProps {
   onOpenOnboarding?: () => void;
   plugins?: PluginInfo[];
   onPluginsChange?: (next: PluginInfo[]) => void;
+  onRunPrompt?: (prompt: string) => void;
   initialTab?: SettingsTab;
   onClose: () => void;
 }
@@ -207,6 +208,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenOnboarding,
   plugins = [],
   onPluginsChange,
+  onRunPrompt,
   initialTab = 'general',
   onClose,
 }) => {
@@ -389,7 +391,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }}
       className="anim-backdrop fixed inset-0 z-50 bg-black/40 dark:bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
     >
-      <div className="anim-modal w-[min(780px,calc(100vw-48px))] h-[min(540px,calc(100vh-56px))] rounded-2xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-900 shadow-2xl overflow-hidden flex">
+      <div className="anim-modal w-[min(860px,calc(100vw-48px))] h-[min(590px,calc(100vh-56px))] rounded-2xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-900 shadow-2xl overflow-hidden flex">
         {/* Left Navigation Column (Open WebUI SettingsModal.svelte) */}
         <nav
           aria-label="설정 카테고리"
@@ -1457,6 +1459,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <PluginsSettingsSection
                 plugins={plugins}
                 onPluginsChange={(next) => onPluginsChange?.(next)}
+                onRunPrompt={(prompt) => {
+                  onClose();
+                  onRunPrompt?.(prompt);
+                }}
               />
             )}
 
@@ -1733,16 +1739,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <StyledSelect
                         aria-label="미사용 시 GPU 메모리 자동 해제"
                         className="min-w-[128px]"
-                        value={String(draft.idleUnloadMinutes ?? 5)}
+                        value={String(draft.idleUnloadMinutes ?? 15)}
                         onChange={(e) =>
                           setDraft((p) => ({ ...p, idleUnloadMinutes: Number(e.target.value) }))
                         }
                       >
                         <option value="0">끄기</option>
                         <option value="3">3분</option>
-                        <option value="5">5분 (권장)</option>
+                        <option value="5">5분</option>
                         <option value="10">10분</option>
-                        <option value="15">15분</option>
+                        <option value="15">15분 (권장)</option>
+                        <option value="30">30분</option>
                       </StyledSelect>
                       <button
                         type="button"

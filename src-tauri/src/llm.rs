@@ -588,7 +588,7 @@ pub fn build_ollama_payload(
         "model": model,
         "messages": out,
         "stream": true,
-        "keep_alive": "30m",
+        "keep_alive": "60m",
         "options": {
             "num_ctx": 16384,
             "temperature": temperature,
@@ -2225,7 +2225,7 @@ mod tests {
         let payload = build_ollama_payload("qwen3-vl:8b", "sys", &msgs, &[], 0.25, Some("medium"));
         assert_eq!(payload["options"]["num_ctx"].as_i64(), Some(16384));
         assert_eq!(payload["think"].as_bool(), Some(true));
-        assert_eq!(payload["keep_alive"].as_str(), Some("30m"));
+        assert_eq!(payload["keep_alive"].as_str(), Some("60m"));
         assert_eq!(
             payload["messages"][2]["tool_calls"][0]["function"]["arguments"]["command"].as_str(),
             Some("systeminfo")

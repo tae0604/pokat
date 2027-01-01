@@ -11,6 +11,9 @@ import type {
   LLMDeltaEvent,
   LLMStageEvent,
   LocalEngineStatus,
+  OAuthBrokerStatus,
+  OAuthLoginResult,
+  OAuthProviderId,
   OllamaProgressEvent,
   OllamaStatus,
   PcHistoryResult,
@@ -117,6 +120,18 @@ export function installTauriBridge(): void {
       invoke<PluginConnectResult>('quick_connect_plugin_cmd', { raw }),
     fetchPluginOptions: (pluginId) =>
       invoke<PluginOptionsResult>('fetch_plugin_options_cmd', { pluginId }),
+    oauthGetBrokerStatus: () => invoke<OAuthBrokerStatus>('oauth_get_broker_status_cmd'),
+    oauthStartLogin: (pluginId, provider) =>
+      invoke<OAuthLoginResult>('oauth_start_login_cmd', { pluginId, provider }),
+    oauthCancelLogin: () => invoke('oauth_cancel_login_cmd'),
+    oauthDisconnectAccount: (pluginId, accountId) =>
+      invoke<PluginInfo[]>('oauth_disconnect_account_cmd', { pluginId, accountId }),
+    oauthSaveLocalConfig: (args) =>
+      invoke('oauth_save_local_config_cmd', {
+        brokerUrl: args.brokerUrl ?? null,
+        googleClientId: args.googleClientId ?? null,
+        googleClientSecret: args.googleClientSecret ?? null,
+      }),
     getAutomationRules: () => invoke<PokatAutomationRule[]>('get_automation_rules_cmd'),
     upsertAutomationRule: (rule) =>
       invoke<PokatAutomationRule[]>('upsert_automation_rule_cmd', { rule }),
@@ -149,6 +164,7 @@ export function installTauriBridge(): void {
       }),
     clearPcHistory: () => invoke('clear_pc_history_cmd'),
     getSystemTelemetry: () => invoke<SystemTelemetry>('get_system_telemetry_cmd'),
+    getLiveSystemSpecs: () => invoke<Record<string, unknown>>('get_live_system_specs_cmd'),
     getClipboardHistory: () => invoke<ClipboardHistoryItem[]>('get_clipboard_history_cmd'),
     clearClipboardHistory: () => invoke('clear_clipboard_history_cmd'),
     pickFolder: () => invoke('pick_folder'),

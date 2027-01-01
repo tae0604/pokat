@@ -144,6 +144,16 @@ pub fn read_system_telemetry() -> SystemTelemetry {
     }
 }
 
+pub fn compute_ram_usage_pct(total_bytes: u64, avail_bytes: u64) -> u32 {
+    if total_bytes == 0 {
+        return 0;
+    }
+    let used = total_bytes.saturating_sub(avail_bytes);
+    (((used as f64) / (total_bytes as f64)) * 100.0)
+        .round()
+        .clamp(0.0, 100.0) as u32
+}
+
 pub fn read_system_health() -> Option<SystemHealthSnapshot> {
     let mut mem = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
@@ -181,7 +191,7 @@ pub fn read_system_health() -> Option<SystemHealthSnapshot> {
     };
 
     Some(SystemHealthSnapshot {
-        memory_load_pct: mem.dwMemoryLoad,
+        memory_load_pct: compute_ram_usage_pct(mem.ullTotalPhys, mem.ullAvailPhys),
         avail_ram_gb: mem.ullAvailPhys as f64 / gb,
         total_ram_gb: mem.ullTotalPhys as f64 / gb,
         free_disk_gb,
@@ -195,12 +205,20 @@ pub fn evaluate_health_alerts(
     last_disk_alert_ms: i64,
     now_ms: i64,
 ) -> Option<(String, String, &'static str)> {
-    if snap.memory_load_pct >= RAM_WARN_PCT && (now_ms - last_ram_alert_ms >= ALERT_COOLDOWN_MS) {
+    let used_ram_gb = (snap.total_ram_gb - snap.avail_ram_gb).max(0.0);
+    let display_ram_pct = if snap.total_ram_gb > 0.0 {
+        ((used_ram_gb / snap.total_ram_gb) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u32
+    } else {
+        snap.memory_load_pct
+    };
+    if display_ram_pct >= RAM_WARN_PCT && (now_ms - last_ram_alert_ms >= ALERT_COOLDOWN_MS) {
         return Some((
             "메모리 사용량 높음".to_string(),
             format!(
-                "현재 RAM 사용률이 {}%입니다 (남은 용량 {:.1} GB / 전체 {:.1} GB). 불필요한 탭이나 앱을 정리해보세요.",
-                snap.memory_load_pct, snap.avail_ram_gb, snap.total_ram_gb
+                "현재 RAM 사용률이 {}%입니다 (사용 {:.1} GB / 전체 {:.1} GB, 남음 {:.1} GB). 불필요한 탭이나 앱을 정리해보세요.",
+                display_ram_pct, used_ram_gb, snap.total_ram_gb, snap.avail_ram_gb
             ),
             "ram",
         ));
@@ -278,10 +296,16 @@ pub fn evaluate_heartbeat_state(
     }
 
     if let Some(s) = snap {
-        if s.memory_load_pct >= RAM_WARN_PCT {
+        let used_ram_gb = (s.total_ram_gb - s.avail_ram_gb).max(0.0);
+        let pct = if s.total_ram_gb > 0.0 {
+            ((used_ram_gb / s.total_ram_gb) * 100.0).round().clamp(0.0, 100.0) as u32
+        } else {
+            s.memory_load_pct
+        };
+        if pct >= RAM_WARN_PCT {
             findings.push(format!(
-                "메모리 사용률이 {}%입니다 (여유 {:.1} GB).",
-                s.memory_load_pct, s.avail_ram_gb
+                "메모리 사용률이 {}%입니다 (사용 {:.1} GB / 전체 {:.1} GB, 남음 {:.1} GB).",
+                pct, used_ram_gb, s.total_ram_gb, s.avail_ram_gb
             ));
         }
         if s.free_disk_gb < DISK_WARN_GB {
@@ -303,10 +327,18 @@ pub fn evaluate_heartbeat_state(
     }
 
     let health_line = match snap {
-        Some(s) => format!(
-            "메모리 {}% ({:.1} GB 여유), C 드라이브 {:.1} GB 여유",
-            s.memory_load_pct, s.avail_ram_gb, s.free_disk_gb
-        ),
+        Some(s) => {
+            let used_ram_gb = (s.total_ram_gb - s.avail_ram_gb).max(0.0);
+            let pct = if s.total_ram_gb > 0.0 {
+                ((used_ram_gb / s.total_ram_gb) * 100.0).round().clamp(0.0, 100.0) as u32
+            } else {
+                s.memory_load_pct
+            };
+            format!(
+                "메모리 {}% ({:.1} GB 여유 / 전체 {:.1} GB), C 드라이브 {:.1} GB 여유",
+                pct, s.avail_ram_gb, s.total_ram_gb, s.free_disk_gb
+            )
+        }
         None => "시스템 수치 조회 대기".to_string(),
     };
     let time_label = Local::now().format("%m월 %d일 %H:%M").to_string();
@@ -665,5 +697,21 @@ mod tests {
         assert!(findings.iter().any(|f| f.contains("백업 외장하드 연결")));
         assert!(findings.iter().any(|f| f.contains("다운로드 폴더")));
         assert!(summary.contains("백업 외장하드 연결"));
+    }
+
+    #[test]
+    fn ram_alert_percentage_matches_displayed_gb_values() {
+        let now = 10_000_000_000i64;
+        let mismatched = SystemHealthSnapshot {
+            memory_load_pct: 87,
+            avail_ram_gb: 0.4,
+            total_ram_gb: 16.7,
+            free_disk_gb: 61.0,
+            total_disk_gb: 465.0,
+        };
+        let alert = evaluate_health_alerts(mismatched, 0, 0, now).unwrap();
+        assert_eq!(alert.2, "ram");
+        assert!(alert.1.contains("98%"), "got: {}", alert.1);
+        assert!(alert.1.contains("사용 16.3 GB / 전체 16.7 GB, 남음 0.4 GB"), "got: {}", alert.1);
     }
 }

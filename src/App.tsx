@@ -1704,6 +1704,9 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
           ollamaProgress={ollamaProgress}
           plugins={plugins}
           onPluginsChange={setPlugins}
+          onRunPrompt={(prompt) => {
+            if (!isAgentBusyRef.current) void handleSendInMain(prompt, null);
+          }}
           initialTab={settingsInitialTab}
           onSave={(next) => void updateSettings(next)}
           onStartLocalBootstrap={(m, dir) => void startLocalBootstrap(m, dir)}

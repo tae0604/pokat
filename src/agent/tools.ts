@@ -371,7 +371,7 @@ export const POKAT_TOOLS: ToolSchema[] = [
   {
     name: 'save_memory',
     description:
-      '사용자의 선호도, PC 환경 정보, 작업 습관, 교정 요청("앞으로 ~해줘", "내 ~는 ~야")을 장기 기억에 저장해 다음 대화에서도 기억합니다.',
+      '사용자의 선호도, 변하지 않는 PC 환경 정보(예: GPU 모델명, 작업 폴더), 작업 습관, 교정 요청("앞으로 ~해줘")을 장기 기억에 저장합니다. 디스크 여유 공간, RAM/CPU 사용률, 배터리, 날씨 같은 실시간 변동 수치는 절대 저장하지 마세요.',
     group: 'memory',
     mutating: false,
     parameters: {
@@ -548,6 +548,17 @@ export const POKAT_TOOLS: ToolSchema[] = [
     },
   },
   {
+    name: 'get_system_specs',
+    description:
+      '내 PC의 정확한 CPU 모델명, GPU 모델명과 VRAM, 실시간 RAM 사용률/여유 용량, 모든 드라이브(C:, D: 등)의 실시간 여유 공간과 SSD/HDD 종류를 한 번에 정확히 조회합니다. 사양이나 용량 질문에는 systeminfo 대신 반드시 이 도구를 먼저 사용하세요.',
+    group: 'dot',
+    mutating: false,
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
     name: 'get_pc_history',
     description:
       '옵트인으로 저장된 로컬 PC 활동 기록(사용 앱 순위, 최근 창 제목 타임라인)을 조회합니다. "아까 뭐 하고 있었지?", "오늘 어떤 앱 많이 썼어?" 질문에 사용하세요.',
@@ -674,13 +685,13 @@ export const POKAT_TOOLS: ToolSchema[] = [
   },
   {
     name: 'mail_action',
-    description: '연결된 이메일(Gmail/네이버/카카오/Outlook)을 조회, 검색, 읽기, 발송합니다. send는 사용자 승인 후 실행됩니다.',
+    description: '연결된 이메일(Gmail/Outlook/네이버/카카오)을 조회, 검색, 읽기, 초안 작성, 발송합니다. send는 사용자 승인 후 실행됩니다.',
     group: 'dot',
     mutating: true,
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'search', 'read', 'send'] },
+        action: { type: 'string', enum: ['list', 'search', 'read', 'draft', 'send'] },
         query: { type: 'string', description: '검색 키워드 (search 시)' },
         unseenOnly: { type: 'boolean', description: '안 읽은 메일만 조회 여부' },
         limit: { type: 'number', description: '조회 개수 (기본 8)' },
@@ -715,7 +726,7 @@ export const POKAT_TOOLS: ToolSchema[] = [
   },
   {
     name: 'plugin_action',
-    description: '연결된 플러그인(weather, obsidian, rss, discord, slack, telegram, notion, github, todoist, webhook)을 실행합니다.',
+    description: '연결된 플러그인(gdrive, outlook, imap_mail, weather, obsidian, rss, discord, slack, telegram, notion, github, todoist, webhook)을 실행합니다.',
     group: 'dot',
     mutating: true,
     parameters: {
@@ -723,7 +734,7 @@ export const POKAT_TOOLS: ToolSchema[] = [
       properties: {
         pluginId: {
           type: 'string',
-          enum: ['weather', 'obsidian', 'rss', 'discord', 'slack', 'telegram', 'notion', 'github', 'todoist', 'webhook'],
+          enum: ['gdrive', 'outlook', 'imap_mail', 'weather', 'obsidian', 'rss', 'discord', 'slack', 'telegram', 'notion', 'github', 'todoist', 'webhook'],
         },
         action: { type: 'string', description: '플러그인별 동작 이름 (예: list, read, search, send, add, create_page)' },
         params: { type: 'object', description: '동작 인자 객체' },

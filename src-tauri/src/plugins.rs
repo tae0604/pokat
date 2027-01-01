@@ -13,7 +13,7 @@ use tauri::{AppHandle, Emitter};
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-use crate::{mail_proto, power, secrets, storage, win32};
+use crate::{google_api, mail_proto, oauth, power, secrets, storage, win32};
 
 #[derive(Clone, Copy)]
 struct PluginMeta {
@@ -24,53 +24,59 @@ struct PluginMeta {
     default_enabled: bool,
     supports_polling: bool,
     secret_fields: &'static [&'static str],
+    oauth_providers: &'static [&'static str],
 }
 
 const PLUGIN_CATALOG: &[PluginMeta] = &[
     PluginMeta {
-        id: "weather",
-        name: "날씨 (Open-Meteo)",
-        category: "instant",
-        description: "API 키 없이 현재 날씨와 주간 예보를 조회합니다.",
-        default_enabled: true,
-        supports_polling: false,
-        secret_fields: &[],
-    },
-    PluginMeta {
-        id: "obsidian",
-        name: "Obsidian 볼트",
-        category: "instant",
-        description: "로컬 마크다운 노트를 검색하고 데일리 노트에 자동 기록합니다.",
-        default_enabled: false,
-        supports_polling: false,
-        secret_fields: &[],
-    },
-    PluginMeta {
-        id: "rss",
-        name: "RSS / Atom 피드",
-        category: "instant",
-        description: "블로그, 뉴스, 유튜브 채널 RSS 피드의 새 글을 감지합니다.",
-        default_enabled: false,
-        supports_polling: true,
-        secret_fields: &[],
-    },
-    PluginMeta {
-        id: "calendar",
-        name: "캘린더 (로컬 / ICS / Google)",
-        category: "mail_calendar",
-        description: "로컬 일정, ICS 구독 URL, Google Calendar 일정을 확인하고 알림을 보냅니다.",
-        default_enabled: true,
-        supports_polling: true,
-        secret_fields: &["googleToken"],
-    },
-    PluginMeta {
         id: "email",
-        name: "이메일 (IMAP / SMTP)",
-        category: "mail_calendar",
-        description: "Gmail, 네이버, 카카오, Outlook 메일을 실시간 확인하고 답장합니다.",
+        name: "Gmail",
+        category: "google_workspace",
+        description: "Gmail 메일을 읽고 검색하며 초안 작성 및 답장을 보냅니다.",
         default_enabled: false,
         supports_polling: true,
         secret_fields: &["appPassword"],
+        oauth_providers: &["google"],
+    },
+    PluginMeta {
+        id: "calendar",
+        name: "Google Calendar",
+        category: "google_workspace",
+        description: "Google 캘린더 일정을 조회, 추가, 삭제하고 알림을 보냅니다.",
+        default_enabled: true,
+        supports_polling: true,
+        secret_fields: &["googleToken"],
+        oauth_providers: &["google"],
+    },
+    PluginMeta {
+        id: "gdrive",
+        name: "Google Drive",
+        category: "google_workspace",
+        description: "Google 드라이브 문서와 파일을 검색하고 본문을 읽어옵니다.",
+        default_enabled: false,
+        supports_polling: false,
+        secret_fields: &[],
+        oauth_providers: &["google"],
+    },
+    PluginMeta {
+        id: "outlook",
+        name: "Microsoft Outlook",
+        category: "mail_other",
+        description: "Microsoft Outlook 메일과 캘린더를 브라우저 로그인으로 연결합니다.",
+        default_enabled: false,
+        supports_polling: true,
+        secret_fields: &[],
+        oauth_providers: &["microsoft"],
+    },
+    PluginMeta {
+        id: "imap_mail",
+        name: "네이버 / 카카오 / 일반 메일",
+        category: "mail_other",
+        description: "네이버, 카카오 및 일반 IMAP/SMTP 이메일 계정을 연결합니다.",
+        default_enabled: false,
+        supports_polling: true,
+        secret_fields: &["appPassword"],
+        oauth_providers: &[],
     },
     PluginMeta {
         id: "discord",
@@ -80,6 +86,7 @@ const PLUGIN_CATALOG: &[PluginMeta] = &[
         default_enabled: false,
         supports_polling: false,
         secret_fields: &["webhookUrl", "botToken"],
+        oauth_providers: &["discord"],
     },
     PluginMeta {
         id: "slack",
@@ -89,15 +96,7 @@ const PLUGIN_CATALOG: &[PluginMeta] = &[
         default_enabled: false,
         supports_polling: false,
         secret_fields: &["webhookUrl", "botToken"],
-    },
-    PluginMeta {
-        id: "telegram",
-        name: "Telegram",
-        category: "messaging",
-        description: "텔레그램 봇으로 알림을 보내고 외부에서 메시지를 받습니다.",
-        default_enabled: false,
-        supports_polling: true,
-        secret_fields: &["botToken"],
+        oauth_providers: &["slack"],
     },
     PluginMeta {
         id: "notion",
@@ -107,6 +106,17 @@ const PLUGIN_CATALOG: &[PluginMeta] = &[
         default_enabled: false,
         supports_polling: false,
         secret_fields: &["apiToken"],
+        oauth_providers: &["notion"],
+    },
+    PluginMeta {
+        id: "telegram",
+        name: "Telegram",
+        category: "messaging",
+        description: "텔레그램 봇으로 알림을 보내고 외부에서 메시지를 받습니다.",
+        default_enabled: false,
+        supports_polling: true,
+        secret_fields: &["botToken"],
+        oauth_providers: &[],
     },
     PluginMeta {
         id: "github",
@@ -116,6 +126,7 @@ const PLUGIN_CATALOG: &[PluginMeta] = &[
         default_enabled: false,
         supports_polling: true,
         secret_fields: &["token"],
+        oauth_providers: &["github"],
     },
     PluginMeta {
         id: "todoist",
@@ -125,15 +136,47 @@ const PLUGIN_CATALOG: &[PluginMeta] = &[
         default_enabled: false,
         supports_polling: false,
         secret_fields: &["apiToken"],
+        oauth_providers: &["todoist"],
+    },
+    PluginMeta {
+        id: "obsidian",
+        name: "Obsidian",
+        category: "instant",
+        description: "로컬 마크다운 노트를 검색하고 데일리 노트에 자동 기록합니다.",
+        default_enabled: false,
+        supports_polling: false,
+        secret_fields: &[],
+        oauth_providers: &[],
+    },
+    PluginMeta {
+        id: "rss",
+        name: "RSS / 유튜브 피드",
+        category: "instant",
+        description: "블로그, 뉴스, 유튜브 채널 RSS 피드의 새 글을 감지합니다.",
+        default_enabled: false,
+        supports_polling: true,
+        secret_fields: &[],
+        oauth_providers: &[],
+    },
+    PluginMeta {
+        id: "weather",
+        name: "날씨 (Open-Meteo)",
+        category: "instant",
+        description: "로그인 없이 현재 날씨와 주간 예보를 조회합니다.",
+        default_enabled: true,
+        supports_polling: false,
+        secret_fields: &[],
+        oauth_providers: &[],
     },
     PluginMeta {
         id: "webhook",
-        name: "커스텀 웹훅 (HA / n8n / Zapier)",
+        name: "커스텀 웹훅",
         category: "dev_auto",
-        description: "외부 자동화 엔드포인트를 등록하고 안전하게 호출합니다.",
+        description: "Home Assistant, n8n, Zapier 등 외부 자동화 주소를 호출합니다.",
         default_enabled: false,
         supports_polling: false,
         secret_fields: &["authHeader"],
+        oauth_providers: &[],
     },
 ];
 
@@ -162,6 +205,20 @@ fn default_config(plugin_id: &str) -> Value {
             "pollMinutes": 5,
             "vipSenders": []
         }),
+        "outlook" => json!({
+            "pollMinutes": 5,
+            "vipSenders": []
+        }),
+        "imap_mail" => json!({
+            "preset": "naver",
+            "email": "",
+            "imapHost": "imap.naver.com",
+            "imapPort": 993,
+            "smtpHost": "smtp.naver.com",
+            "smtpPort": 465,
+            "pollMinutes": 5,
+            "vipSenders": []
+        }),
         "discord" => json!({ "channelId": "" }),
         "slack" => json!({ "channelId": "" }),
         "telegram" => json!({ "chatId": "", "allowRemoteCommands": false, "pollMinutes": 2 }),
@@ -174,9 +231,13 @@ fn default_config(plugin_id: &str) -> Value {
 }
 
 fn plugin_configured(id: &str, cfg: &Value) -> bool {
+    if !oauth::list_oauth_accounts(id).is_empty() {
+        return true;
+    }
     match id {
         "weather" => true,
         "calendar" => true,
+        "gdrive" => false,
         "obsidian" => !cfg["vaultPath"].as_str().unwrap_or("").trim().is_empty(),
         "rss" => cfg["feedUrls"]
             .as_array()
@@ -185,6 +246,11 @@ fn plugin_configured(id: &str, cfg: &Value) -> bool {
         "email" => {
             !cfg["email"].as_str().unwrap_or("").trim().is_empty()
                 && secrets::has_secret(&secret_key("email", "appPassword"))
+        }
+        "outlook" => false,
+        "imap_mail" => {
+            !cfg["email"].as_str().unwrap_or("").trim().is_empty()
+                && secrets::has_secret(&secret_key("imap_mail", "appPassword"))
         }
         "discord" => {
             secrets::has_secret(&secret_key("discord", "webhookUrl"))
@@ -260,6 +326,8 @@ pub fn list_plugins_with_status() -> Vec<Value> {
                 "configured": plugin_configured(meta.id, &config),
                 "config": config,
                 "secretStatus": Value::Object(secret_status),
+                "accounts": oauth::list_oauth_accounts(meta.id),
+                "oauthProviders": meta.oauth_providers,
                 "lastSyncAt": last_sync_at,
                 "lastStatus": last_status,
                 "lastError": last_error,
@@ -308,8 +376,9 @@ pub fn save_plugin_config(
             dst.insert(k.clone(), v.clone());
         }
     }
-    if meta.id == "email" {
-        let preset = merged_cfg["preset"].as_str().unwrap_or("gmail");
+    if meta.id == "email" || meta.id == "imap_mail" {
+        let fallback_preset = if meta.id == "imap_mail" { "naver" } else { "gmail" };
+        let preset = merged_cfg["preset"].as_str().unwrap_or(fallback_preset);
         if preset != "custom" {
             let (ih, ip, sh, sp) = mail_proto::mail_preset_defaults(preset);
             if let Some(co) = merged_cfg.as_object_mut() {
@@ -361,18 +430,19 @@ fn update_plugin_sync_meta(plugin_id: &str, status: Option<&str>, error: Option<
 fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
-        .user_agent("Pokat/1.6.0")
+        .user_agent("Pokat/1.7.0")
         .build()
         .map_err(|e| format!("HTTP 클라이언트 오류: {e}"))
 }
 
-fn build_mail_config(cfg: &Value) -> Result<mail_proto::MailConfig, String> {
+fn build_mail_config_for(plugin_id: &str, cfg: &Value) -> Result<mail_proto::MailConfig, String> {
     let email = cfg["email"].as_str().unwrap_or("").trim().to_string();
-    let password = secrets::get_secret(&secret_key("email", "appPassword")).unwrap_or_default();
+    let password = secrets::get_secret(&secret_key(plugin_id, "appPassword")).unwrap_or_default();
     if email.is_empty() || password.is_empty() {
         return Err("이메일 주소와 앱 비밀번호가 설정되지 않았습니다.".to_string());
     }
-    let preset = cfg["preset"].as_str().unwrap_or("gmail");
+    let default_preset = if plugin_id == "imap_mail" { "naver" } else { "gmail" };
+    let preset = cfg["preset"].as_str().unwrap_or(default_preset);
     let (d_ih, d_ip, d_sh, d_sp) = mail_proto::mail_preset_defaults(preset);
     let imap_host = cfg["imapHost"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or(d_ih).to_string();
     let imap_port = cfg["imapPort"].as_u64().unwrap_or(d_ip as u64) as u16;
@@ -386,6 +456,10 @@ fn build_mail_config(cfg: &Value) -> Result<mail_proto::MailConfig, String> {
         smtp_host,
         smtp_port,
     })
+}
+
+fn build_mail_config(cfg: &Value) -> Result<mail_proto::MailConfig, String> {
+    build_mail_config_for("email", cfg)
 }
 
 pub fn wmo_weather_description(code: i64) -> &'static str {
@@ -756,43 +830,24 @@ async fn fetch_calendar_combined(cfg: &Value, days_ahead: i64) -> Result<Vec<Val
         }
     }
 
-    if let Some(gtok) = secrets::get_secret(&secret_key("calendar", "googleToken")) {
+    if let Ok((gtok, _)) = oauth::get_valid_access_token("calendar", Some("google")).await {
         let cal_id = cfg["googleCalendarId"].as_str().unwrap_or("primary");
-        let now_rfc = chrono::Utc::now().to_rfc3339();
-        let max_rfc = (chrono::Utc::now() + chrono::Duration::days(days_ahead.clamp(1, 30))).to_rfc3339();
-        let url = format!(
-            "https://www.googleapis.com/calendar/v3/calendars/{}/events?singleEvents=true&orderBy=startTime&timeMin={}&timeMax={}&maxResults=25",
-            url::form_urlencoded::byte_serialize(cal_id.as_bytes()).collect::<String>(),
-            url::form_urlencoded::byte_serialize(now_rfc.as_bytes()).collect::<String>(),
-            url::form_urlencoded::byte_serialize(max_rfc.as_bytes()).collect::<String>(),
-        );
-        if let Ok(client) = http_client() {
-            if let Ok(res) = client.get(&url).bearer_auth(gtok).send().await {
-                if res.status().is_success() {
-                    if let Ok(v) = res.json::<Value>().await {
-                        if let Some(items) = v["items"].as_array() {
-                            for it in items {
-                                let start_iso = it["start"]["dateTime"]
-                                    .as_str()
-                                    .or_else(|| it["start"]["date"].as_str())
-                                    .unwrap_or("");
-                                if !start_iso.is_empty() {
-                                    events.push(json!({
-                                        "id": format!("gc_{}", it["id"].as_str().unwrap_or("")),
-                                        "title": it["summary"].as_str().unwrap_or("(제목 없음)"),
-                                        "startIso": start_iso,
-                                        "endIso": it["end"]["dateTime"].as_str().or_else(|| it["end"]["date"].as_str()),
-                                        "allDay": it["start"]["date"].is_string(),
-                                        "location": it["location"].as_str().unwrap_or(""),
-                                        "description": it["description"].as_str().unwrap_or(""),
-                                        "source": "google",
-                                    }));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        if let Ok(mut g_evs) = google_api::gcal_list_events(&gtok, cal_id, days_ahead).await {
+            events.append(&mut g_evs);
+        }
+    } else if let Some(gtok) = secrets::get_secret(&secret_key("calendar", "googleToken")) {
+        let cal_id = cfg["googleCalendarId"].as_str().unwrap_or("primary");
+        if let Ok(mut g_evs) = google_api::gcal_list_events(&gtok, cal_id, days_ahead).await {
+            events.append(&mut g_evs);
+        }
+    }
+
+    if let Ok((mtok, _)) = oauth::get_valid_access_token("outlook", Some("microsoft"))
+        .await
+        .or(oauth::get_valid_access_token("calendar", Some("microsoft")).await)
+    {
+        if let Ok(mut m_evs) = google_api::ms_list_calendar_events(&mtok, days_ahead).await {
+            events.append(&mut m_evs);
         }
     }
 
@@ -848,30 +903,63 @@ pub async fn test_plugin(plugin_id: &str) -> Value {
                     .map(|items| format!("피드 확인 성공 (최신 항목 {}건)", items.len()))
             }
         }
-        "calendar" => {
-            let ics = cfg["icsUrl"].as_str().unwrap_or("").trim();
-            if !ics.is_empty() {
-                match http_client() {
-                    Ok(c) => match c.get(ics).send().await {
-                        Ok(r) if r.status().is_success() => {
-                            let txt = r.text().await.unwrap_or_default();
-                            let evs = parse_ics_events(&txt, 20);
-                            Ok(format!("ICS 피드 확인 완료 (일정 {}건)", evs.len()))
-                        }
-                        Ok(r) => Err(format!("ICS 응답 오류 ({})", r.status())),
-                        Err(e) => Err(format!("ICS 연결 실패: {e}")),
-                    },
-                    Err(e) => Err(e),
-                }
-            } else {
-                let local_count = storage::load_calendar_events().as_array().map(|a| a.len()).unwrap_or(0);
-                Ok(format!("로컬 캘린더 사용 가능 (저장된 일정 {local_count}건)"))
-            }
-        }
-        "email" => match build_mail_config(&cfg) {
+        "outlook" => match oauth::get_valid_access_token("outlook", Some("microsoft")).await {
+            Ok((mtok, _)) => google_api::ms_test_profile(&mtok).await,
+            Err(_) => Err("Microsoft 계정으로 로그인하세요.".to_string()),
+        },
+        "imap_mail" => match build_mail_config_for("imap_mail", &cfg) {
             Ok(mcfg) => mail_proto::imap_test_login(&mcfg).await,
             Err(e) => Err(e),
         },
+        "gdrive" => {
+            match oauth::get_valid_access_token("gdrive", Some("google")).await {
+                Ok((tok, _)) => google_api::gdrive_test(&tok).await,
+                Err(_) => Err("Google 계정으로 로그인하세요.".to_string()),
+            }
+        }
+        "calendar" => {
+            if let Ok((gtok, _)) = oauth::get_valid_access_token("calendar", Some("google")).await {
+                let cal_id = cfg["googleCalendarId"].as_str().unwrap_or("primary");
+                google_api::gcal_list_events(&gtok, cal_id, 7)
+                    .await
+                    .map(|evs| format!("Google Calendar 연결됨 (7일 일정 {}건)", evs.len()))
+            } else if let Ok((mtok, _)) = oauth::get_valid_access_token("calendar", Some("microsoft")).await {
+                google_api::ms_list_calendar_events(&mtok, 7)
+                    .await
+                    .map(|evs| format!("Outlook 캘린더 연결됨 (7일 일정 {}건)", evs.len()))
+            } else {
+                let ics = cfg["icsUrl"].as_str().unwrap_or("").trim();
+                if !ics.is_empty() {
+                    match http_client() {
+                        Ok(c) => match c.get(ics).send().await {
+                            Ok(r) if r.status().is_success() => {
+                                let txt = r.text().await.unwrap_or_default();
+                                let evs = parse_ics_events(&txt, 20);
+                                Ok(format!("ICS 피드 확인 완료 (일정 {}건)", evs.len()))
+                            }
+                            Ok(r) => Err(format!("ICS 응답 오류 ({})", r.status())),
+                            Err(e) => Err(format!("ICS 연결 실패: {e}")),
+                        },
+                        Err(e) => Err(e),
+                    }
+                } else {
+                    let local_count = storage::load_calendar_events().as_array().map(|a| a.len()).unwrap_or(0);
+                    Ok(format!("로컬 캘린더 사용 가능 (저장된 일정 {local_count}건)"))
+                }
+            }
+        }
+        "email" => {
+            if let Ok((gtok, _)) = oauth::get_valid_access_token("email", Some("google")).await {
+                google_api::gmail_get_profile(&gtok).await
+            } else if let Ok((mtok, _)) = oauth::get_valid_access_token("email", Some("microsoft")).await {
+                google_api::ms_test_profile(&mtok).await
+            } else {
+                match build_mail_config(&cfg) {
+                    Ok(mcfg) => mail_proto::imap_test_login(&mcfg).await,
+                    Err(e) => Err(e),
+                }
+            }
+        }
         "discord" => {
             if let Some(wh) = secrets::get_secret(&secret_key("discord", "webhookUrl")) {
                 if wh.starts_with("https://") {
@@ -1166,63 +1254,194 @@ async fn execute_plugin_action_inner(
                 .await
                 .map(|evs| json!({ "ok": true, "summary": format!("일정 {}건 조회됨", evs.len()), "data": evs }))
         }
+        ("gdrive", "list") | ("gdrive", "search") => {
+            let (tok, _) = oauth::get_valid_access_token("gdrive", Some("google")).await?;
+            let q = params["query"].as_str();
+            let limit = params["limit"].as_u64().unwrap_or(15) as usize;
+            let files = google_api::gdrive_list_or_search(&tok, q, limit).await?;
+            Ok(json!({ "ok": true, "summary": format!("Google Drive 파일 {}건 조회됨", files.len()), "data": files }))
+        }
+        ("gdrive", "read") => {
+            let (tok, _) = oauth::get_valid_access_token("gdrive", Some("google")).await?;
+            let fid = params["fileId"].as_str().or_else(|| params["id"].as_str()).unwrap_or("");
+            let file = google_api::gdrive_read_file(&tok, fid).await?;
+            Ok(json!({ "ok": true, "summary": format!("Google Drive 파일 읽음: {}", file["name"].as_str().unwrap_or("")), "data": file }))
+        }
         ("calendar", "add") => {
+            let title = params["title"].as_str().unwrap_or("");
+            let start_iso = params["startIso"].as_str().unwrap_or("");
+            let end_iso = params["endIso"].as_str();
+            let location = params["location"].as_str().unwrap_or("");
+            let description = params["description"].as_str().unwrap_or("");
+            if params["source"].as_str() != Some("local") {
+                if let Ok((gtok, _)) = oauth::get_valid_access_token("calendar", Some("google")).await {
+                    let cal_id = cfg["googleCalendarId"].as_str().unwrap_or("primary");
+                    let created = google_api::gcal_create_event(&gtok, cal_id, title, start_iso, end_iso, location, description).await?;
+                    return Ok(json!({ "ok": true, "summary": format!("Google Calendar에 일정 추가됨: {title}"), "data": created }));
+                }
+            }
             let event = json!({
-                "title": params["title"].as_str().unwrap_or(""),
-                "startIso": params["startIso"].as_str().unwrap_or(""),
+                "title": title,
+                "startIso": start_iso,
                 "endIso": params.get("endIso").cloned().unwrap_or(Value::Null),
                 "allDay": params["allDay"].as_bool().unwrap_or(false),
-                "location": params["location"].as_str().unwrap_or(""),
-                "description": params["description"].as_str().unwrap_or(""),
+                "location": location,
+                "description": description,
                 "source": "local",
             });
             storage::upsert_calendar_event_entry(event)
-                .map(|evs| json!({ "ok": true, "summary": format!("일정 추가됨: {}", params["title"].as_str().unwrap_or("")), "data": evs }))
+                .map(|evs| json!({ "ok": true, "summary": format!("일정 추가됨: {title}"), "data": evs }))
         }
         ("calendar", "delete") => {
             let target = params["idOrTitle"].as_str().unwrap_or("");
+            if target.starts_with("gc_") {
+                if let Ok((gtok, _)) = oauth::get_valid_access_token("calendar", Some("google")).await {
+                    let cal_id = cfg["googleCalendarId"].as_str().unwrap_or("primary");
+                    google_api::gcal_delete_event(&gtok, cal_id, target).await?;
+                    return Ok(json!({ "ok": true, "summary": format!("Google Calendar 일정 삭제됨: {target}") }));
+                }
+            }
             storage::delete_calendar_event_entry(target)
                 .map(|res| json!({ "ok": res["ok"], "summary": if res["ok"].as_bool() == Some(true) { format!("일정 삭제됨: {}", res["deleted"].as_str().unwrap_or(target)) } else { "삭제할 일정을 찾지 못했습니다.".to_string() }, "data": res["events"] }))
         }
+        ("outlook", "list") | ("outlook", "search") => {
+            let (mtok, _) = oauth::get_valid_access_token("outlook", Some("microsoft")).await?;
+            let limit = params["limit"].as_u64().unwrap_or(8) as usize;
+            let unseen = params["unseenOnly"].as_bool().unwrap_or(false);
+            let query = params["query"].as_str();
+            google_api::ms_list_messages(&mtok, limit, unseen, query)
+                .await
+                .map(|list| json!({ "ok": true, "summary": format!("Outlook 메일 {}통 조회됨", list.len()), "data": list }))
+        }
+        ("outlook", "read") => {
+            let (mtok, _) = oauth::get_valid_access_token("outlook", Some("microsoft")).await?;
+            let uid = params["uid"].as_str().unwrap_or("");
+            google_api::ms_read_message(&mtok, uid)
+                .await
+                .map(|d| json!({ "ok": true, "summary": format!("Outlook 메일 읽음: {}", d.subject), "data": d }))
+        }
+        ("outlook", "send") => {
+            let (mtok, _) = oauth::get_valid_access_token("outlook", Some("microsoft")).await?;
+            let to = params["to"].as_str().unwrap_or("");
+            let subject = params["subject"].as_str().unwrap_or("");
+            let body = params["body"].as_str().unwrap_or("");
+            google_api::ms_send_message(&mtok, to, subject, body)
+                .await
+                .map(|msg| json!({ "ok": true, "summary": msg }))
+        }
+        ("outlook", "calendar_list") => {
+            let (mtok, _) = oauth::get_valid_access_token("outlook", Some("microsoft")).await?;
+            let days = params["days"].as_i64().unwrap_or(7);
+            google_api::ms_list_calendar_events(&mtok, days)
+                .await
+                .map(|evs| json!({ "ok": true, "summary": format!("Outlook 일정 {}건 조회됨", evs.len()), "data": evs }))
+        }
+        ("imap_mail", "list") | ("imap_mail", "search") => {
+            let mcfg = build_mail_config_for("imap_mail", &cfg)?;
+            let limit = params["limit"].as_u64().unwrap_or(8) as usize;
+            let unseen = params["unseenOnly"].as_bool().unwrap_or(false);
+            let query = params["query"].as_str();
+            mail_proto::imap_fetch_recent(&mcfg, limit, unseen, query)
+                .await
+                .map(|list| json!({ "ok": true, "summary": format!("메일 {}통 조회됨", list.len()), "data": list }))
+        }
+        ("imap_mail", "read") => {
+            let mcfg = build_mail_config_for("imap_mail", &cfg)?;
+            let uid = params["uid"].as_str().unwrap_or("");
+            mail_proto::imap_fetch_body(&mcfg, uid)
+                .await
+                .map(|d| json!({ "ok": true, "summary": format!("메일 읽음: {}", d.subject), "data": d }))
+        }
+        ("imap_mail", "send") => {
+            let mcfg = build_mail_config_for("imap_mail", &cfg)?;
+            let to = params["to"].as_str().unwrap_or("");
+            let subject = params["subject"].as_str().unwrap_or("");
+            let body = params["body"].as_str().unwrap_or("");
+            let reply_to = params["inReplyTo"].as_str();
+            mail_proto::smtp_send_mail(&mcfg, to, subject, body, reply_to)
+                .await
+                .map(|msg| json!({ "ok": true, "summary": msg }))
+        }
         ("email", "list") | ("email", "search") => {
-            let mcfg = build_mail_config(&cfg);
-            match mcfg {
-                Ok(c) => {
-                    let limit = params["limit"].as_u64().unwrap_or(8) as usize;
-                    let unseen = params["unseenOnly"].as_bool().unwrap_or(false);
-                    let query = params["query"].as_str();
-                    mail_proto::imap_fetch_recent(&c, limit, unseen, query)
+            let limit = params["limit"].as_u64().unwrap_or(8) as usize;
+            let unseen = params["unseenOnly"].as_bool().unwrap_or(false);
+            let query = params["query"].as_str();
+            if let Ok((gtok, _)) = oauth::get_valid_access_token("email", Some("google")).await {
+                google_api::gmail_list_messages(&gtok, limit, unseen, query)
+                    .await
+                    .map(|list| json!({ "ok": true, "summary": format!("Gmail {}통 조회됨", list.len()), "data": list }))
+            } else if let Ok((mtok, _)) = oauth::get_valid_access_token("outlook", Some("microsoft"))
+                .await
+                .or(oauth::get_valid_access_token("email", Some("microsoft")).await)
+            {
+                google_api::ms_list_messages(&mtok, limit, unseen, query)
+                    .await
+                    .map(|list| json!({ "ok": true, "summary": format!("Outlook 메일 {}통 조회됨", list.len()), "data": list }))
+            } else if let Some(imap_meta) = find_meta("imap_mail") {
+                let (_, imap_cfg, _, _, _) = get_plugin_record(&state, imap_meta);
+                if let Ok(mcfg) = build_mail_config_for("imap_mail", &imap_cfg) {
+                    mail_proto::imap_fetch_recent(&mcfg, limit, unseen, query)
+                        .await
+                        .map(|list| json!({ "ok": true, "summary": format!("메일 {}통 조회됨", list.len()), "data": list }))
+                } else {
+                    let mcfg = build_mail_config(&cfg)?;
+                    mail_proto::imap_fetch_recent(&mcfg, limit, unseen, query)
                         .await
                         .map(|list| json!({ "ok": true, "summary": format!("메일 {}통 조회됨", list.len()), "data": list }))
                 }
-                Err(e) => Err(e),
+            } else {
+                let mcfg = build_mail_config(&cfg)?;
+                mail_proto::imap_fetch_recent(&mcfg, limit, unseen, query)
+                    .await
+                    .map(|list| json!({ "ok": true, "summary": format!("메일 {}통 조회됨", list.len()), "data": list }))
             }
         }
         ("email", "read") => {
-            let mcfg = build_mail_config(&cfg);
-            match mcfg {
-                Ok(c) => {
-                    let uid = params["uid"].as_str().unwrap_or("");
-                    mail_proto::imap_fetch_body(&c, uid)
-                        .await
-                        .map(|d| json!({ "ok": true, "summary": format!("메일 읽음: {}", d.subject), "data": d }))
-                }
-                Err(e) => Err(e),
+            let uid = params["uid"].as_str().unwrap_or("");
+            if let Ok((gtok, _)) = oauth::get_valid_access_token("email", Some("google")).await {
+                google_api::gmail_read_message(&gtok, uid)
+                    .await
+                    .map(|d| json!({ "ok": true, "summary": format!("Gmail 읽음: {}", d.subject), "data": d }))
+            } else if let Ok((mtok, _)) = oauth::get_valid_access_token("email", Some("microsoft")).await {
+                google_api::ms_read_message(&mtok, uid)
+                    .await
+                    .map(|d| json!({ "ok": true, "summary": format!("Outlook 메일 읽음: {}", d.subject), "data": d }))
+            } else {
+                let mcfg = build_mail_config(&cfg)?;
+                mail_proto::imap_fetch_body(&mcfg, uid)
+                    .await
+                    .map(|d| json!({ "ok": true, "summary": format!("메일 읽음: {}", d.subject), "data": d }))
             }
         }
+        ("email", "draft") => {
+            let to = params["to"].as_str().unwrap_or("");
+            let subject = params["subject"].as_str().unwrap_or("");
+            let body = params["body"].as_str().unwrap_or("");
+            let reply_to = params["inReplyTo"].as_str();
+            let (gtok, acct) = oauth::get_valid_access_token("email", Some("google")).await?;
+            let from_email = acct["email"].as_str().unwrap_or("");
+            let draft = google_api::gmail_create_draft(&gtok, from_email, to, subject, body, reply_to).await?;
+            Ok(json!({ "ok": true, "summary": format!("Gmail 초안이 저장되었습니다: {subject}"), "data": draft }))
+        }
         ("email", "send") => {
-            let mcfg = build_mail_config(&cfg);
-            match mcfg {
-                Ok(c) => {
-                    let to = params["to"].as_str().unwrap_or("");
-                    let subject = params["subject"].as_str().unwrap_or("");
-                    let body = params["body"].as_str().unwrap_or("");
-                    let reply_to = params["inReplyTo"].as_str();
-                    mail_proto::smtp_send_mail(&c, to, subject, body, reply_to)
-                        .await
-                        .map(|msg| json!({ "ok": true, "summary": msg }))
-                }
-                Err(e) => Err(e),
+            let to = params["to"].as_str().unwrap_or("");
+            let subject = params["subject"].as_str().unwrap_or("");
+            let body = params["body"].as_str().unwrap_or("");
+            let reply_to = params["inReplyTo"].as_str();
+            if let Ok((gtok, acct)) = oauth::get_valid_access_token("email", Some("google")).await {
+                let from_email = acct["email"].as_str().unwrap_or("");
+                google_api::gmail_send_message(&gtok, from_email, to, subject, body, reply_to)
+                    .await
+                    .map(|msg| json!({ "ok": true, "summary": msg }))
+            } else if let Ok((mtok, _)) = oauth::get_valid_access_token("email", Some("microsoft")).await {
+                google_api::ms_send_message(&mtok, to, subject, body)
+                    .await
+                    .map(|msg| json!({ "ok": true, "summary": msg }))
+            } else {
+                let mcfg = build_mail_config(&cfg)?;
+                mail_proto::smtp_send_mail(&mcfg, to, subject, body, reply_to)
+                    .await
+                    .map(|msg| json!({ "ok": true, "summary": msg }))
             }
         }
         ("discord", "send") => {
@@ -1785,13 +2004,47 @@ async fn poll_single_plugin(app: &AppHandle, meta: &PluginMeta, is_catchup: bool
     let mut event_count = 0usize;
 
     match meta.id {
-        "email" => {
-            if let Ok(mcfg) = build_mail_config(&cfg) {
+        "outlook" => {
+            if let Ok((mtok, _)) = oauth::get_valid_access_token("outlook", Some("microsoft")).await {
+                if let Ok(mails) = google_api::ms_list_messages(&mtok, 10, true, None).await {
+                    let seen_uids: HashSet<String> = state["outlook"]["cursor"]["seenUids"]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                        .unwrap_or_default();
+                    let mut next_seen = seen_uids.clone();
+                    let first_seed = seen_uids.is_empty() && !is_catchup;
+                    for m in mails {
+                        if seen_uids.contains(&m.uid) { continue; }
+                        next_seen.insert(m.uid.clone());
+                        if first_seed { continue; }
+                        event_count += 1;
+                        let line = format!("Outlook 새 메일: {} ({})", m.subject, m.from);
+                        findings.push(line.clone());
+                        if in_game {
+                            power::push_deferred_event("outlook", &m.subject, &m.from, None);
+                        } else {
+                            let _ = storage::append_activity_item("turn", "Outlook 새 메일", &line, "info", false, None)
+                                .map(|u| { let _ = app.emit("pokat:activity-updated", u); });
+                            if notif_mode != "never" {
+                                let _ = win32::send_notification("Pokat Outlook 메일", &line);
+                            }
+                            dispatch_rule_matches(app, "email", &m.from, &m.subject, &m.date);
+                        }
+                    }
+                    let mut uid_vec: Vec<String> = next_seen.into_iter().collect();
+                    uid_vec.sort();
+                    if uid_vec.len() > 200 { uid_vec = uid_vec[uid_vec.len() - 200..].to_vec(); }
+                    update_plugin_sync_meta("outlook", Some("동기화 완료"), None, Some(json!({ "seenUids": uid_vec })));
+                }
+            }
+        }
+        "imap_mail" => {
+            if let Ok(mcfg) = build_mail_config_for("imap_mail", &cfg) {
                 let vip: Vec<String> = cfg["vipSenders"]
                     .as_array()
                     .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
                     .unwrap_or_default();
-                let seen_uids: HashSet<String> = state["email"]["cursor"]["seenUids"]
+                let seen_uids: HashSet<String> = state["imap_mail"]["cursor"]["seenUids"]
                     .as_array()
                     .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
                     .unwrap_or_default();
@@ -1799,16 +2052,10 @@ async fn poll_single_plugin(app: &AppHandle, meta: &PluginMeta, is_catchup: bool
                     let mut next_seen = seen_uids.clone();
                     let first_seed = seen_uids.is_empty() && !is_catchup;
                     for m in mails {
-                        if seen_uids.contains(&m.uid) {
-                            continue;
-                        }
+                        if seen_uids.contains(&m.uid) { continue; }
                         next_seen.insert(m.uid.clone());
-                        if first_seed {
-                            continue;
-                        }
-                        if mail_proto::is_automated_noreply_mail(&m.from, &m.subject, &vip) {
-                            continue;
-                        }
+                        if first_seed { continue; }
+                        if mail_proto::is_automated_noreply_mail(&m.from, &m.subject, &vip) { continue; }
                         event_count += 1;
                         let line = format!("새 메일: {} ({})", m.subject, m.from);
                         findings.push(line.clone());
@@ -1825,11 +2072,63 @@ async fn poll_single_plugin(app: &AppHandle, meta: &PluginMeta, is_catchup: bool
                     }
                     let mut uid_vec: Vec<String> = next_seen.into_iter().collect();
                     uid_vec.sort();
-                    if uid_vec.len() > 200 {
-                        uid_vec = uid_vec[uid_vec.len() - 200..].to_vec();
-                    }
-                    update_plugin_sync_meta("email", Some("동기화 완료"), None, Some(json!({ "seenUids": uid_vec })));
+                    if uid_vec.len() > 200 { uid_vec = uid_vec[uid_vec.len() - 200..].to_vec(); }
+                    update_plugin_sync_meta("imap_mail", Some("동기화 완료"), None, Some(json!({ "seenUids": uid_vec })));
                 }
+            }
+        }
+        "email" => {
+            let unread_mails = if let Ok((gtok, _)) = oauth::get_valid_access_token("email", Some("google")).await {
+                google_api::gmail_list_messages(&gtok, 10, true, None).await.ok()
+            } else if let Ok((mtok, _)) = oauth::get_valid_access_token("email", Some("microsoft")).await {
+                google_api::ms_list_messages(&mtok, 10, true, None).await.ok()
+            } else if let Ok(mcfg) = build_mail_config(&cfg) {
+                mail_proto::imap_fetch_recent(&mcfg, 10, true, None).await.ok()
+            } else {
+                None
+            };
+            if let Some(mails) = unread_mails {
+                let vip: Vec<String> = cfg["vipSenders"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                let seen_uids: HashSet<String> = state["email"]["cursor"]["seenUids"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                let mut next_seen = seen_uids.clone();
+                let first_seed = seen_uids.is_empty() && !is_catchup;
+                for m in mails {
+                    if seen_uids.contains(&m.uid) {
+                        continue;
+                    }
+                    next_seen.insert(m.uid.clone());
+                    if first_seed {
+                        continue;
+                    }
+                    if mail_proto::is_automated_noreply_mail(&m.from, &m.subject, &vip) {
+                        continue;
+                    }
+                    event_count += 1;
+                    let line = format!("새 메일: {} ({})", m.subject, m.from);
+                    findings.push(line.clone());
+                    if in_game {
+                        power::push_deferred_event("email", &m.subject, &m.from, None);
+                    } else {
+                        let _ = storage::append_activity_item("turn", "새 메일 도착", &line, "info", false, None)
+                            .map(|u| { let _ = app.emit("pokat:activity-updated", u); });
+                        if notif_mode != "never" {
+                            let _ = win32::send_notification("Pokat 새 메일", &line);
+                        }
+                        dispatch_rule_matches(app, "email", &m.from, &m.subject, &m.date);
+                    }
+                }
+                let mut uid_vec: Vec<String> = next_seen.into_iter().collect();
+                uid_vec.sort();
+                if uid_vec.len() > 200 {
+                    uid_vec = uid_vec[uid_vec.len() - 200..].to_vec();
+                }
+                update_plugin_sync_meta("email", Some("동기화 완료"), None, Some(json!({ "seenUids": uid_vec })));
             }
         }
         "calendar" => {
@@ -2216,7 +2515,7 @@ pub async fn resolve_rss_feed_url(raw_url: &str) -> String {
     }
     if let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
-        .user_agent("Pokat/1.6.1")
+        .user_agent("Pokat/1.7.0")
         .build()
     {
         if let Ok(res) = client.get(trimmed).send().await {
@@ -2697,9 +2996,11 @@ mod tests {
     #[test]
     fn plugin_list_never_exposes_raw_secret_values() {
         let list = list_plugins_with_status();
-        assert_eq!(list.len(), 12);
+        assert_eq!(list.len(), 15);
         for item in list {
             assert!(item["secretStatus"].is_object());
+            assert!(item["accounts"].is_array());
+            assert!(item["oauthProviders"].is_array());
             assert!(item.get("secrets").is_none());
             assert!(item["config"].get("appPassword").is_none());
             assert!(item["config"].get("apiToken").is_none());

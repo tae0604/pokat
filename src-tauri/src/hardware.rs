@@ -547,6 +547,94 @@ pub fn detect_hardware_profile() -> HardwareProfile {
         .clone()
 }
 
+pub fn read_live_system_specs() -> serde_json::Value {
+    let profile = detect_hardware_profile();
+    let telemetry = crate::proactive::read_system_telemetry();
+    let mut mem = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        dwMemoryLoad: 0,
+        ullTotalPhys: 0,
+        ullAvailPhys: 0,
+        ullTotalPageFile: 0,
+        ullAvailPageFile: 0,
+        ullTotalVirtual: 0,
+        ullAvailVirtual: 0,
+        ullAvailExtendedVirtual: 0,
+    };
+    let (ram_total_gb, ram_avail_gb, ram_used_gb, ram_used_pct) =
+        if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 && mem.ullTotalPhys > 0 {
+            let gb = 1_073_741_824.0_f64;
+            let total = (mem.ullTotalPhys as f64 / gb * 10.0).round() / 10.0;
+            let avail = (mem.ullAvailPhys as f64 / gb * 10.0).round() / 10.0;
+            let used = (total - avail).max(0.0);
+            let used_r = (used * 10.0).round() / 10.0;
+            let pct = crate::proactive::compute_ram_usage_pct(mem.ullTotalPhys, mem.ullAvailPhys);
+            (total, avail, used_r, pct)
+        } else {
+            let total = profile.total_ram_gb;
+            let avail = profile.avail_ram_gb;
+            let used = ((total - avail).max(0.0) * 10.0).round() / 10.0;
+            let pct = if total > 0.0 {
+                ((used / total) * 100.0).round().clamp(0.0, 100.0) as u32
+            } else {
+                0
+            };
+            (total, avail, used, pct)
+        };
+
+    let drives: Vec<serde_json::Value> = profile
+        .drives
+        .iter()
+        .map(|d| {
+            let root = format!("{}:\\", d.letter);
+            let (free_gb, total_gb) = disk_space_gb(&root).unwrap_or((d.free_gb, d.total_gb));
+            let used_gb = ((total_gb - free_gb).max(0.0) * 10.0).round() / 10.0;
+            let used_pct = if total_gb > 0.0 {
+                ((used_gb / total_gb) * 100.0).round().clamp(0.0, 100.0) as u32
+            } else {
+                0
+            };
+            serde_json::json!({
+                "drive": format!("{}:", d.letter),
+                "mediaType": d.media_type,
+                "totalGb": total_gb,
+                "usedGb": used_gb,
+                "freeGb": free_gb,
+                "usedPct": used_pct,
+            })
+        })
+        .collect();
+
+    serde_json::json!({
+        "cpu": {
+            "name": profile.cpu_name,
+            "threads": profile.cpu_threads,
+            "usagePct": telemetry.cpu_percent,
+        },
+        "gpu": {
+            "name": profile.gpu_name,
+            "vramGb": profile.vram_gb,
+            "vendor": profile.gpu_vendor,
+        },
+        "ram": {
+            "totalGb": ram_total_gb,
+            "usedGb": ram_used_gb,
+            "availGb": ram_avail_gb,
+            "usedPct": ram_used_pct,
+        },
+        "drives": drives,
+        "battery": if telemetry.has_battery {
+            serde_json::json!({
+                "percent": telemetry.battery_percent,
+                "isCharging": telemetry.is_charging,
+            })
+        } else {
+            serde_json::Value::Null
+        },
+        "tier": profile.tier,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,5 +662,19 @@ mod tests {
         assert!(hw.catalog.iter().any(|c| c.recommended));
         assert!(!hw.alternative_models.is_empty());
         assert!(hw.alternative_models.iter().any(|c| c.recommended));
+    }
+
+    #[test]
+    fn live_system_specs_has_consistent_ram_and_drives() {
+        let specs = read_live_system_specs();
+        let total = specs["ram"]["totalGb"].as_f64().unwrap();
+        let avail = specs["ram"]["availGb"].as_f64().unwrap();
+        let used = specs["ram"]["usedGb"].as_f64().unwrap();
+        let pct = specs["ram"]["usedPct"].as_u64().unwrap();
+        assert!(total > 0.0);
+        assert!((used - (total - avail)).abs() <= 0.2);
+        assert!(pct <= 100);
+        assert!(!specs["cpu"]["name"].as_str().unwrap_or("").is_empty());
+        assert!(!specs["drives"].as_array().unwrap().is_empty());
     }
 }

@@ -1,10 +1,12 @@
 mod clipboard_watch;
 mod context_tracker;
 mod files;
+mod google_api;
 mod hardware;
 mod llm;
 mod local_engine;
 mod mail_proto;
+mod oauth;
 mod ollama_manager;
 mod overlay;
 mod pebble;
@@ -627,6 +629,46 @@ async fn fetch_plugin_options_cmd(plugin_id: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn oauth_get_broker_status_cmd() -> Value {
+    oauth::get_oauth_broker_status().await
+}
+
+#[tauri::command]
+async fn oauth_start_login_cmd(
+    app: AppHandle,
+    plugin_id: String,
+    provider: String,
+) -> Result<Value, String> {
+    oauth::start_oauth_login(&app, &plugin_id, &provider).await
+}
+
+#[tauri::command]
+fn oauth_cancel_login_cmd() {
+    oauth::cancel_oauth_login();
+}
+
+#[tauri::command]
+fn oauth_disconnect_account_cmd(
+    app: AppHandle,
+    plugin_id: String,
+    account_id: String,
+) -> Result<Value, String> {
+    oauth::disconnect_oauth_account(&plugin_id, &account_id)?;
+    let next = Value::Array(plugins::list_plugins_with_status());
+    let _ = app.emit("pokat:plugins-updated", next.clone());
+    Ok(next)
+}
+
+#[tauri::command]
+fn oauth_save_local_config_cmd(
+    broker_url: Option<String>,
+    google_client_id: Option<String>,
+    google_client_secret: Option<String>,
+) -> Result<Value, String> {
+    oauth::save_local_oauth_config(broker_url, google_client_id, google_client_secret)
+}
+
+#[tauri::command]
 fn get_automation_rules_cmd() -> Value {
     storage::load_automation_rules()
 }
@@ -1228,6 +1270,11 @@ fn get_system_telemetry_cmd() -> proactive::SystemTelemetry {
 }
 
 #[tauri::command]
+fn get_live_system_specs_cmd() -> Value {
+    hardware::read_live_system_specs()
+}
+
+#[tauri::command]
 fn get_clipboard_history_cmd() -> Vec<clipboard_watch::ClipboardHistoryItem> {
     clipboard_watch::get_clipboard_history()
 }
@@ -1457,6 +1504,7 @@ pub fn run() {
                 clipboard_watch::spawn_clipboard_watcher(handle.clone());
                 watchers::spawn_watcher_daemon(handle.clone());
                 local_engine::spawn_idle_reaper(handle.clone());
+                local_engine::spawn_startup_warmup();
                 plugins::spawn_plugin_poller(handle.clone());
                 proactive::spawn_proactive_watcher(handle);
             }
@@ -1506,6 +1554,11 @@ pub fn run() {
             connect_plugin_cmd,
             quick_connect_plugin_cmd,
             fetch_plugin_options_cmd,
+            oauth_get_broker_status_cmd,
+            oauth_start_login_cmd,
+            oauth_cancel_login_cmd,
+            oauth_disconnect_account_cmd,
+            oauth_save_local_config_cmd,
             get_automation_rules_cmd,
             upsert_automation_rule_cmd,
             toggle_automation_rule_cmd,
@@ -1518,6 +1571,7 @@ pub fn run() {
             get_pc_history_cmd,
             clear_pc_history_cmd,
             get_system_telemetry_cmd,
+            get_live_system_specs_cmd,
             get_clipboard_history_cmd,
             clear_clipboard_history_cmd,
             pick_folder,

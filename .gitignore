@@ -7,6 +7,10 @@ installer/target/
 *.bak
 latest.json
 .env
+.dev.vars
+oauth-broker/node_modules/
+oauth-broker/.wrangler/
+oauth-broker/.dev.vars
 .DS_Store
 pokat.prev.*.exe
 android/.gradle/

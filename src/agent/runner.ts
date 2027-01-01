@@ -171,6 +171,8 @@ function describeToolAction(call: ToolCall): { title: string; detail: string } {
       return { title: '클립보드 복사', detail: String(a.text ?? '').slice(0, 60) };
     case 'save_memory':
       return { title: '기억 저장', detail: String(a.content ?? '') };
+    case 'get_system_specs':
+      return { title: 'PC 사양 및 상태 조회', detail: 'CPU, GPU, RAM, 드라이브 실시간 조회' };
     case 'search_memory':
       return { title: '기억 검색', detail: String(a.query ?? '전체') };
     case 'delete_memory':
@@ -240,14 +242,16 @@ function describeToolAction(call: ToolCall): { title: string; detail: string } {
         title:
           act === 'send'
             ? '메일 발송'
-            : act === 'read'
-              ? '메일 읽기'
-              : act === 'search'
-                ? '메일 검색'
-                : '메일 목록 조회',
+            : act === 'draft'
+              ? '메일 초안 작성'
+              : act === 'read'
+                ? '메일 읽기'
+                : act === 'search'
+                  ? '메일 검색'
+                  : '메일 목록 조회',
         detail:
-          act === 'send'
-            ? `${String(a.to ?? '')} · ${String(a.subject ?? '')}`
+          act === 'send' || act === 'draft'
+            ? `${String(a.to ?? '')} - ${String(a.subject ?? '')}`
             : String(a.query ?? a.uid ?? '받은편지함'),
       };
     }
@@ -258,11 +262,21 @@ function describeToolAction(call: ToolCall): { title: string; detail: string } {
         detail: String(a.title ?? a.idOrTitle ?? `향후 ${a.days ?? 7}일`),
       };
     }
-    case 'plugin_action':
+    case 'plugin_action': {
+      const pid = String(a.pluginId ?? '');
+      const title =
+        pid === 'gdrive'
+          ? 'Google Drive'
+          : pid === 'outlook'
+            ? 'Microsoft Outlook'
+            : pid === 'imap_mail'
+              ? '이메일'
+              : `플러그인 (${pid})`;
       return {
-        title: `플러그인 (${String(a.pluginId ?? '')})`,
+        title,
         detail: String(a.action ?? ''),
       };
+    }
     case 'manage_automation_rule': {
       const act = String(a.action ?? 'list');
       return {
@@ -331,7 +345,9 @@ export async function runAgentTurn(params: {
   } catch {
     // fallback empty context
   }
-  const emailReady = plugins.some((p) => p.id === 'email' && p.enabled && p.configured);
+  const emailReady = plugins.some(
+    (p) => (p.id === 'email' || p.id === 'outlook' || p.id === 'imap_mail') && p.enabled && p.configured,
+  );
   const lastUserText = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
   const mentionsMail = /(?:메일|이메일|받은편지함|mail)/i.test(lastUserText);
   const filteredTools =
@@ -1135,6 +1151,28 @@ export async function runAgentTurn(params: {
   return { messages, autoApproveSession };
 }
 
+const TOOL_NAME_ALIASES: Record<string, string> = {
+  lsc_files: 'list_files',
+  ls_files: 'list_files',
+  list_dir: 'list_files',
+  dir_files: 'list_files',
+  read_files: 'read_file',
+  write_files: 'write_file',
+  search_file: 'search_files',
+  run_command: 'run_terminal',
+  exec_terminal: 'run_terminal',
+  run_powershell: 'run_terminal',
+  system_info: 'get_system_specs',
+  pc_specs: 'get_system_specs',
+  get_specs: 'get_system_specs',
+  get_hardware_specs: 'get_system_specs',
+};
+
+function normalizeToolName(raw: string): string {
+  const key = raw.trim().toLowerCase();
+  return TOOL_NAME_ALIASES[key] ?? raw;
+}
+
 async function executeToolCall(
   tc: ToolCall,
   settings: PokatSettings,
@@ -1147,8 +1185,9 @@ async function executeToolCall(
 ): Promise<ToolResult> {
   const a = tc.args ?? {};
   const callId = tc.id;
+  const toolName = normalizeToolName(tc.name);
 
-  switch (tc.name) {
+  switch (toolName) {
     case 'open_app': {
       const target = String(a.target ?? '');
       const appArgs = typeof a.args === 'string' && a.args.trim() ? a.args.trim() : undefined;
@@ -1509,6 +1548,20 @@ async function executeToolCall(
       };
     }
 
+    case 'get_system_specs': {
+      const specs = await window.pokat.getLiveSystemSpecs();
+      const cpu = (specs.cpu ?? {}) as Record<string, unknown>;
+      const gpu = (specs.gpu ?? {}) as Record<string, unknown>;
+      const ram = (specs.ram ?? {}) as Record<string, unknown>;
+      return {
+        callId,
+        name: toolName,
+        ok: true,
+        summary: `${String(cpu.name ?? 'CPU')} / ${String(gpu.name ?? 'GPU')} / RAM ${String(ram.usedPct ?? 0)}%`,
+        data: specs,
+      };
+    }
+
     case 'save_memory': {
       const category = (a.category === 'preference' ||
       a.category === 'fact' ||
@@ -1518,14 +1571,24 @@ async function executeToolCall(
         : 'fact') as MemoryCategory;
       const content = String(a.content ?? '');
       const tags = Array.isArray(a.tags) ? a.tags.map(String) : [];
-      const saved = await window.pokat.upsertMemory({ category, content, tags });
-      return {
-        callId,
-        name: tc.name,
-        ok: true,
-        summary: `기억에 저장했습니다: ${saved.content.slice(0, 36)}`,
-        data: { entry: saved },
-      };
+      try {
+        const saved = await window.pokat.upsertMemory({ category, content, tags });
+        return {
+          callId,
+          name: toolName,
+          ok: true,
+          summary: `기억에 저장했습니다: ${saved.content.slice(0, 36)}`,
+          data: { entry: saved },
+        };
+      } catch (e) {
+        return {
+          callId,
+          name: toolName,
+          ok: false,
+          summary: '실시간 변동 수치는 장기 기억에 저장하지 않았습니다.',
+          error: e instanceof Error ? e.message : String(e),
+        };
+      }
     }
 
     case 'search_memory': {

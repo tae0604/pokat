@@ -80,6 +80,7 @@ pub fn default_settings() -> Value {
         "launchAtLogin": false,
         "autoCheckUpdates": true,
         "updateFeedUrl": "",
+        "oauthBrokerUrl": "",
         "dotPaused": false,
         "notificationMode": "background",
         "computerHistoryEnabled": true,
@@ -87,7 +88,7 @@ pub fn default_settings() -> Value {
         "proactiveHealthWatch": true,
         "proactiveDailyBriefing": false,
         "proactiveBriefingTime": "09:00",
-        "idleUnloadMinutes": 5,
+        "idleUnloadMinutes": 15,
         "gameModeAutoPause": true,
         "catchupBriefingEnabled": true,
         "remoteEnabled": true,
@@ -474,8 +475,48 @@ pub fn save_pc_history(history: Value) -> Result<(), String> {
     write_json("pc_history.json", &history)
 }
 
+pub fn is_volatile_telemetry_memory(content: &str) -> bool {
+    let lower = content.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    let has_resource = regex::Regex::new(
+        r"(?i)(?:디스크|드라이브|[a-z]:\\|메모리|\bram\b|\bcpu\b|\bgpu\b|\bvram\b|배터리|스토리지|저장\s*공간|용량)",
+    )
+    .unwrap()
+    .is_match(&lower);
+    let has_volatile_metric = regex::Regex::new(
+        r"(?i)(?:여유|남은|남음|가용|사용률|사용량|점유율|가득|부족|0\s*gb|100\s*%|현재|지금|실시간|\d+(?:\.\d+)?\s*%)",
+    )
+    .unwrap()
+    .is_match(&lower);
+    if has_resource && has_volatile_metric {
+        return true;
+    }
+    if regex::Regex::new(r"(?i)(?:오늘\s*날씨|현재\s*날씨|현재\s*기온|현재\s*온도|실시간\s*온도|현재\s*실행\s*중|열린\s*창\s*\d+)")
+        .unwrap()
+        .is_match(&lower)
+    {
+        return true;
+    }
+    false
+}
+
 pub fn load_memories() -> Value {
-    read_json("memory.json", json!([]))
+    let raw = read_json("memory.json", json!([]));
+    if let Some(arr) = raw.as_array() {
+        let filtered: Vec<Value> = arr
+            .iter()
+            .filter(|item| {
+                let txt = item["content"].as_str().unwrap_or("");
+                !is_volatile_telemetry_memory(txt)
+            })
+            .cloned()
+            .collect();
+        Value::Array(filtered)
+    } else {
+        json!([])
+    }
 }
 
 pub fn save_memories(memories: Value) -> Result<(), String> {
@@ -500,6 +541,9 @@ pub fn upsert_memory_in_list(
     let clean_content = content.trim();
     if clean_content.is_empty() {
         return Err("기억할 내용이 비어 있습니다.".to_string());
+    }
+    if is_volatile_telemetry_memory(clean_content) {
+        return Err("디스크 여유 공간, RAM/CPU 사용률, 날씨 같은 실시간 변동 수치는 장기 기억에 저장할 수 없습니다.".to_string());
     }
     let cat = normalize_memory_category(category);
     let now = chrono::Utc::now().timestamp_millis();
@@ -1546,5 +1590,21 @@ mod tests {
         assert_eq!(events[0]["title"].as_str(), Some("오전 체크"));
         assert_eq!(delete_calendar_event_in_list(&mut events, "미팅")["ok"].as_bool(), Some(true));
         assert_eq!(events.len(), 1);
+    }
+
+    #[test]
+    fn rejects_volatile_telemetry_but_keeps_durable_memories() {
+        assert!(is_volatile_telemetry_memory("C 드라이브 100% (464.63GB) 여유 공간 0GB"));
+        assert!(is_volatile_telemetry_memory("현재 RAM 사용률 87% 남음 0.4GB"));
+        assert!(is_volatile_telemetry_memory("오늘 날씨 맑음 3도"));
+        assert!(!is_volatile_telemetry_memory("유튜브는 항상 크롬 브라우저로 열어줘"));
+        assert!(!is_volatile_telemetry_memory("내 PC GPU는 RTX 5070이야"));
+        assert!(!is_volatile_telemetry_memory("답변은 간결한 반말로 해줘"));
+        assert!(!is_volatile_telemetry_memory("내 작업 폴더는 D:\\Projects"));
+
+        let mut mems = Vec::new();
+        assert!(upsert_memory_in_list(&mut mems, "fact", "C 드라이브 여유 공간 61GB (86.8%)", vec![]).is_err());
+        assert!(upsert_memory_in_list(&mut mems, "fact", "내 PC GPU는 RTX 5070이야", vec![]).is_ok());
+        assert_eq!(mems.len(), 1);
     }
 }

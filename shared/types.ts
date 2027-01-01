@@ -72,6 +72,7 @@ export interface PokatSettings {
   launchAtLogin?: boolean;
   autoCheckUpdates?: boolean;
   updateFeedUrl?: string;
+  oauthBrokerUrl?: string;
   dotPaused?: boolean;
   notificationMode?: 'background' | 'always' | 'never';
   computerHistoryEnabled?: boolean;
@@ -400,7 +401,10 @@ export interface AttachedFileItem {
 
 export type PluginId =
   | 'email'
+  | 'outlook'
+  | 'imap_mail'
   | 'calendar'
+  | 'gdrive'
   | 'weather'
   | 'obsidian'
   | 'rss'
@@ -412,7 +416,44 @@ export type PluginId =
   | 'todoist'
   | 'webhook';
 
-export type PluginCategory = 'instant' | 'mail_calendar' | 'messaging' | 'dev_auto';
+export type PluginCategory = 'google_workspace' | 'mail_other' | 'instant' | 'mail_calendar' | 'messaging' | 'dev_auto';
+
+export type OAuthProviderId =
+  | 'google'
+  | 'microsoft'
+  | 'github'
+  | 'discord'
+  | 'notion'
+  | 'slack'
+  | 'todoist';
+
+export interface OAuthAccountInfo {
+  accountId: string;
+  provider: OAuthProviderId;
+  email: string;
+  displayName: string;
+  avatarUrl?: string;
+  workspaceName?: string;
+  scopes?: string;
+  connectedAt: number;
+  expiresAt?: number | null;
+  isDefault: boolean;
+}
+
+export interface OAuthBrokerStatus {
+  configured: boolean;
+  reachable: boolean;
+  brokerUrl: string;
+  providers: Partial<Record<OAuthProviderId, boolean>>;
+  hasLocalGoogleClient: boolean;
+}
+
+export interface OAuthLoginResult {
+  ok: boolean;
+  pluginId: PluginId;
+  account: OAuthAccountInfo;
+  plugins: PluginInfo[];
+}
 
 export interface PluginInfo {
   id: PluginId;
@@ -423,6 +464,8 @@ export interface PluginInfo {
   configured: boolean;
   config: Record<string, unknown>;
   secretStatus: Record<string, boolean>;
+  accounts?: OAuthAccountInfo[];
+  oauthProviders?: OAuthProviderId[];
   lastSyncAt?: number;
   lastStatus?: string;
   lastError?: string;
@@ -491,7 +534,7 @@ export interface PokatCalendarEvent {
   allDay?: boolean;
   location?: string;
   description?: string;
-  source: 'local' | 'ics' | 'google';
+  source: 'local' | 'ics' | 'google' | 'microsoft';
 }
 
 export interface PowerStatusPayload {
@@ -795,6 +838,15 @@ export interface PokatBridge {
   }) => Promise<PluginConnectResult>;
   quickConnectPlugin: (raw: string) => Promise<PluginConnectResult>;
   fetchPluginOptions: (pluginId: PluginId) => Promise<PluginOptionsResult>;
+  oauthGetBrokerStatus: () => Promise<OAuthBrokerStatus>;
+  oauthStartLogin: (pluginId: PluginId, provider: OAuthProviderId) => Promise<OAuthLoginResult>;
+  oauthCancelLogin: () => Promise<void>;
+  oauthDisconnectAccount: (pluginId: PluginId, accountId: string) => Promise<PluginInfo[]>;
+  oauthSaveLocalConfig: (args: {
+    brokerUrl?: string;
+    googleClientId?: string;
+    googleClientSecret?: string;
+  }) => Promise<{ ok: boolean; brokerUrl: string; hasLocalGoogleClient: boolean }>;
   getAutomationRules: () => Promise<PokatAutomationRule[]>;
   upsertAutomationRule: (
     rule: Partial<PokatAutomationRule> & { name: string; triggerSource: string; actionPrompt: string },
@@ -823,6 +875,7 @@ export interface PokatBridge {
   getPcHistory: (opts?: { hours?: number; query?: string }) => Promise<PcHistoryResult>;
   clearPcHistory: () => Promise<void>;
   getSystemTelemetry: () => Promise<SystemTelemetry>;
+  getLiveSystemSpecs: () => Promise<Record<string, unknown>>;
   getClipboardHistory: () => Promise<ClipboardHistoryItem[]>;
   clearClipboardHistory: () => Promise<void>;
   pickFolder: () => Promise<string | null>;
@@ -1046,7 +1099,7 @@ export const DEFAULT_SETTINGS: PokatSettings = {
   proactiveHealthWatch: true,
   proactiveDailyBriefing: false,
   proactiveBriefingTime: '09:00',
-  idleUnloadMinutes: 5,
+  idleUnloadMinutes: 15,
   gameModeAutoPause: true,
   catchupBriefingEnabled: true,
   localStorageDir: '',

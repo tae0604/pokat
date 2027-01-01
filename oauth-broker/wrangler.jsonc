@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pokat-oauth-broker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-31",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "ALLOWED_LOOPBACK_PORTS_MIN": "1024",
+    "ALLOWED_LOOPBACK_PORTS_MAX": "65535"
+  }
+}

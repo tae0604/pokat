@@ -79,7 +79,7 @@ pub fn spawn_idle_reaper(app: AppHandle) {
             let in_game = crate::power::should_defer_ai_now(&settings);
 
             if is_managed_server_active() && ACTIVE_INFLIGHT.load(Ordering::SeqCst) == 0 {
-                let idle_min = settings["idleUnloadMinutes"].as_u64().unwrap_or(5);
+                let idle_min = settings["idleUnloadMinutes"].as_u64().unwrap_or(15);
                 let elapsed_ms = {
                     let last = LAST_ACTIVITY_MS.load(Ordering::SeqCst);
                     if last <= 0 {
@@ -1098,6 +1098,64 @@ pub async fn ensure_server_running_for_model(
     }
 
     Ok(base_url)
+}
+
+pub fn spawn_startup_warmup() {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let settings = storage::load_settings();
+        if settings["onboardingCompleted"].as_bool() != Some(true)
+            || settings["dotPaused"].as_bool() == Some(true)
+            || crate::power::should_defer_ai_now(&settings)
+        {
+            return;
+        }
+        let provider = settings["provider"].as_str().unwrap_or("local");
+        if provider == "local" {
+            if LOCAL_BOOTSTRAP_RUNNING.load(Ordering::SeqCst) {
+                return;
+            }
+            let model = settings["providers"]["local"]["model"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("pebble-pro")
+                .to_string();
+            let storage_root = resolve_storage_root(None);
+            if find_llama_server(&storage_root).is_some()
+                && resolve_model_files(&storage_root, &model).is_some()
+            {
+                let _ = ensure_server_running_for_model(&storage_root, &model).await;
+                touch_activity();
+            }
+        } else if provider == "ollama" {
+            let model = settings["providers"]["ollama"]["model"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("pebble-pro")
+                .to_string();
+            let base = settings["providers"]["ollama"]["baseUrl"]
+                .as_str()
+                .unwrap_or("http://127.0.0.1:11434")
+                .trim()
+                .trim_end_matches('/')
+                .trim_end_matches("/v1")
+                .to_string();
+            if let Ok(client) = reqwest::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build()
+            {
+                let _ = client
+                    .post(format!("{base}/api/chat"))
+                    .json(&json!({
+                        "model": model,
+                        "messages": [],
+                        "keep_alive": "60m"
+                    }))
+                    .send()
+                    .await;
+            }
+        }
+    });
 }
 
 async fn probe_external_ollama() -> (bool, Vec<String>) {

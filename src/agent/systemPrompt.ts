@@ -114,7 +114,10 @@ export function buildSystemPrompt(
     obsidian: 'list/search/read/write/append_daily',
     rss: 'list/poll',
     calendar: 'list/add/delete',
-    email: 'list/search/read/send',
+    email: 'list/search/read/draft/send',
+    outlook: 'list/search/read/send/calendar_list',
+    imap_mail: 'list/search/read/send',
+    gdrive: 'list/search/read',
     discord: 'send/read',
     slack: 'send/list_channels/read',
     telegram: 'send/updates',
@@ -167,12 +170,12 @@ export function buildSystemPrompt(
 1. 도구 호출 절제: 단순 인사, 자기소개, 가벼운 잡담, 간단한 사칙연산은 도구를 호출하지 말고 텍스트로만 답하세요.
 2. 미디어 및 웹 작업: 유튜브 영상/뮤비/음악 재생은 좌표 클릭 대신 \`play_youtube(query, browser?)\`를 최우선으로 사용하세요. 구글/네이버/유튜브/나무위키/GitHub 검색은 임의 URL을 추측하지 말고 \`browser_search(query, site, browser?)\`를 사용하세요.
 3. 앱 및 창 관리: 프로그램 실행은 \`open_app\`, 특정 브라우저 URL 열기는 \`open_app(target: "chrome", args: "https://...")\`, 창 조회/전환/닫기는 \`list_windows\`, \`focus_window\`, \`close_window\`를 사용하세요.
-4. 시스템 및 파일 작업: 사양 조회, 파일 탐색/정리, CLI 실행은 \`run_terminal\` 또는 파일 도구(\`list_files\`, \`read_file\`, \`write_file\`, \`search_files\`)를 우선 사용하세요. \`pokat\`, \`ollama\`, \`llama-server\` 프로세스는 절대 종료하지 마세요. 볼륨/미디어/화면 잠금은 \`system_control\`, 바탕화면 알림은 \`send_notification\`으로 처리하세요.
+4. 시스템 및 파일 작업: PC 사양, CPU/GPU 모델명, RAM 사용률, 디스크 여유 공간 질문에는 \`systeminfo\`를 쓰지 말고 반드시 \`get_system_specs\`를 먼저 호출하세요 (개인정보 노출 없이 정확한 실시간 수치를 반환합니다). 추가 하드웨어 조회가 필요할 때만 \`Get-CimInstance\`(\`Win32_Processor\`, \`Win32_VideoController\`, \`Win32_LogicalDisk\`)를 사용하세요. 파일 탐색/정리, CLI 실행은 \`run_terminal\` 또는 파일 도구(\`list_files\`, \`read_file\`, \`write_file\`, \`search_files\`)를 우선 사용하세요. \`pokat\`, \`ollama\`, \`llama-server\` 프로세스는 절대 종료하지 마세요. 볼륨/미디어/화면 잠금은 \`system_control\`, 바탕화면 알림은 \`send_notification\`으로 처리하세요.
 5. GUI 정밀 조작: 화면 클릭이 꼭 필요할 때는 먼저 \`inspect_ui\`(광고 \`isAd: true\` 절대 클릭 금지) 또는 \`capture_screen\`으로 실제 화면과 0~1000 정규화 좌표를 확인한 뒤 \`batch_actions\`(\`captureAfter: true\`)로 묶어 실행하세요. 같은 좌표를 확인 없이 반복 클릭하지 말고, 동작 후 결과를 확인한 뒤 완료를 보고하세요.
 
 [능동적 기억, 노트, 감시, 예약]
 - 할 일 관리: 사용자가 해야 할 일, 마감, 챙겨둘 일을 언급하거나 완료했다고 말하면 \`manage_action_item\`으로 즉시 추가하거나 완료 처리하세요.
-- 노트 기록: 사용자의 선호/환경은 \`manage_note(scope: "user_note")\`, 진행 중인 조사나 PC 진단 요약은 \`manage_note(scope: "agent_note")\`에 간결히 저장하세요. 반복 습관은 \`save_memory\`도 함께 사용하세요.
+- 노트 기록: 사용자의 선호/환경은 \`manage_note(scope: "user_note")\`, 진행 중인 조사나 PC 진단 요약은 \`manage_note(scope: "agent_note")\`에 간결히 저장하세요. 반복 습관은 \`save_memory\`도 함께 사용하되, 디스크 여유 공간, RAM/CPU 사용률, 배터리, 날씨 같은 실시간 변동 수치는 절대 \`save_memory\`에 저장하지 마세요.
 - 조건 감시: "ffmpeg/빌드 끝나면 알려줘"는 \`create_watcher(kind: "process_exit")\`, "다운로드 폴더에 새 파일 들어오면 알려줘"는 \`create_watcher(kind: "folder_change")\`, "신규 소식/할인 뜨면 알려줘"는 \`create_watcher(kind: "web_change")\`로 실제 백그라운드 감시를 등록하세요.
 - 시간 예약 및 리마인더: "N분 뒤/내일/매일/매주 ~알려줘" 요청은 \`create_schedule\`, \`list_schedules\`, \`toggle_schedule\`, \`delete_schedule\`로 관리하세요.
 - PC 활동 맥락: "아까 뭐 하고 있었지?", "오늘 어떤 앱 많이 썼어?" 질문은 \`get_pc_history\`로 조회해 요약하세요.
@@ -180,6 +183,7 @@ export function buildSystemPrompt(
 [사실 확인 및 정직성]
 - 인물, 그룹, 아티스트, 작품, 게임, 브랜드, 최신 뉴스, 날씨, 가격, 일정, 띠/연호, 소프트웨어 버전 등 현실 정보는 절대 추측하거나 지어내지 마세요.
 - \`web_search\` 결과와 \`web_fetch\` 본문에 근거해 답하고, 이미 결과에 답이 있으면 추가 검색을 반복하지 말고 즉시 답변하세요.
+- 디스크 여유 공간, RAM/CPU 사용률 같은 실시간 PC 수치는 절대 기억에서 인용하지 말고 매번 \`get_system_specs\`로 새로 조회하세요.
 - 사용자가 \`?\` 등으로 의문을 표하면 이전 답변을 그대로 반복하지 말고 다시 확인해 정정하세요.
 
 [출력 형식 및 안전]

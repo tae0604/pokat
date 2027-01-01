@@ -14,6 +14,25 @@ use tokio::process::Command;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MAX_OUTPUT_CHARS: usize = 64 * 1024;
 
+pub fn mask_terminal_pii(raw: &str) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    let re_field = Regex::new(
+        r"(?im)^(\s*(?:Host Name|호스트 이름|Registered Owner|등록된 소유자|Registered Organization|등록된 조직|Product ID|제품 ID)\s*:\s*)(.+)$",
+    )
+    .unwrap();
+    let step1 = re_field.replace_all(raw, "${1}[비공개]");
+
+    let re_host = Regex::new(r"(?i)\b(?:DESKTOP|LAPTOP|WIN)-[A-Z0-9]{5,}\b").unwrap();
+    let step2 = re_host.replace_all(&step1, "[PC-HOST]");
+
+    let re_email =
+        Regex::new(r"\b([A-Za-z0-9._%+-]{1,2})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
+            .unwrap();
+    re_email.replace_all(&step2, "${1}***@${2}").to_string()
+}
+
 static ACTIVE_PIDS: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 static HIGH_RISK_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
@@ -270,7 +289,7 @@ pub async fn run_terminal_command(
                     TerminalChunkEvent {
                         run_id: rid_out.clone(),
                         stream: "stdout".to_string(),
-                        chunk: text.to_string(),
+                        chunk: mask_terminal_pii(text),
                     },
                 );
             }
@@ -347,7 +366,7 @@ pub async fn run_terminal_command(
                                 TerminalChunkEvent {
                                     run_id: rid_err.clone(),
                                     stream: "stderr".to_string(),
-                                    chunk: line.clone(),
+                                    chunk: mask_terminal_pii(&line),
                                 },
                             );
                         }
@@ -376,8 +395,8 @@ pub async fn run_terminal_command(
         map.remove(&run_id);
     }
 
-    let stdout = out_task.await.unwrap_or_default();
-    let stderr = err_task.await.unwrap_or_default();
+    let stdout = mask_terminal_pii(&out_task.await.unwrap_or_default());
+    let stderr = mask_terminal_pii(&err_task.await.unwrap_or_default());
 
     TerminalRunResult {
         run_id,
@@ -426,5 +445,21 @@ mod tests {
         .await;
         assert_eq!(res.exit_code, Some(0));
         assert!(res.stdout.contains("포캣 테스트 성공"), "got stdout: {}", res.stdout);
+    }
+
+    #[test]
+    fn masks_hostname_owner_product_id_and_emails_in_terminal_output() {
+        let sample = "Host Name:                 DESKTOP-AB12CD3\n호스트 이름:               DESKTOP-XYZ9876\nRegistered Owner:          myuser@gmail.com\nProduct ID:                00330-80000-00000-AAOEM\nCPU: AMD Ryzen 7 7800X3D\nFree: 61.0 GB\nContact: bob.smith@example.com";
+        let masked = mask_terminal_pii(sample);
+        assert!(!masked.contains("DESKTOP-AB12CD3"));
+        assert!(!masked.contains("DESKTOP-XYZ9876"));
+        assert!(!masked.contains("myuser@gmail.com"));
+        assert!(!masked.contains("bob.smith@example.com"));
+        assert!(!masked.contains("00330-80000-00000-AAOEM"));
+        assert!(masked.contains("Host Name:"));
+        assert!(masked.contains("[비공개]"));
+        assert!(masked.contains("bo***@example.com"));
+        assert!(masked.contains("AMD Ryzen 7 7800X3D"));
+        assert!(masked.contains("61.0 GB"));
     }
 }

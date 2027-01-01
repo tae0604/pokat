@@ -22,6 +22,17 @@ import {
 } from 'lucide-react';
 import type { ToolResult } from '../../shared/types';
 
+function maskTerminalDisplay(raw: string): string {
+  if (!raw) return raw;
+  return raw
+    .replace(
+      /^(\s*(?:Host Name|호스트 이름|Registered Owner|등록된 소유자|Registered Organization|등록된 조직|Product ID|제품 ID)\s*:\s*)(.+)$/gim,
+      '$1[비공개]',
+    )
+    .replace(/\b(?:DESKTOP|LAPTOP|WIN)-[A-Z0-9]{5,}\b/gi, '[PC-HOST]')
+    .replace(/\b([A-Za-z0-9._%+-]{1,2})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g, '$1***@$2');
+}
+
 export type ActivityStep =
   | { kind: 'thinking'; id: string; text: string; streaming?: boolean }
   | { kind: 'tool'; id: string; result: ToolResult };
@@ -346,8 +357,8 @@ export const TurnActivity: React.FC<TurnActivityProps> = ({
 
                 {(tr.stdout || tr.stderr || (isTerminal && tr.running)) && (
                   <pre className="w-full max-w-full p-2 rounded-lg bg-base-50 dark:bg-base-850/70 font-mono text-[11px] leading-relaxed text-base-700 dark:text-base-300 whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-36 overflow-x-auto overflow-y-auto">
-                    {tr.stdout || (tr.running ? '출력을 기다리는 중…' : '')}
-                    {tr.stderr ? `\n${tr.stderr}` : ''}
+                    {tr.stdout ? maskTerminalDisplay(tr.stdout) : (tr.running ? '출력을 기다리는 중…' : '')}
+                    {tr.stderr ? `\n${maskTerminalDisplay(tr.stderr)}` : ''}
                   </pre>
                 )}
 
