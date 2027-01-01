@@ -6,7 +6,10 @@ import {
   type ChatMessage,
   type MemoryCategory,
   type MemoryEntry,
+  type PluginId,
+  type PluginInfo,
   type PokatActionItem,
+  type PokatAutomationRule,
   type PokatNote,
   type PokatRoutine,
   type PokatSettings,
@@ -231,6 +234,49 @@ function describeToolAction(call: ToolCall): { title: string; detail: string } {
       };
     case 'delete_watcher':
       return { title: '감시 삭제', detail: String(a.idOrName ?? '') };
+    case 'mail_action': {
+      const act = String(a.action ?? 'list');
+      return {
+        title:
+          act === 'send'
+            ? '메일 발송'
+            : act === 'read'
+              ? '메일 읽기'
+              : act === 'search'
+                ? '메일 검색'
+                : '메일 목록 조회',
+        detail:
+          act === 'send'
+            ? `${String(a.to ?? '')} · ${String(a.subject ?? '')}`
+            : String(a.query ?? a.uid ?? '받은편지함'),
+      };
+    }
+    case 'calendar_action': {
+      const act = String(a.action ?? 'list');
+      return {
+        title: act === 'add' ? '일정 추가' : act === 'delete' ? '일정 삭제' : '일정 조회',
+        detail: String(a.title ?? a.idOrTitle ?? `향후 ${a.days ?? 7}일`),
+      };
+    }
+    case 'plugin_action':
+      return {
+        title: `플러그인 (${String(a.pluginId ?? '')})`,
+        detail: String(a.action ?? ''),
+      };
+    case 'manage_automation_rule': {
+      const act = String(a.action ?? 'list');
+      return {
+        title:
+          act === 'add'
+            ? '자동화 규칙 추가'
+            : act === 'toggle'
+              ? '자동화 규칙 전환'
+              : act === 'delete'
+                ? '자동화 규칙 삭제'
+                : '자동화 규칙 조회',
+        detail: String(a.name ?? a.idOrName ?? ''),
+      };
+    }
     case 'batch_actions': {
       const list = Array.isArray(a.actions) ? a.actions : [];
       const summary = list
@@ -270,17 +316,26 @@ export async function runAgentTurn(params: {
   let notes: PokatNote[] = [];
   let watchers: PokatWatcher[] = [];
   let routines: PokatRoutine[] = [];
+  let plugins: PluginInfo[] = [];
+  let automationRules: PokatAutomationRule[] = [];
   try {
-    [memories, actionItems, notes, watchers, routines] = await Promise.all([
+    [memories, actionItems, notes, watchers, routines, plugins, automationRules] = await Promise.all([
       window.pokat.getMemories().catch(() => []),
       window.pokat.getActionItems().catch(() => []),
       window.pokat.getNotes().catch(() => []),
       window.pokat.getWatchers().catch(() => []),
       window.pokat.getRoutines().catch(() => []),
+      window.pokat.getPlugins().catch(() => []),
+      window.pokat.getAutomationRules().catch(() => []),
     ]);
   } catch {
     // fallback empty context
   }
+  const emailReady = plugins.some((p) => p.id === 'email' && p.enabled && p.configured);
+  const lastUserText = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+  const mentionsMail = /(?:메일|이메일|받은편지함|mail)/i.test(lastUserText);
+  const filteredTools =
+    !emailReady && !mentionsMail ? tools.filter((t) => t.name !== 'mail_action') : tools;
   const systemPrompt = buildSystemPrompt(settings, {
     enableTerminal,
     enableComputerUse,
@@ -291,6 +346,8 @@ export async function runAgentTurn(params: {
     notes,
     watchers,
     routines,
+    plugins,
+    automationRules,
   });
   const providerConfig = settings.providers[settings.provider];
 
@@ -482,7 +539,7 @@ export async function runAgentTurn(params: {
         callbacks.onMessagesChange(messages);
       };
 
-      const stepTools = webSearchCount >= 3 ? [] : tools;
+      const stepTools = webSearchCount >= 3 ? [] : filteredTools;
 
       const runLLMOnce = async (effort: ReasoningEffort, overrideTools?: typeof tools) => {
         const requestId = makeId('req');
@@ -721,6 +778,36 @@ export async function runAgentTurn(params: {
 
         if (tc.name === 'run_terminal') {
           risk = await window.pokat.terminalClassify(String(tc.args?.command ?? ''));
+        } else if (tc.name === 'mail_action') {
+          const act = String(tc.args?.action ?? 'list').toLowerCase();
+          risk = act === 'send' ? 'high_risk' : 'safe_read';
+        } else if (tc.name === 'calendar_action') {
+          const act = String(tc.args?.action ?? 'list').toLowerCase();
+          risk = act === 'list' ? 'safe_read' : 'normal_write';
+        } else if (tc.name === 'plugin_action') {
+          const pid = String(tc.args?.pluginId ?? '').toLowerCase();
+          const act = String(tc.args?.action ?? '').toLowerCase();
+          const isRead =
+            act === 'list' ||
+            act === 'search' ||
+            act === 'read' ||
+            act === 'read_page' ||
+            act === 'list_channels' ||
+            act === 'list_issues' ||
+            act === 'notifications' ||
+            act === 'updates' ||
+            act === 'poll' ||
+            act === 'forecast';
+          const isHigh =
+            (pid === 'discord' || pid === 'slack' || pid === 'telegram') && act === 'send'
+              ? true
+              : pid === 'github' && (act === 'create_issue' || act === 'comment_issue')
+                ? true
+                : pid === 'webhook' && act === 'call';
+          risk = isRead ? 'safe_read' : isHigh ? 'high_risk' : 'normal_write';
+        } else if (tc.name === 'manage_automation_rule') {
+          const act = String(tc.args?.action ?? 'list').toLowerCase();
+          risk = act === 'list' ? 'safe_read' : 'normal_write';
         } else if (schema?.mutating) {
           risk = 'normal_write';
         }
@@ -1979,6 +2066,112 @@ async function executeToolCall(
           ? `감시 삭제됨: ${res.deleted ?? needle}`
           : `"${needle}" 감시를 찾지 못했습니다.`,
         data: res,
+      };
+    }
+    case 'mail_action': {
+      const act = String(a.action ?? 'list').toLowerCase();
+      const res = await window.pokat.executePluginAction('email', act, a);
+      return {
+        callId,
+        name: tc.name,
+        ok: res.ok,
+        summary: res.summary || (res.ok ? '메일 작업 완료' : '메일 작업 실패'),
+        data: res.data && typeof res.data === 'object' ? (res.data as Record<string, unknown>) : { result: res.data },
+        error: res.error,
+      };
+    }
+    case 'calendar_action': {
+      const act = String(a.action ?? 'list').toLowerCase();
+      const res = await window.pokat.executePluginAction('calendar', act, a);
+      return {
+        callId,
+        name: tc.name,
+        ok: res.ok,
+        summary: res.summary || (res.ok ? '일정 작업 완료' : '일정 작업 실패'),
+        data: res.data && typeof res.data === 'object' ? (res.data as Record<string, unknown>) : { result: res.data },
+        error: res.error,
+      };
+    }
+    case 'plugin_action': {
+      const pid = String(a.pluginId ?? '').toLowerCase() as PluginId;
+      const act = String(a.action ?? 'list').toLowerCase();
+      const pObj = a.params && typeof a.params === 'object' ? (a.params as Record<string, unknown>) : {};
+      const res = await window.pokat.executePluginAction(pid, act, pObj);
+      return {
+        callId,
+        name: tc.name,
+        ok: res.ok,
+        summary: res.summary || (res.ok ? `${pid} 작업 완료` : `${pid} 작업 실패`),
+        data: res.data && typeof res.data === 'object' ? (res.data as Record<string, unknown>) : { result: res.data },
+        error: res.error,
+      };
+    }
+    case 'manage_automation_rule': {
+      const act = String(a.action ?? 'list').toLowerCase();
+      if (act === 'list') {
+        const rules = await window.pokat.getAutomationRules();
+        return {
+          callId,
+          name: tc.name,
+          ok: true,
+          summary: `자동화 규칙 ${rules.length}개 조회됨`,
+          data: { rules },
+        };
+      }
+      if (act === 'toggle') {
+        const needle = String(a.idOrName ?? '').trim();
+        const enabled = Boolean(a.enabled);
+        const res = await window.pokat.toggleAutomationRule(needle, enabled);
+        return {
+          callId,
+          name: tc.name,
+          ok: res.ok,
+          summary: res.ok
+            ? `자동화 규칙 ${enabled ? '재개' : '일시 중지'}: ${res.rule?.name ?? needle}`
+            : `"${needle}" 규칙을 찾지 못했습니다.`,
+          data: res,
+        };
+      }
+      if (act === 'delete') {
+        const needle = String(a.idOrName ?? '').trim();
+        const res = await window.pokat.deleteAutomationRule(needle);
+        return {
+          callId,
+          name: tc.name,
+          ok: res.ok,
+          summary: res.ok
+            ? `자동화 규칙 삭제됨: ${res.deleted ?? needle}`
+            : `"${needle}" 규칙을 찾지 못했습니다.`,
+          data: res,
+        };
+      }
+      const name = String(a.name ?? '').trim();
+      const triggerSource = String(a.triggerSource ?? 'email').trim();
+      const actionPrompt = String(a.actionPrompt ?? '').trim();
+      if (!name || !actionPrompt) {
+        return {
+          callId,
+          name: tc.name,
+          ok: false,
+          summary: '규칙 이름과 실행 작업(actionPrompt)이 필요합니다.',
+          error: 'MISSING_FIELDS',
+        };
+      }
+      const rules = await window.pokat.upsertAutomationRule({
+        name,
+        triggerSource,
+        matchKeyword: a.matchKeyword ? String(a.matchKeyword) : undefined,
+        matchSender: a.matchSender ? String(a.matchSender) : undefined,
+        actionPrompt,
+        enabled: true,
+        autoExecute: false,
+      });
+      return {
+        callId,
+        name: tc.name,
+        ok: true,
+        summary: `자동화 규칙 등록됨: ${name}`,
+        data: { count: rules.length, triggerSource },
       };
     }
 

@@ -79,6 +79,9 @@ export interface PokatSettings {
   proactiveHealthWatch?: boolean;
   proactiveDailyBriefing?: boolean;
   proactiveBriefingTime?: string;
+  idleUnloadMinutes?: number;
+  gameModeAutoPause?: boolean;
+  catchupBriefingEnabled?: boolean;
   remoteEnabled?: boolean;
   remoteAllowControl?: boolean;
   remotePort?: number;
@@ -218,7 +221,7 @@ export interface ToolResult {
 }
 
 export interface AutonomousUpdateChip {
-  kind: 'note' | 'action_item' | 'watcher' | 'schedule';
+  kind: 'note' | 'action_item' | 'watcher' | 'schedule' | 'automation';
   label: string;
   tab: 'tasks' | 'notes' | 'watch';
 }
@@ -395,8 +398,96 @@ export interface AttachedFileItem {
   content: string;
 }
 
+export type PluginId =
+  | 'email'
+  | 'calendar'
+  | 'weather'
+  | 'obsidian'
+  | 'rss'
+  | 'notion'
+  | 'github'
+  | 'discord'
+  | 'slack'
+  | 'telegram'
+  | 'todoist'
+  | 'webhook';
+
+export type PluginCategory = 'instant' | 'mail_calendar' | 'messaging' | 'dev_auto';
+
+export interface PluginInfo {
+  id: PluginId;
+  name: string;
+  category: PluginCategory;
+  description: string;
+  enabled: boolean;
+  configured: boolean;
+  config: Record<string, unknown>;
+  secretStatus: Record<string, boolean>;
+  lastSyncAt?: number;
+  lastStatus?: string;
+  lastError?: string;
+  supportsPolling: boolean;
+}
+
+export interface PluginTestResult {
+  ok: boolean;
+  message: string;
+  details?: string;
+}
+
+export interface PluginActionResult {
+  ok: boolean;
+  summary: string;
+  data?: unknown;
+  error?: string;
+}
+
+export interface PokatAutomationRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  triggerSource: string;
+  matchKeyword?: string;
+  matchSender?: string;
+  actionPrompt: string;
+  autoExecute: boolean;
+  runCount?: number;
+  lastTriggeredAt?: number;
+  createdAt: number;
+}
+
+export interface PokatCalendarEvent {
+  id: string;
+  title: string;
+  startIso: string;
+  endIso?: string | null;
+  allDay?: boolean;
+  location?: string;
+  description?: string;
+  source: 'local' | 'ics' | 'google';
+}
+
+export interface PowerStatusPayload {
+  focusMode: 'normal' | 'game_fullscreen' | 'presentation' | 'locked';
+  foregroundApp: string;
+  modelLoaded: boolean;
+  idleSec: number;
+  deferredCount: number;
+  gameModeAutoPause: boolean;
+  idleUnloadMinutes: number;
+}
+
+export interface AutomationTriggerPayload {
+  ruleId: string;
+  ruleName: string;
+  triggerSource: string;
+  eventTitle: string;
+  eventDetail: string;
+  actionPrompt: string;
+}
+
 export interface ProactiveEventPayload {
-  kind: 'health' | 'briefing' | 'heartbeat' | 'watcher';
+  kind: 'health' | 'briefing' | 'heartbeat' | 'watcher' | 'catchup' | 'game_summary';
   title: string;
   prompt?: string;
   message: string;
@@ -652,6 +743,41 @@ export interface PokatBridge {
     idOrName: string,
   ) => Promise<{ ok: boolean; deleted?: string; watchers: PokatWatcher[] }>;
   runHeartbeatNow: () => Promise<HeartbeatRunResult>;
+  getPlugins: () => Promise<PluginInfo[]>;
+  savePluginConfig: (args: {
+    pluginId: PluginId;
+    enabled: boolean;
+    config: Record<string, unknown>;
+    secrets?: Record<string, string>;
+    clearSecrets?: string[];
+  }) => Promise<PluginInfo[]>;
+  testPlugin: (pluginId: PluginId) => Promise<PluginTestResult>;
+  executePluginAction: (
+    pluginId: PluginId,
+    action: string,
+    params?: Record<string, unknown>,
+  ) => Promise<PluginActionResult>;
+  syncPluginsNow: (pluginId?: PluginId) => Promise<{ ok: boolean; summary: string; events: number }>;
+  getAutomationRules: () => Promise<PokatAutomationRule[]>;
+  upsertAutomationRule: (
+    rule: Partial<PokatAutomationRule> & { name: string; triggerSource: string; actionPrompt: string },
+  ) => Promise<PokatAutomationRule[]>;
+  toggleAutomationRule: (
+    idOrName: string,
+    enabled: boolean,
+  ) => Promise<{ ok: boolean; rule?: PokatAutomationRule; rules: PokatAutomationRule[] }>;
+  deleteAutomationRule: (
+    idOrName: string,
+  ) => Promise<{ ok: boolean; deleted?: string; rules: PokatAutomationRule[] }>;
+  getCalendarEvents: () => Promise<PokatCalendarEvent[]>;
+  upsertCalendarEvent: (
+    event: Partial<PokatCalendarEvent> & { title: string; startIso: string },
+  ) => Promise<PokatCalendarEvent[]>;
+  deleteCalendarEvent: (
+    idOrTitle: string,
+  ) => Promise<{ ok: boolean; deleted?: string; events: PokatCalendarEvent[] }>;
+  getPowerStatus: () => Promise<PowerStatusPayload>;
+  unloadLocalEngineNow: () => Promise<void>;
   appendActivity: (
     item: Omit<DotActivityItem, 'id' | 'createdAt' | 'read'> & { read?: boolean },
   ) => Promise<DotActivityItem[]>;
@@ -742,6 +868,10 @@ export interface PokatBridge {
   onNotesUpdated: (cb: (notes: PokatNote[]) => void) => () => void;
   onWatchersUpdated: (cb: (watchers: PokatWatcher[]) => void) => () => void;
   onWatcherTrigger: (cb: (ev: { watcher: PokatWatcher; eventDetail: string }) => void) => () => void;
+  onPluginsUpdated: (cb: (plugins: PluginInfo[]) => void) => () => void;
+  onAutomationRulesUpdated: (cb: (rules: PokatAutomationRule[]) => void) => () => void;
+  onAutomationTrigger: (cb: (ev: AutomationTriggerPayload) => void) => () => void;
+  onLocalEngineUnloaded: (cb: (ev: { reason: string; freedAt: number }) => void) => () => void;
   onClipboardUpdated: (cb: (items: ClipboardHistoryItem[]) => void) => () => void;
   onProactiveEvent: (cb: (ev: ProactiveEventPayload) => void) => () => void;
   onDotPauseToggled: (cb: (paused: boolean) => void) => () => void;
@@ -879,6 +1009,9 @@ export const DEFAULT_SETTINGS: PokatSettings = {
   proactiveHealthWatch: true,
   proactiveDailyBriefing: false,
   proactiveBriefingTime: '09:00',
+  idleUnloadMinutes: 5,
+  gameModeAutoPause: true,
+  catchupBriefingEnabled: true,
   localStorageDir: '',
   ollamaStorageDir: '',
   approvalMode: 'smart',

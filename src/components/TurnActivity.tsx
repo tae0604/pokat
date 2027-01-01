@@ -2,19 +2,23 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppWindow,
   Bell,
+  Blocks,
   Brain,
+  Calendar,
   ChevronRight,
   ClipboardCopy,
   FileCode2,
   FolderOpen,
   Globe,
   Image as ImageIcon,
+  Mail,
   MousePointerClick,
   PlayCircle,
   ScanSearch,
   Terminal,
   Volume2,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import type { ToolResult } from '../../shared/types';
 
@@ -42,6 +46,10 @@ function activeToolLabel(name: string): string {
   if (name === 'create_watcher') return '조건 감시 등록 중…';
   if (name === 'list_watchers') return '감시 목록 확인 중…';
   if (name === 'toggle_watcher' || name === 'delete_watcher') return '감시 설정 변경 중…';
+  if (name === 'mail_action') return '메일 작업 중…';
+  if (name === 'calendar_action') return '일정 확인 중…';
+  if (name === 'plugin_action') return '플러그인 실행 중…';
+  if (name === 'manage_automation_rule') return '자동화 규칙 설정 중…';
   if (name === 'save_memory') return '기억 저장 중…';
   if (name === 'search_memory') return '기억 검색 중…';
   if (name === 'delete_memory') return '기억 삭제 중…';
@@ -116,6 +124,10 @@ function getTriggerLabel(
 function stepIcon(result: ToolResult) {
   if (result.running) return <span className="thread-spinner" aria-hidden="true" />;
   const cls = result.ok ? 'shrink-0 text-base-400' : 'shrink-0 text-red-500';
+  if (result.name === 'mail_action') return <Mail size={12.5} className={cls} aria-hidden="true" />;
+  if (result.name === 'calendar_action') return <Calendar size={12.5} className={cls} aria-hidden="true" />;
+  if (result.name === 'plugin_action') return <Blocks size={12.5} className={cls} aria-hidden="true" />;
+  if (result.name === 'manage_automation_rule') return <Zap size={12.5} className={cls} aria-hidden="true" />;
   if (result.name === 'open_app') return <AppWindow size={12.5} className={cls} aria-hidden="true" />;
   if (result.name === 'inspect_ui') return <ScanSearch size={12.5} className={cls} aria-hidden="true" />;
   if (result.name === 'clipboard_read' || result.name === 'clipboard_write') {

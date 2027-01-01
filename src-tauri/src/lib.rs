@@ -4,12 +4,16 @@ mod files;
 mod hardware;
 mod llm;
 mod local_engine;
+mod mail_proto;
 mod ollama_manager;
 mod overlay;
 mod pebble;
+mod plugins;
+mod power;
 mod proactive;
 mod remote;
 mod routines;
+mod secrets;
 mod storage;
 mod terminal;
 mod updater;
@@ -534,6 +538,123 @@ async fn run_heartbeat_now_cmd(app: AppHandle) -> Result<Value, String> {
     tokio::task::spawn_blocking(move || proactive::run_heartbeat_sweep(Some(&app), true))
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_plugins_cmd() -> Value {
+    Value::Array(plugins::list_plugins_with_status())
+}
+
+#[tauri::command]
+fn save_plugin_config_cmd(
+    app: AppHandle,
+    plugin_id: String,
+    enabled: bool,
+    config: Value,
+    secrets: Option<Value>,
+    clear_secrets: Option<Vec<String>>,
+) -> Result<Value, String> {
+    let next = Value::Array(plugins::save_plugin_config(
+        &plugin_id,
+        enabled,
+        config,
+        secrets,
+        clear_secrets,
+    )?);
+    let _ = app.emit("pokat:plugins-updated", next.clone());
+    Ok(next)
+}
+
+#[tauri::command]
+async fn test_plugin_cmd(app: AppHandle, plugin_id: String) -> Result<Value, String> {
+    let res = plugins::test_plugin(&plugin_id).await;
+    let _ = app.emit(
+        "pokat:plugins-updated",
+        Value::Array(plugins::list_plugins_with_status()),
+    );
+    Ok(res)
+}
+
+#[tauri::command]
+async fn execute_plugin_action_cmd(
+    plugin_id: String,
+    action: String,
+    params: Option<Value>,
+) -> Result<Value, String> {
+    Ok(plugins::execute_plugin_action(&plugin_id, &action, params.unwrap_or_else(|| json!({}))).await)
+}
+
+#[tauri::command]
+async fn sync_plugins_now_cmd(app: AppHandle, plugin_id: Option<String>) -> Result<Value, String> {
+    Ok(plugins::sync_plugins_now(&app, plugin_id.as_deref()).await)
+}
+
+#[tauri::command]
+fn get_automation_rules_cmd() -> Value {
+    storage::load_automation_rules()
+}
+
+#[tauri::command]
+fn upsert_automation_rule_cmd(app: AppHandle, rule: Value) -> Result<Value, String> {
+    let next = storage::upsert_automation_rule_entry(rule)?;
+    let _ = app.emit("pokat:automation-rules-updated", next.clone());
+    Ok(next)
+}
+
+#[tauri::command]
+fn toggle_automation_rule_cmd(
+    app: AppHandle,
+    id_or_name: String,
+    enabled: bool,
+) -> Result<Value, String> {
+    let res = storage::toggle_automation_rule_entry(&id_or_name, enabled)?;
+    if res["ok"].as_bool() == Some(true) {
+        let _ = app.emit("pokat:automation-rules-updated", res["rules"].clone());
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+fn delete_automation_rule_cmd(app: AppHandle, id_or_name: String) -> Result<Value, String> {
+    let res = storage::delete_automation_rule_entry(&id_or_name)?;
+    if res["ok"].as_bool() == Some(true) {
+        let _ = app.emit("pokat:automation-rules-updated", res["rules"].clone());
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+fn get_calendar_events_cmd() -> Value {
+    storage::load_calendar_events()
+}
+
+#[tauri::command]
+fn upsert_calendar_event_cmd(event: Value) -> Result<Value, String> {
+    storage::upsert_calendar_event_entry(event)
+}
+
+#[tauri::command]
+fn delete_calendar_event_cmd(id_or_title: String) -> Result<Value, String> {
+    storage::delete_calendar_event_entry(&id_or_title)
+}
+
+#[tauri::command]
+fn get_power_status_cmd() -> Value {
+    let settings = storage::load_settings();
+    power::current_power_status(&settings)
+}
+
+#[tauri::command]
+fn unload_local_engine_now_cmd(app: AppHandle) -> Result<(), String> {
+    local_engine::stop_local_engine();
+    let _ = app.emit(
+        "pokat:local-engine-unloaded",
+        json!({
+            "reason": "manual",
+            "freedAt": chrono::Utc::now().timestamp_millis(),
+        }),
+    );
+    Ok(())
 }
 
 #[tauri::command]
@@ -1298,6 +1419,8 @@ pub fn run() {
                 context_tracker::spawn_context_tracker();
                 clipboard_watch::spawn_clipboard_watcher(handle.clone());
                 watchers::spawn_watcher_daemon(handle.clone());
+                local_engine::spawn_idle_reaper(handle.clone());
+                plugins::spawn_plugin_poller(handle.clone());
                 proactive::spawn_proactive_watcher(handle);
             }
 
@@ -1337,6 +1460,20 @@ pub fn run() {
             toggle_watcher_cmd,
             delete_watcher_cmd,
             run_heartbeat_now_cmd,
+            get_plugins_cmd,
+            save_plugin_config_cmd,
+            test_plugin_cmd,
+            execute_plugin_action_cmd,
+            sync_plugins_now_cmd,
+            get_automation_rules_cmd,
+            upsert_automation_rule_cmd,
+            toggle_automation_rule_cmd,
+            delete_automation_rule_cmd,
+            get_calendar_events_cmd,
+            upsert_calendar_event_cmd,
+            delete_calendar_event_cmd,
+            get_power_status_cmd,
+            unload_local_engine_now_cmd,
             get_pc_history_cmd,
             clear_pc_history_cmd,
             get_system_telemetry_cmd,

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use crate::hardware::detect_hardware_profile;
 
-fn data_dir() -> PathBuf {
+pub(crate) fn data_dir() -> PathBuf {
     let dir = dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Pokat");
@@ -87,6 +87,9 @@ pub fn default_settings() -> Value {
         "proactiveHealthWatch": true,
         "proactiveDailyBriefing": false,
         "proactiveBriefingTime": "09:00",
+        "idleUnloadMinutes": 5,
+        "gameModeAutoPause": true,
+        "catchupBriefingEnabled": true,
         "remoteEnabled": true,
         "remoteAllowControl": true,
         "remotePort": 17890,
@@ -1106,6 +1109,299 @@ pub fn delete_watcher_entry(id_or_name: &str) -> Result<Value, String> {
     Ok(res)
 }
 
+// ============================================================
+// PLUGINS, AUTOMATION RULES, CALENDAR EVENTS & RUNTIME STATE
+// ============================================================
+
+pub fn load_plugins_state() -> Value {
+    let v = read_json("plugins.json", json!({}));
+    if v.is_object() {
+        v
+    } else {
+        json!({})
+    }
+}
+
+pub fn save_plugins_state(state: &Value) -> Result<(), String> {
+    write_json("plugins.json", state)
+}
+
+pub fn load_automation_rules() -> Value {
+    read_json("automation_rules.json", json!([]))
+}
+
+pub fn save_automation_rules(rules: Value) -> Result<(), String> {
+    write_json("automation_rules.json", &rules)
+}
+
+pub fn upsert_automation_rule_in_list(
+    list: &mut Vec<Value>,
+    rule: Value,
+) -> Result<Value, String> {
+    let name = rule["name"].as_str().unwrap_or("").trim().to_string();
+    let trigger_source = rule["triggerSource"].as_str().unwrap_or("").trim().to_string();
+    let action_prompt = rule["actionPrompt"].as_str().unwrap_or("").trim().to_string();
+    if name.is_empty() || trigger_source.is_empty() || action_prompt.is_empty() {
+        return Err("규칙 이름, 트리거 출처, 실행 작업은 필수입니다.".to_string());
+    }
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let incoming_id = rule["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    let match_idx = incoming_id
+        .as_deref()
+        .and_then(|id| list.iter().position(|r| r["id"].as_str() == Some(id)))
+        .or_else(|| {
+            let nl = name.to_lowercase();
+            list.iter().position(|r| {
+                r["name"].as_str().map(|s| s.to_lowercase()) == Some(nl.clone())
+                    && r["triggerSource"].as_str() == Some(trigger_source.as_str())
+            })
+        });
+
+    if let Some(idx) = match_idx {
+        if let Some(obj) = list[idx].as_object_mut() {
+            obj.insert("name".to_string(), json!(name));
+            obj.insert("triggerSource".to_string(), json!(trigger_source));
+            obj.insert("actionPrompt".to_string(), json!(action_prompt));
+            if let Some(v) = rule.get("enabled") {
+                obj.insert("enabled".to_string(), v.clone());
+            }
+            if let Some(v) = rule.get("autoExecute") {
+                obj.insert("autoExecute".to_string(), v.clone());
+            }
+            if let Some(v) = rule.get("matchKeyword") {
+                obj.insert("matchKeyword".to_string(), v.clone());
+            }
+            if let Some(v) = rule.get("matchSender") {
+                obj.insert("matchSender".to_string(), v.clone());
+            }
+            if let Some(v) = rule.get("runCount") {
+                obj.insert("runCount".to_string(), v.clone());
+            }
+            if let Some(v) = rule.get("lastTriggeredAt") {
+                obj.insert("lastTriggeredAt".to_string(), v.clone());
+            }
+        }
+    } else {
+        let id = incoming_id.unwrap_or_else(|| format!("ar_{now_ms}_{}", list.len() + 1));
+        list.insert(
+            0,
+            json!({
+                "id": id,
+                "name": name,
+                "enabled": rule["enabled"].as_bool().unwrap_or(true),
+                "triggerSource": trigger_source,
+                "matchKeyword": rule["matchKeyword"].as_str().unwrap_or("").trim(),
+                "matchSender": rule["matchSender"].as_str().unwrap_or("").trim(),
+                "actionPrompt": action_prompt,
+                "autoExecute": rule["autoExecute"].as_bool().unwrap_or(false),
+                "runCount": 0,
+                "createdAt": now_ms,
+            }),
+        );
+    }
+    if list.len() > 80 {
+        list.truncate(80);
+    }
+    Ok(Value::Array(list.clone()))
+}
+
+pub fn toggle_automation_rule_in_list(
+    list: &mut [Value],
+    id_or_name: &str,
+    enabled: bool,
+) -> Value {
+    let needle = id_or_name.trim().to_lowercase();
+    let pos = list
+        .iter()
+        .position(|r| r["id"].as_str().map(|s| s.to_lowercase() == needle).unwrap_or(false))
+        .or_else(|| {
+            list.iter().position(|r| {
+                r["name"]
+                    .as_str()
+                    .map(|s| s.to_lowercase().contains(&needle))
+                    .unwrap_or(false)
+            })
+        });
+    if let Some(idx) = pos {
+        if let Some(obj) = list[idx].as_object_mut() {
+            obj.insert("enabled".to_string(), json!(enabled));
+        }
+        let cloned = list[idx].clone();
+        return json!({ "ok": true, "rule": cloned, "rules": list });
+    }
+    json!({ "ok": false, "rules": list })
+}
+
+pub fn delete_automation_rule_in_list(list: &mut Vec<Value>, id_or_name: &str) -> Value {
+    let needle = id_or_name.trim().to_lowercase();
+    let pos = list
+        .iter()
+        .position(|r| r["id"].as_str().map(|s| s.to_lowercase() == needle).unwrap_or(false))
+        .or_else(|| {
+            list.iter().position(|r| {
+                r["name"]
+                    .as_str()
+                    .map(|s| s.to_lowercase().contains(&needle))
+                    .unwrap_or(false)
+            })
+        });
+    if let Some(idx) = pos {
+        let removed = list.remove(idx);
+        let deleted = removed["name"].as_str().unwrap_or("").to_string();
+        return json!({ "ok": true, "deleted": deleted, "rules": list });
+    }
+    json!({ "ok": false, "rules": list })
+}
+
+pub fn upsert_automation_rule_entry(rule: Value) -> Result<Value, String> {
+    let mut list = load_automation_rules().as_array().cloned().unwrap_or_default();
+    let next = upsert_automation_rule_in_list(&mut list, rule)?;
+    save_automation_rules(next.clone())?;
+    Ok(next)
+}
+
+pub fn toggle_automation_rule_entry(id_or_name: &str, enabled: bool) -> Result<Value, String> {
+    let mut list = load_automation_rules().as_array().cloned().unwrap_or_default();
+    let res = toggle_automation_rule_in_list(&mut list, id_or_name, enabled);
+    if res["ok"].as_bool() == Some(true) {
+        save_automation_rules(Value::Array(list))?;
+    }
+    Ok(res)
+}
+
+pub fn delete_automation_rule_entry(id_or_name: &str) -> Result<Value, String> {
+    let mut list = load_automation_rules().as_array().cloned().unwrap_or_default();
+    let res = delete_automation_rule_in_list(&mut list, id_or_name);
+    if res["ok"].as_bool() == Some(true) {
+        save_automation_rules(Value::Array(list))?;
+    }
+    Ok(res)
+}
+
+pub fn load_calendar_events() -> Value {
+    read_json("calendar_events.json", json!([]))
+}
+
+pub fn save_calendar_events(events: Value) -> Result<(), String> {
+    write_json("calendar_events.json", &events)
+}
+
+pub fn upsert_calendar_event_in_list(
+    list: &mut Vec<Value>,
+    event: Value,
+) -> Result<Value, String> {
+    let title = event["title"].as_str().unwrap_or("").trim().to_string();
+    let start_iso = event["startIso"].as_str().unwrap_or("").trim().to_string();
+    if title.is_empty() || start_iso.is_empty() {
+        return Err("일정 제목과 시작 시간(startIso)은 필수입니다.".to_string());
+    }
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let incoming_id = event["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let idx = incoming_id
+        .as_deref()
+        .and_then(|id| list.iter().position(|e| e["id"].as_str() == Some(id)))
+        .or_else(|| {
+            list.iter().position(|e| {
+                e["title"].as_str().map(|s| s.to_lowercase()) == Some(title.to_lowercase())
+                    && e["startIso"].as_str() == Some(start_iso.as_str())
+            })
+        });
+
+    if let Some(i) = idx {
+        if let Some(obj) = list[i].as_object_mut() {
+            obj.insert("title".to_string(), json!(title));
+            obj.insert("startIso".to_string(), json!(start_iso));
+            for field in ["endIso", "allDay", "location", "description", "source"] {
+                if let Some(v) = event.get(field) {
+                    obj.insert(field.to_string(), v.clone());
+                }
+            }
+        }
+    } else {
+        let id = incoming_id.unwrap_or_else(|| format!("ev_{now_ms}_{}", list.len() + 1));
+        list.push(json!({
+            "id": id,
+            "title": title,
+            "startIso": start_iso,
+            "endIso": event.get("endIso").cloned().unwrap_or(Value::Null),
+            "allDay": event["allDay"].as_bool().unwrap_or(false),
+            "location": event["location"].as_str().unwrap_or(""),
+            "description": event["description"].as_str().unwrap_or(""),
+            "source": event["source"].as_str().unwrap_or("local"),
+        }));
+    }
+    list.sort_by(|a, b| {
+        a["startIso"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(b["startIso"].as_str().unwrap_or(""))
+    });
+    if list.len() > 200 {
+        list.truncate(200);
+    }
+    Ok(Value::Array(list.clone()))
+}
+
+pub fn delete_calendar_event_in_list(list: &mut Vec<Value>, id_or_title: &str) -> Value {
+    let needle = id_or_title.trim().to_lowercase();
+    let pos = list
+        .iter()
+        .position(|e| e["id"].as_str().map(|s| s.to_lowercase() == needle).unwrap_or(false))
+        .or_else(|| {
+            list.iter().position(|e| {
+                e["title"]
+                    .as_str()
+                    .map(|s| s.to_lowercase().contains(&needle))
+                    .unwrap_or(false)
+            })
+        });
+    if let Some(idx) = pos {
+        let removed = list.remove(idx);
+        let deleted = removed["title"].as_str().unwrap_or("").to_string();
+        return json!({ "ok": true, "deleted": deleted, "events": list });
+    }
+    json!({ "ok": false, "events": list })
+}
+
+pub fn upsert_calendar_event_entry(event: Value) -> Result<Value, String> {
+    let mut list = load_calendar_events().as_array().cloned().unwrap_or_default();
+    let next = upsert_calendar_event_in_list(&mut list, event)?;
+    save_calendar_events(next.clone())?;
+    Ok(next)
+}
+
+pub fn delete_calendar_event_entry(id_or_title: &str) -> Result<Value, String> {
+    let mut list = load_calendar_events().as_array().cloned().unwrap_or_default();
+    let res = delete_calendar_event_in_list(&mut list, id_or_title);
+    if res["ok"].as_bool() == Some(true) {
+        save_calendar_events(Value::Array(list))?;
+    }
+    Ok(res)
+}
+
+pub fn load_last_active_at() -> i64 {
+    read_json("runtime_state.json", json!({}))["lastActiveAt"]
+        .as_i64()
+        .unwrap_or(0)
+}
+
+pub fn save_last_active_at(ts: i64) {
+    let mut st = read_json("runtime_state.json", json!({}));
+    if let Some(obj) = st.as_object_mut() {
+        obj.insert("lastActiveAt".to_string(), json!(ts));
+    }
+    let _ = write_json("runtime_state.json", &st);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1212,5 +1508,43 @@ mod tests {
         assert_eq!(toggle_watcher_in_list(&mut watchers, "ffmpeg", false)["ok"].as_bool(), Some(true));
         assert_eq!(delete_watcher_in_list(&mut watchers, "렌더")["ok"].as_bool(), Some(true));
         assert!(watchers.is_empty());
+    }
+
+    #[test]
+    fn automation_rules_and_calendar_events_crud() {
+        let mut rules = Vec::new();
+        upsert_automation_rule_in_list(&mut rules, json!({
+            "name": "영수증 정리",
+            "triggerSource": "email",
+            "matchKeyword": "영수증",
+            "actionPrompt": "노트에 금액 정리"
+        })).unwrap();
+        upsert_automation_rule_in_list(&mut rules, json!({
+            "name": "영수증 정리",
+            "triggerSource": "email",
+            "matchKeyword": "결제",
+            "actionPrompt": "노트 및 할 일 정리",
+            "autoExecute": true
+        })).unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0]["autoExecute"].as_bool(), Some(true));
+        assert_eq!(toggle_automation_rule_in_list(&mut rules, "영수증", false)["ok"].as_bool(), Some(true));
+        assert_eq!(delete_automation_rule_in_list(&mut rules, "영수증")["ok"].as_bool(), Some(true));
+        assert!(rules.is_empty());
+
+        let mut events = Vec::new();
+        upsert_calendar_event_in_list(&mut events, json!({
+            "title": "팀 미팅",
+            "startIso": "2027-01-02T14:00:00+09:00",
+            "location": "회의실 A"
+        })).unwrap();
+        upsert_calendar_event_in_list(&mut events, json!({
+            "title": "오전 체크",
+            "startIso": "2027-01-02T09:00:00+09:00"
+        })).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["title"].as_str(), Some("오전 체크"));
+        assert_eq!(delete_calendar_event_in_list(&mut events, "미팅")["ok"].as_bool(), Some(true));
+        assert_eq!(events.len(), 1);
     }
 }

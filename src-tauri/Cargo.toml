@@ -1,6 +1,6 @@
 [package]
 name = "pokat"
-version = "1.5.0"
+version = "1.6.0"
 description = "Pokat — Lightweight Windows local AI desktop assistant"
 authors = ["Pokat"]
 edition = "2021"
@@ -31,10 +31,14 @@ regex = "1"
 dirs = "6"
 chrono = "0.4"
 sha2 = "0.11"
+native-tls = "0.2"
+tokio-native-tls = "0.3"
+url = "2"
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Security",
+  "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_LibraryLoader",

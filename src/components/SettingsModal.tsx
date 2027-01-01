@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Blocks,
   Bot,
   Brain,
   CheckCircle2,
@@ -25,6 +26,7 @@ import type {
   MemoryEntry,
   OllamaProgressEvent,
   OllamaStatus,
+  PluginInfo,
   PokatSettings,
   ProviderId,
   ReasoningEffort,
@@ -40,6 +42,7 @@ import {
   normalizeModelId,
   PROVIDER_META,
 } from '../../shared/types';
+import { PluginsSettingsSection } from './PluginsSettingsSection';
 
 interface SettingsModalProps {
   settings: PokatSettings;
@@ -63,11 +66,13 @@ interface SettingsModalProps {
   onInstallUpdate?: (info: UpdateCheckResult) => Promise<void>;
   onCancelUpdate?: () => void;
   onOpenOnboarding?: () => void;
+  plugins?: PluginInfo[];
+  onPluginsChange?: (next: PluginInfo[]) => void;
   initialTab?: SettingsTab;
   onClose: () => void;
 }
 
-type SettingsTab = 'general' | 'local' | 'connections' | 'assistant' | 'remote' | 'memory';
+type SettingsTab = 'general' | 'local' | 'connections' | 'plugins' | 'assistant' | 'remote' | 'memory';
 
 const ALL_PROVIDERS: ProviderId[] = ['ollama', 'lmstudio', 'gemini', 'openai'];
 
@@ -98,12 +103,12 @@ const OpenWebUISwitch: React.FC<{
     aria-checked={checked}
     aria-label={label}
     onClick={() => onChange(!checked)}
-    className={`relative h-4 w-7 shrink-0 rounded-full transition-colors duration-200 ${
-      checked ? 'bg-base-900 dark:bg-base-0' : 'bg-base-300 dark:bg-base-700'
+    className={`relative inline-flex items-center h-4 w-7 shrink-0 rounded-full transition-colors duration-200 ${
+      checked ? 'bg-brand' : 'bg-base-300 dark:bg-white/[0.18]'
     }`}
   >
     <span
-      className={`pointer-events-none block size-3 rounded-full bg-base-0 dark:bg-base-950 transition-transform duration-200 ease-[cubic-bezier(0.34,1.36,0.64,1)] ${
+      className={`pointer-events-none block size-3 rounded-full bg-white shadow-xs transition-transform duration-200 ease-[cubic-bezier(0.34,1.36,0.64,1)] ${
         checked ? 'translate-x-[14px]' : 'translate-x-[2px]'
       }`}
     />
@@ -165,6 +170,7 @@ const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
   { id: 'general', label: '일반', icon: <SlidersHorizontal size={14} aria-hidden="true" /> },
   { id: 'local', label: '로컬 AI', icon: <Cpu size={14} aria-hidden="true" /> },
   { id: 'connections', label: '외부 연결', icon: <Plug size={14} aria-hidden="true" /> },
+  { id: 'plugins', label: '플러그인', icon: <Blocks size={14} aria-hidden="true" /> },
   { id: 'assistant', label: '비서 및 도구', icon: <Bot size={14} aria-hidden="true" /> },
   { id: 'remote', label: '모바일 리모트', icon: <Smartphone size={14} aria-hidden="true" /> },
   { id: 'memory', label: '기억 및 학습', icon: <Brain size={14} aria-hidden="true" /> },
@@ -199,6 +205,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onInstallUpdate,
   onCancelUpdate,
   onOpenOnboarding,
+  plugins = [],
+  onPluginsChange,
   initialTab = 'general',
   onClose,
 }) => {
@@ -234,6 +242,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [checkedOnce, setCheckedOnce] = useState(false);
   const [remoteStatus, setRemoteStatus] = useState<RemoteServerStatus | null>(null);
   const [remoteCopied, setRemoteCopied] = useState<string | null>(null);
+  const [unloadMsg, setUnloadMsg] = useState<string | null>(null);
   const updateEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -1444,6 +1453,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </Section>
             )}
 
+            {tab === 'plugins' && (
+              <PluginsSettingsSection
+                plugins={plugins}
+                onPluginsChange={(next) => onPluginsChange?.(next)}
+              />
+            )}
+
             {tab === 'remote' && (
               <>
                 <Section title="모바일 리모트 연결" first>
@@ -1705,6 +1721,70 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onChange={(v) => setDraft((p) => ({ ...p, proactiveDailyBriefing: v }))}
                       />
                     </div>
+                  </SettingRow>
+                </Section>
+
+                <Section title="백그라운드 절전 및 게임 감지">
+                  <SettingRow
+                    label="미사용 시 GPU 메모리 자동 해제"
+                    description="일정 시간 대화가 없으면 내장 AI 모델을 VRAM에서 내려 GPU와 전력을 아낍니다."
+                  >
+                    <div className="flex items-center gap-2">
+                      <StyledSelect
+                        aria-label="미사용 시 GPU 메모리 자동 해제"
+                        className="min-w-[128px]"
+                        value={String(draft.idleUnloadMinutes ?? 5)}
+                        onChange={(e) =>
+                          setDraft((p) => ({ ...p, idleUnloadMinutes: Number(e.target.value) }))
+                        }
+                      >
+                        <option value="0">끄기</option>
+                        <option value="3">3분</option>
+                        <option value="5">5분 (권장)</option>
+                        <option value="10">10분</option>
+                        <option value="15">15분</option>
+                      </StyledSelect>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void window.pokat
+                            .unloadLocalEngineNow()
+                            .then(() => {
+                              setUnloadMsg('메모리를 비웠습니다.');
+                              window.setTimeout(() => setUnloadMsg(null), 2500);
+                            })
+                            .catch(() => {});
+                        }}
+                        className="h-8 px-2.5 rounded-lg border border-base-200 dark:border-base-700 text-[11px] text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-800 whitespace-nowrap"
+                      >
+                        지금 메모리 비우기
+                      </button>
+                    </div>
+                  </SettingRow>
+                  {unloadMsg && (
+                    <p className="text-[11px] text-emerald-600 dark:text-emerald-400">{unloadMsg}</p>
+                  )}
+
+                  <SettingRow
+                    label="게임 및 전체화면 실행 중 자동 보류"
+                    description="전체화면 게임이나 발표 중에는 백그라운드 AI 실행을 미루고 종료 후 한꺼번에 요약합니다."
+                  >
+                    <OpenWebUISwitch
+                      checked={draft.gameModeAutoPause !== false}
+                      label="게임 및 전체화면 실행 중 자동 보류"
+                      onChange={(v) => setDraft((p) => ({ ...p, gameModeAutoPause: v }))}
+                    />
+                  </SettingRow>
+
+                  <SettingRow
+                    label="PC 시작 및 복귀 시 놓친 항목 요약"
+                    description="20분 이상 자리를 비우거나 PC를 다시 켜면 새 메일과 일정 등을 한 번에 정리합니다."
+                  >
+                    <OpenWebUISwitch
+                      checked={draft.catchupBriefingEnabled !== false}
+                      label="PC 시작 및 복귀 시 놓친 항목 요약"
+                      onChange={(v) => setDraft((p) => ({ ...p, catchupBriefingEnabled: v }))}
+                    />
                   </SettingRow>
                 </Section>
 

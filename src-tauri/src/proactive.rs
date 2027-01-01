@@ -453,22 +453,53 @@ pub fn run_heartbeat_sweep(app: Option<&AppHandle>, manual: bool) -> serde_json:
 
 pub fn spawn_proactive_watcher(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
+        // Boot catch-up check after short settle
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        {
+            let boot_settings = storage::load_settings();
+            let now_ms = Local::now().timestamp_millis();
+            let prev_active = storage::load_last_active_at();
+            if boot_settings["dotPaused"].as_bool() != Some(true)
+                && boot_settings["catchupBriefingEnabled"].as_bool() != Some(false)
+                && prev_active > 0
+                && now_ms.saturating_sub(prev_active) >= 20 * 60_000
+            {
+                let _ = crate::plugins::run_catchup_sweep(&app, prev_active).await;
+            }
+            storage::save_last_active_at(now_ms);
+        }
+
         let mut interval = tokio::time::interval(Duration::from_secs(60));
         let mut tick_count: u64 = 0;
         let mut last_ram_alert_ms: i64 = 0;
         let mut last_disk_alert_ms: i64 = 0;
         let mut last_briefing_day: i32 = -1;
+        let mut last_tick_ms: i64 = Local::now().timestamp_millis();
 
         loop {
             interval.tick().await;
             tick_count += 1;
             let settings = storage::load_settings();
+            let now = Local::now();
+            let now_ms = now.timestamp_millis();
+
+            // Wake/sleep resume catch-up detection
+            let gap_ms = now_ms.saturating_sub(last_tick_ms);
+            last_tick_ms = now_ms;
+            if tick_count % 2 == 0 {
+                storage::save_last_active_at(now_ms);
+            }
             if settings["dotPaused"].as_bool() == Some(true) {
                 continue;
             }
+            if gap_ms >= 20 * 60_000
+                && settings["catchupBriefingEnabled"].as_bool() != Some(false)
+            {
+                let _ = crate::plugins::run_catchup_sweep(&app, now_ms.saturating_sub(gap_ms)).await;
+            }
+
             let notif_mode = settings["notificationMode"].as_str().unwrap_or("background");
-            let now = Local::now();
-            let now_ms = now.timestamp_millis();
+            let in_game = crate::power::should_defer_ai_now(&settings);
 
             // 1) PC RAM / Disk anomaly check every 3 minutes
             if tick_count % 3 == 0 && settings["proactiveHealthWatch"].as_bool() != Some(false) {
@@ -519,17 +550,26 @@ pub fn spawn_proactive_watcher(app: AppHandle) {
                             last_briefing_day = day_key;
                             let title = "아침 데일리 브리핑".to_string();
                             let message = "오늘 날짜의 주요 뉴스, 날씨, 내 PC 상태를 간단히 정리해줘.".to_string();
-                            let _ = app.emit(
-                                "pokat:proactive-event",
-                                json!({
-                                    "kind": "briefing",
-                                    "title": title,
-                                    "prompt": message,
-                                    "message": "아침 브리핑을 시작합니다.",
-                                    "severity": "info",
-                                    "createdAt": now_ms,
-                                }),
-                            );
+                            if in_game {
+                                crate::power::push_deferred_event(
+                                    "briefing",
+                                    &title,
+                                    "게임 종료 후 아침 브리핑이 대기 중입니다.",
+                                    Some(message),
+                                );
+                            } else {
+                                let _ = app.emit(
+                                    "pokat:proactive-event",
+                                    json!({
+                                        "kind": "briefing",
+                                        "title": title,
+                                        "prompt": message,
+                                        "message": "아침 브리핑을 시작합니다.",
+                                        "severity": "info",
+                                        "createdAt": now_ms,
+                                    }),
+                                );
+                            }
                         }
                     }
                 }

@@ -14,7 +14,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 
 pub const LOGICAL_W: i32 = 440;
 pub const LOGICAL_H: i32 = 364;
-pub const APP_VERSION: &str = "1.5.0";
+pub const APP_VERSION: &str = "1.6.0";
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app-icon-256.png");
 const WORDMARK_PNG: &[u8] = include_bytes!("../assets/wordmark-dark-2x.png");

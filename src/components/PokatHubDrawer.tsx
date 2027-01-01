@@ -15,7 +15,9 @@ import type {
   DotActivityItem,
   MemoryEntry,
   PcHistoryResult,
+  PluginInfo,
   PokatActionItem,
+  PokatAutomationRule,
   PokatNote,
   PokatRoutine,
   PokatWatcher,
@@ -36,6 +38,8 @@ interface PokatHubDrawerProps {
   memories: MemoryEntry[];
   watchers: PokatWatcher[];
   routines: PokatRoutine[];
+  plugins?: PluginInfo[];
+  automationRules?: PokatAutomationRule[];
   activity: DotActivityItem[];
   onToggleDotPaused: (paused: boolean) => void;
   onToggleComputerHistory: (enabled: boolean) => void;
@@ -46,6 +50,10 @@ interface PokatHubDrawerProps {
   onDeleteMemory: (id: string) => void;
   onToggleWatcher: (id: string, enabled: boolean) => void;
   onDeleteWatcher: (id: string) => void;
+  onToggleAutomationRule?: (id: string, enabled: boolean) => void;
+  onDeleteAutomationRule?: (id: string) => void;
+  onSyncPluginsNow?: () => void;
+  onOpenPluginSettings?: () => void;
   onSaveRoutines: (next: PokatRoutine[]) => void;
   onRunRoutineNow: (routine: PokatRoutine) => void;
   onMarkAllRead: () => void;
@@ -131,6 +139,8 @@ export const PokatHubDrawer: React.FC<PokatHubDrawerProps> = ({
   memories,
   watchers,
   routines,
+  plugins = [],
+  automationRules = [],
   activity,
   onToggleDotPaused,
   onToggleComputerHistory,
@@ -141,6 +151,10 @@ export const PokatHubDrawer: React.FC<PokatHubDrawerProps> = ({
   onDeleteMemory,
   onToggleWatcher,
   onDeleteWatcher,
+  onToggleAutomationRule,
+  onDeleteAutomationRule,
+  onSyncPluginsNow,
+  onOpenPluginSettings,
   onSaveRoutines,
   onRunRoutineNow,
   onMarkAllRead,
@@ -560,13 +574,39 @@ export const PokatHubDrawer: React.FC<PokatHubDrawerProps> = ({
 
         {tab === 'watch' && (
           <div className="anim-tab space-y-4">
+            <div className="flex items-center justify-between gap-2 px-0.5 pb-2 border-b border-base-100 dark:border-white/[0.06]">
+              <span className="text-[11.5px] text-base-600 dark:text-base-300 tabular">
+                연동 플러그인 {plugins.filter((p) => p.enabled && p.configured).length}개 활성
+              </span>
+              <div className="flex items-center gap-1">
+                {onSyncPluginsNow && (
+                  <button
+                    type="button"
+                    onClick={onSyncPluginsNow}
+                    className="h-6 px-2 rounded-md text-[11px] text-base-600 dark:text-base-300 hover:bg-base-100 dark:hover:bg-white/[0.07] transition-colors"
+                  >
+                    동기화
+                  </button>
+                )}
+                {onOpenPluginSettings && (
+                  <button
+                    type="button"
+                    onClick={onOpenPluginSettings}
+                    className="h-6 px-2 rounded-md text-[11px] font-medium text-base-900 dark:text-white hover:bg-base-100 dark:hover:bg-white/[0.07] transition-colors"
+                  >
+                    설정
+                  </button>
+                )}
+              </div>
+            </div>
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 const q = watchPrompt.trim();
                 if (!q) return;
                 setWatchPrompt('');
-                onAskPrompt(`다음 조건 감시 또는 예약을 바로 등록해줘: ${q}`);
+                onAskPrompt(`다음 자동화 규칙, 조건 감시 또는 예약을 바로 등록해줘: ${q}`);
               }}
               className="flex items-center gap-2 pb-2.5 border-b border-base-100 dark:border-white/[0.06]"
             >
@@ -576,7 +616,7 @@ export const PokatHubDrawer: React.FC<PokatHubDrawerProps> = ({
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 }}
-                placeholder="예: 빌드 끝나면 알려줘 / 매일 9시 뉴스"
+                placeholder="예: 영수증 메일 오면 노트에 정리 / 빌드 끝나면 알려줘"
                 aria-label="감시 또는 예약 자연어 요청"
                 className="no-focus-ring flex-1 min-w-0 h-8 bg-transparent text-[12px] text-base-900 dark:text-base-100 placeholder:text-base-400 dark:placeholder:text-base-500"
               />
@@ -589,6 +629,63 @@ export const PokatHubDrawer: React.FC<PokatHubDrawerProps> = ({
                 <ArrowUp size={13} aria-hidden="true" />
               </button>
             </form>
+
+            {automationRules.length > 0 && (
+              <section className="space-y-1">
+                <h3 className="text-[11px] font-medium text-base-400 dark:text-base-500">
+                  자동 실행 규칙
+                </h3>
+                <ul className="divide-y divide-base-100 dark:divide-white/[0.06]">
+                  {automationRules.map((ar) => (
+                    <li key={ar.id} className="py-2.5 flex items-start justify-between gap-2.5">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[12.5px] font-medium text-base-900 dark:text-base-100 truncate">
+                            {ar.name}
+                          </span>
+                          <span className="text-[10.5px] text-base-400 shrink-0">
+                            {ar.triggerSource}
+                          </span>
+                        </div>
+                        <span className="block text-[11px] text-base-500 dark:text-base-400 truncate">
+                          {ar.actionPrompt}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                        {onToggleAutomationRule && (
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={ar.enabled}
+                            aria-label={`${ar.name} ${ar.enabled ? '중지' : '재개'}`}
+                            onClick={() => onToggleAutomationRule(ar.id, !ar.enabled)}
+                            className={`relative inline-flex items-center h-4 w-7 rounded-full transition-colors ${
+                              ar.enabled ? 'bg-brand' : 'bg-base-300 dark:bg-white/[0.18]'
+                            }`}
+                          >
+                            <span
+                              className={`block size-3 rounded-full bg-white shadow-xs transition-transform ${
+                                ar.enabled ? 'translate-x-[14px]' : 'translate-x-[2px]'
+                              }`}
+                            />
+                          </button>
+                        )}
+                        {onDeleteAutomationRule && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteAutomationRule(ar.id)}
+                            aria-label={`${ar.name} 삭제`}
+                            className="size-6 rounded flex items-center justify-center text-base-400 hover:text-base-900 dark:hover:text-white"
+                          >
+                            <Trash2 size={12} aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
 
             <section className="space-y-1">
               <h3 className="text-[11px] font-medium text-base-400 dark:text-base-500">

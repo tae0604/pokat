@@ -672,6 +672,88 @@ export const POKAT_TOOLS: ToolSchema[] = [
       required: ['idOrName'],
     },
   },
+  {
+    name: 'mail_action',
+    description: '연결된 이메일(Gmail/네이버/카카오/Outlook)을 조회, 검색, 읽기, 발송합니다. send는 사용자 승인 후 실행됩니다.',
+    group: 'dot',
+    mutating: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'search', 'read', 'send'] },
+        query: { type: 'string', description: '검색 키워드 (search 시)' },
+        unseenOnly: { type: 'boolean', description: '안 읽은 메일만 조회 여부' },
+        limit: { type: 'number', description: '조회 개수 (기본 8)' },
+        uid: { type: 'string', description: '읽을 메일 UID (read 시)' },
+        to: { type: 'string', description: '받는 사람 이메일 (send 시)' },
+        subject: { type: 'string', description: '제목 (send 시)' },
+        body: { type: 'string', description: '본문 (send 시)' },
+        inReplyTo: { type: 'string', description: '답장할 메일 Message-ID (선택)' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'calendar_action',
+    description: '로컬/ICS/Google 캘린더 일정을 조회(list), 추가(add), 삭제(delete)합니다.',
+    group: 'dot',
+    mutating: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'add', 'delete'] },
+        days: { type: 'number', description: '조회 기간(일, 기본 7)' },
+        title: { type: 'string', description: '일정 제목 (add 시)' },
+        startIso: { type: 'string', description: '시작 시각 ISO (예: 2027-01-02T14:00:00+09:00)' },
+        endIso: { type: 'string', description: '종료 시각 ISO (선택)' },
+        location: { type: 'string', description: '장소 (선택)' },
+        description: { type: 'string', description: '메모 (선택)' },
+        idOrTitle: { type: 'string', description: '삭제할 일정 ID 또는 제목 (delete 시)' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'plugin_action',
+    description: '연결된 플러그인(weather, obsidian, rss, discord, slack, telegram, notion, github, todoist, webhook)을 실행합니다.',
+    group: 'dot',
+    mutating: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        pluginId: {
+          type: 'string',
+          enum: ['weather', 'obsidian', 'rss', 'discord', 'slack', 'telegram', 'notion', 'github', 'todoist', 'webhook'],
+        },
+        action: { type: 'string', description: '플러그인별 동작 이름 (예: list, read, search, send, add, create_page)' },
+        params: { type: 'object', description: '동작 인자 객체' },
+      },
+      required: ['pluginId', 'action'],
+    },
+  },
+  {
+    name: 'manage_automation_rule',
+    description: '이벤트 발생 시 자동 실행할 규칙(예: 영수증 메일 오면 노트에 정리)을 추가, 조회, 토글, 삭제합니다.',
+    group: 'dot',
+    mutating: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['add', 'list', 'toggle', 'delete'] },
+        name: { type: 'string', description: '규칙 이름' },
+        triggerSource: {
+          type: 'string',
+          enum: ['email', 'calendar', 'rss', 'github', 'telegram', 'folder', 'any'],
+        },
+        matchKeyword: { type: 'string', description: '제목/내용 키워드 필터 (선택)' },
+        matchSender: { type: 'string', description: '보낸 사람/출처 필터 (선택)' },
+        actionPrompt: { type: 'string', description: '조건 일치 시 포켓이 수행할 작업' },
+        idOrName: { type: 'string', description: 'toggle/delete 대상' },
+        enabled: { type: 'boolean', description: 'toggle 상태' },
+      },
+      required: ['action'],
+    },
+  },
 ];
 
 export function filterTools(opts: {
@@ -724,7 +806,7 @@ export function needsToolsForTurn(messages: ChatMessage[]): boolean {
 }
 
 const PC_OR_ACTION_RE =
-  /(?:열어|열기|실행|켜\s*줘|꺼\s*줘|닫아|종료|틀.{0,2}어|재생|클릭|드래그|스크롤|캡처|스크린샷|화면\s*보|화면\s*확인|볼륨|소리|음량|음소거|밝기|잠금|복사|붙여넣|삭제|지워|저장|설치|업데이트|창\s*목록|열린\s*창|터미널|powershell|\bcmd\b|systeminfo|nvidia-smi|tasklist|내\s*pc|내\s*컴퓨터|사양|그래픽카드|\bgpu\b|\bcpu\b|\bram\b|메모장|크롬|브레이브|엣지|파이어폭스|브라우저|유튜브|카톡|카카오톡|디스코드|스포티파이|멜론|스팀|엑셀|워드|파워포인트|기억해|앞으로\s*.{0,16}(?:해\s*줘|해라)|예약|루틴|리마인더|알림\s*(?:보내|설정|해\s*줘|맞춰)|알려\s*줘.*(?:분|시간|시|내일|매일|매주)|뭐\s*하고\s*있었|pc\s*활동|어떤\s*앱|사용\s*기록|일시\s*중지|재개|할\s*일|체크리스트|노트|메모해|감시|지켜봐|추적해|끝나면\s*알려|완료되면\s*알려|새\s*파일\s*(?:들어오|생기)면|소식\s*뜨면|바뀌면\s*알려|만들어\s*줘|작성해\s*줘|수정해\s*줘|고쳐\s*줘|번역해\s*줘|요약해\s*줘|파이썬|자바스크립트|코드\s*(?:짜|작성|수정)|디버그|파일|폴더)/i;
+  /(?:열어|열기|실행|켜\s*줘|꺼\s*줘|닫아|종료|틀.{0,2}어|재생|클릭|드래그|스크롤|캡처|스크린샷|화면\s*보|화면\s*확인|볼륨|소리|음량|음소거|밝기|잠금|복사|붙여넣|삭제|지워|저장|설치|업데이트|창\s*목록|열린\s*창|터미널|powershell|\bcmd\b|systeminfo|nvidia-smi|tasklist|내\s*pc|내\s*컴퓨터|사양|그래픽카드|\bgpu\b|\bcpu\b|\bram\b|메모장|크롬|브레이브|엣지|파이어폭스|브라우저|유튜브|카톡|카카오톡|디스코드|discord|스포티파이|멜론|스팀|엑셀|워드|파워포인트|기억해|앞으로\s*.{0,16}(?:해\s*줘|해라)|예약|루틴|리마인더|알림\s*(?:보내|설정|해\s*줘|맞춰)|알려\s*줘.*(?:분|시간|시|내일|매일|매주)|뭐\s*하고\s*있었|pc\s*활동|어떤\s*앱|사용\s*기록|일시\s*중지|재개|할\s*일|체크리스트|노트|메모해|감시|지켜봐|추적해|끝나면\s*알려|완료되면\s*알려|새\s*파일\s*(?:들어오|생기)면|소식\s*뜨면|바뀌면\s*알려|메일|이메일|받은편지함|캘린더|일정|약속|노션|notion|깃허브|github|이슈|슬랙|slack|텔레그램|telegram|투두이스트|todoist|옵시디언|obsidian|볼트|rss|피드|웹훅|webhook|자동화|규칙|만들어\s*줘|작성해\s*줘|수정해\s*줘|고쳐\s*줘|번역해\s*줘|요약해\s*줘|파이썬|자바스크립트|코드\s*(?:짜|작성|수정)|디버그|파일|폴더)/i;
 
 const SELF_QUESTION_RE =
   /(?:^|\s)(?:너|넌|네가|니가|당신|포켓|pokat|pebble|페블)(?:은|는|이|가)?\s*.{0,16}(?:누구|뭐야|무슨\s*모델|어떤\s*모델|누가\s*만들|이름|정체|할\s*수\s*있)/i;

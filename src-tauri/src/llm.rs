@@ -1720,6 +1720,18 @@ async fn call_local_llama(
 }
 
 pub async fn llm_chat(app: Option<&AppHandle>, req: LLMChatRequest) -> Result<LLMChatResponse, String> {
+    struct LocalActivityGuard;
+    impl Drop for LocalActivityGuard {
+        fn drop(&mut self) {
+            crate::local_engine::mark_llm_activity_end();
+        }
+    }
+    let _local_guard = if req.provider == "local" {
+        crate::local_engine::mark_llm_activity_start();
+        Some(LocalActivityGuard)
+    } else {
+        None
+    };
     LLM_CANCEL_FLAG.store(false, Ordering::SeqCst);
     let mut resp = if req.provider == "local" {
         call_local_llama(app, &req).await?

@@ -23,6 +23,8 @@ function collectToolChips(tools: ToolResult[]): AutonomousUpdateChip[] {
       chips.push({ kind: 'watcher', label: clipLabel(t.summary.replace(/^감시 등록됨:\s*/, '감시 시작: '), 34), tab: 'watch' });
     } else if (t.name === 'create_schedule') {
       chips.push({ kind: 'schedule', label: clipLabel(t.summary.replace(/^예약 등록됨:\s*/, '예약 등록: '), 34), tab: 'watch' });
+    } else if (t.name === 'manage_automation_rule' && !t.summary.includes('조회') && !t.summary.includes('삭제')) {
+      chips.push({ kind: 'automation', label: clipLabel(t.summary, 34), tab: 'watch' });
     }
   }
   return chips;

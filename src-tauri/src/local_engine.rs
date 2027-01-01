@@ -8,7 +8,7 @@ use std::net::TcpListener;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -36,6 +36,118 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static LOCAL_BOOTSTRAP_RUNNING: AtomicBool = AtomicBool::new(false);
 static LOCAL_BOOTSTRAP_CANCELLED: AtomicBool = AtomicBool::new(false);
+static LAST_ACTIVITY_MS: AtomicI64 = AtomicI64::new(0);
+static ACTIVE_INFLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+pub fn touch_activity() {
+    LAST_ACTIVITY_MS.store(chrono::Utc::now().timestamp_millis(), Ordering::SeqCst);
+}
+
+pub fn mark_llm_activity_start() {
+    ACTIVE_INFLIGHT.fetch_add(1, Ordering::SeqCst);
+    touch_activity();
+}
+
+pub fn mark_llm_activity_end() {
+    let prev = ACTIVE_INFLIGHT.load(Ordering::SeqCst);
+    if prev > 0 {
+        ACTIVE_INFLIGHT.fetch_sub(1, Ordering::SeqCst);
+    }
+    touch_activity();
+}
+
+pub fn is_managed_server_active() -> bool {
+    MANAGED_SERVER.lock().ok().and_then(|g| g.as_ref().map(|_| true)).unwrap_or(false)
+}
+
+pub fn idle_seconds() -> i64 {
+    let last = LAST_ACTIVITY_MS.load(Ordering::SeqCst);
+    if last <= 0 {
+        return 0;
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    ((now - last).max(0)) / 1000
+}
+
+pub fn spawn_idle_reaper(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(30));
+        let mut was_in_game = false;
+        loop {
+            interval.tick().await;
+            let settings = storage::load_settings();
+            let in_game = crate::power::should_defer_ai_now(&settings);
+
+            if is_managed_server_active() && ACTIVE_INFLIGHT.load(Ordering::SeqCst) == 0 {
+                let idle_min = settings["idleUnloadMinutes"].as_u64().unwrap_or(5);
+                let elapsed_ms = {
+                    let last = LAST_ACTIVITY_MS.load(Ordering::SeqCst);
+                    if last <= 0 {
+                        0
+                    } else {
+                        chrono::Utc::now().timestamp_millis().saturating_sub(last)
+                    }
+                };
+                let should_unload_idle =
+                    idle_min > 0 && elapsed_ms >= (idle_min as i64) * 60_000;
+                let should_unload_game = in_game && elapsed_ms >= 30_000;
+                if should_unload_idle || should_unload_game {
+                    let reason = if should_unload_game {
+                        "game_fullscreen"
+                    } else {
+                        "idle"
+                    };
+                    stop_local_engine();
+                    let _ = app.emit(
+                        "pokat:local-engine-unloaded",
+                        json!({
+                            "reason": reason,
+                            "freedAt": chrono::Utc::now().timestamp_millis(),
+                        }),
+                    );
+                }
+            }
+
+            if was_in_game && !in_game {
+                let deferred = crate::power::take_deferred_events();
+                if !deferred.is_empty() {
+                    let lines: Vec<String> = deferred
+                        .iter()
+                        .map(|d| format!("- [{}] {}: {}", d.source, d.title, d.detail))
+                        .collect();
+                    let summary = format!(
+                        "게임 또는 전체화면 작업 중 {}건의 알림을 보류했습니다.",
+                        deferred.len()
+                    );
+                    let message = format!("{summary}\n\n{}", lines.join("\n"));
+                    let _ = storage::append_activity_item(
+                        "turn",
+                        "게임 중 도착한 항목 요약",
+                        &summary,
+                        "info",
+                        false,
+                        None,
+                    )
+                    .map(|updated| {
+                        let _ = app.emit("pokat:activity-updated", updated);
+                    });
+                    let _ = app.emit(
+                        "pokat:proactive-event",
+                        json!({
+                            "kind": "game_summary",
+                            "title": "게임 중 도착한 항목 요약",
+                            "message": message,
+                            "findings": lines,
+                            "severity": "info",
+                            "createdAt": chrono::Utc::now().timestamp_millis(),
+                        }),
+                    );
+                }
+            }
+            was_in_game = in_game;
+        }
+    });
+}
 
 #[derive(Debug, Clone)]
 struct ManagedServer {
@@ -896,6 +1008,7 @@ pub async fn ensure_server_running_for_model(
     storage_root: &Path,
     model_id: &str,
 ) -> Result<String, String> {
+    touch_activity();
     let norm_id = normalize_model_slug(model_id);
     if let Some(existing) = MANAGED_SERVER.lock().ok().and_then(|g| g.clone()) {
         if existing.model_id == norm_id {

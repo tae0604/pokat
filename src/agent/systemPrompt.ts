@@ -1,7 +1,9 @@
 import {
   isLegacyDefaultPersona,
   type MemoryEntry,
+  type PluginInfo,
   type PokatActionItem,
+  type PokatAutomationRule,
   type PokatNote,
   type PokatRoutine,
   type PokatSettings,
@@ -25,6 +27,8 @@ export function buildSystemPrompt(
     notes?: PokatNote[];
     watchers?: PokatWatcher[];
     routines?: PokatRoutine[];
+    plugins?: PluginInfo[];
+    automationRules?: PokatAutomationRule[];
   },
 ): string {
   const now = new Date().toLocaleString('ko-KR', {
@@ -105,7 +109,37 @@ export function buildSystemPrompt(
   const bgBlock =
     bgLines.length > 0 ? `\n\n[실행 중인 감시 및 예약]\n${bgLines.join('\n')}` : '';
 
-  const liveContext = `${memBlock}${tasksBlock}${notesBlock}${bgBlock}${customBlock}`;
+  const PLUGIN_ACTIONS_HINT: Record<string, string> = {
+    weather: 'forecast(city?)',
+    obsidian: 'list/search/read/write/append_daily',
+    rss: 'list/poll',
+    calendar: 'list/add/delete',
+    email: 'list/search/read/send',
+    discord: 'send/read',
+    slack: 'send/list_channels/read',
+    telegram: 'send/updates',
+    notion: 'search/read_page/create_page/append_text',
+    github: 'notifications/list_issues/create_issue/comment_issue',
+    todoist: 'list/add/complete',
+    webhook: 'list/call',
+  };
+  const readyPlugins = (opts.plugins ?? []).filter((p) => p.enabled && p.configured);
+  const pluginBlock =
+    readyPlugins.length > 0
+      ? `\n\n[연결된 플러그인]\n${readyPlugins
+          .map((p) => `- ${p.id} (${p.name}): ${PLUGIN_ACTIONS_HINT[p.id] ?? '실행'}`)
+          .join('\n')}`
+      : '';
+
+  const activeRules = (opts.automationRules ?? []).filter((r) => r.enabled).slice(0, 6);
+  const rulesBlock =
+    activeRules.length > 0
+      ? `\n\n[활성 자동화 규칙]\n${activeRules
+          .map((r) => `- [${r.triggerSource}${r.matchKeyword ? `/${r.matchKeyword}` : ''}] ${r.name}: ${r.actionPrompt.slice(0, 60)}`)
+          .join('\n')}`
+      : '';
+
+  const liveContext = `${memBlock}${tasksBlock}${notesBlock}${bgBlock}${pluginBlock}${rulesBlock}${customBlock}`;
 
   if (opts.includeTools === false) {
     return `${CORE_IDENTITY_AND_STYLE}

@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type {
   AgentStatusPayload,
+  AutomationTriggerPayload,
   ClipboardHistoryItem,
   DotActivityItem,
   HardwareProfile,
@@ -12,11 +13,17 @@ import type {
   OllamaProgressEvent,
   OllamaStatus,
   PcHistoryResult,
+  PluginActionResult,
+  PluginInfo,
+  PluginTestResult,
   PokatActionItem,
+  PokatAutomationRule,
   PokatBridge,
+  PokatCalendarEvent,
   PokatNote,
   PokatRoutine,
   PokatWatcher,
+  PowerStatusPayload,
   ProactiveEventPayload,
   RemoteServerStatus,
   SystemTelemetry,
@@ -76,6 +83,38 @@ export function installTauriBridge(): void {
       invoke('toggle_watcher_cmd', { idOrName, enabled }),
     deleteWatcher: (idOrName) => invoke('delete_watcher_cmd', { idOrName }),
     runHeartbeatNow: () => invoke<HeartbeatRunResult>('run_heartbeat_now_cmd'),
+    getPlugins: () => invoke<PluginInfo[]>('get_plugins_cmd'),
+    savePluginConfig: (args) =>
+      invoke<PluginInfo[]>('save_plugin_config_cmd', {
+        pluginId: args.pluginId,
+        enabled: args.enabled,
+        config: args.config,
+        secrets: args.secrets ?? null,
+        clearSecrets: args.clearSecrets ?? null,
+      }),
+    testPlugin: (pluginId) => invoke<PluginTestResult>('test_plugin_cmd', { pluginId }),
+    executePluginAction: (pluginId, action, params) =>
+      invoke<PluginActionResult>('execute_plugin_action_cmd', {
+        pluginId,
+        action,
+        params: params ?? null,
+      }),
+    syncPluginsNow: (pluginId) =>
+      invoke('sync_plugins_now_cmd', { pluginId: pluginId ?? null }),
+    getAutomationRules: () => invoke<PokatAutomationRule[]>('get_automation_rules_cmd'),
+    upsertAutomationRule: (rule) =>
+      invoke<PokatAutomationRule[]>('upsert_automation_rule_cmd', { rule }),
+    toggleAutomationRule: (idOrName, enabled) =>
+      invoke('toggle_automation_rule_cmd', { idOrName, enabled }),
+    deleteAutomationRule: (idOrName) =>
+      invoke('delete_automation_rule_cmd', { idOrName }),
+    getCalendarEvents: () => invoke<PokatCalendarEvent[]>('get_calendar_events_cmd'),
+    upsertCalendarEvent: (event) =>
+      invoke<PokatCalendarEvent[]>('upsert_calendar_event_cmd', { event }),
+    deleteCalendarEvent: (idOrTitle) =>
+      invoke('delete_calendar_event_cmd', { idOrTitle }),
+    getPowerStatus: () => invoke<PowerStatusPayload>('get_power_status_cmd'),
+    unloadLocalEngineNow: () => invoke('unload_local_engine_now_cmd'),
     appendActivity: (item) =>
       invoke<DotActivityItem[]>('append_activity_cmd', {
         kind: item.kind,
@@ -231,6 +270,13 @@ export function installTauriBridge(): void {
     onWatchersUpdated: (cb) => subscribe<PokatWatcher[]>('pokat:watchers-updated', cb),
     onWatcherTrigger: (cb) =>
       subscribe<{ watcher: PokatWatcher; eventDetail: string }>('pokat:watcher-trigger', cb),
+    onPluginsUpdated: (cb) => subscribe<PluginInfo[]>('pokat:plugins-updated', cb),
+    onAutomationRulesUpdated: (cb) =>
+      subscribe<PokatAutomationRule[]>('pokat:automation-rules-updated', cb),
+    onAutomationTrigger: (cb) =>
+      subscribe<AutomationTriggerPayload>('pokat:automation-trigger', cb),
+    onLocalEngineUnloaded: (cb) =>
+      subscribe<{ reason: string; freedAt: number }>('pokat:local-engine-unloaded', cb),
     onClipboardUpdated: (cb) =>
       subscribe<ClipboardHistoryItem[]>('pokat:clipboard-updated', cb),
     onProactiveEvent: (cb) => subscribe<ProactiveEventPayload>('pokat:proactive-event', cb),

@@ -14,7 +14,9 @@ import {
   type MemoryEntry,
   type OllamaProgressEvent,
   type OllamaStatus,
+  type PluginInfo,
   type PokatActionItem,
+  type PokatAutomationRule,
   type PokatNote,
   type PokatRoutine,
   type PokatSettings,
@@ -41,7 +43,7 @@ declare global {
     __pokatSmokePreviewChat?: () => void;
     __pokatSmokePreviewHome?: () => void;
     __pokatSmokePreviewSettings?: (
-      tab?: 'general' | 'local' | 'connections' | 'assistant' | 'remote' | 'memory',
+      tab?: 'general' | 'local' | 'connections' | 'plugins' | 'assistant' | 'remote' | 'memory',
     ) => void;
     __pokatSmokeCloseSettings?: () => void;
     __pokatSmokePreviewOnboarding?: (open: boolean) => void;
@@ -197,6 +199,8 @@ export const App: React.FC = () => {
   const [actionItems, setActionItems] = useState<PokatActionItem[]>([]);
   const [notes, setNotes] = useState<PokatNote[]>([]);
   const [watchers, setWatchers] = useState<PokatWatcher[]>([]);
+  const [plugins, setPlugins] = useState<PluginInfo[]>([]);
+  const [automationRules, setAutomationRules] = useState<PokatAutomationRule[]>([]);
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
   const [routines, setRoutines] = useState<PokatRoutine[]>([]);
   const [activity, setActivity] = useState<DotActivityItem[]>([]);
@@ -209,7 +213,7 @@ export const App: React.FC = () => {
   const [inspectorTab, setInspectorTab] = useState<'terminal' | 'screen' | 'system' | 'files'>('screen');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<
-    'general' | 'local' | 'connections' | 'assistant' | 'remote' | 'memory'
+    'general' | 'local' | 'connections' | 'plugins' | 'assistant' | 'remote' | 'memory'
   >('general');
   const [bootReady, setBootReady] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
@@ -564,6 +568,8 @@ export const App: React.FC = () => {
         loadedActionItems,
         loadedNotes,
         loadedWatchers,
+        loadedPlugins,
+        loadedRules,
         loadedMemories,
         loadedRoutines,
         loadedActivity,
@@ -577,6 +583,8 @@ export const App: React.FC = () => {
         window.pokat.getActionItems().catch(() => []),
         window.pokat.getNotes().catch(() => []),
         window.pokat.getWatchers().catch(() => []),
+        window.pokat.getPlugins().catch(() => []),
+        window.pokat.getAutomationRules().catch(() => []),
         window.pokat.getMemories().catch(() => []),
         window.pokat.getRoutines(),
         window.pokat.getActivity().catch(() => []),
@@ -613,6 +621,8 @@ export const App: React.FC = () => {
       setActionItems(Array.isArray(loadedActionItems) ? loadedActionItems : []);
       setNotes(Array.isArray(loadedNotes) ? loadedNotes : []);
       setWatchers(Array.isArray(loadedWatchers) ? loadedWatchers : []);
+      setPlugins(Array.isArray(loadedPlugins) ? loadedPlugins : []);
+      setAutomationRules(Array.isArray(loadedRules) ? loadedRules : []);
       setMemories(Array.isArray(loadedMemories) ? loadedMemories : []);
       setRoutines(loadedRoutines);
       setActivity(Array.isArray(loadedActivity) ? loadedActivity : []);
@@ -917,6 +927,18 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
           createdAt: now - 48 * 3_600_000,
         },
       ]);
+      setAutomationRules([
+        {
+          id: 'sm_ar_1',
+          name: '영수증 메일 정리',
+          enabled: true,
+          triggerSource: 'email',
+          matchKeyword: '영수증',
+          actionPrompt: '금액과 가맹점을 노트에 기록하고 필요하면 할 일에 추가해줘.',
+          autoExecute: false,
+          createdAt: now - 12 * 3_600_000,
+        },
+      ]);
       setActivity((prev) =>
         prev.length > 0
           ? prev
@@ -1090,12 +1112,52 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
     const uActivityUpdated = window.pokat.onActivityUpdated((items) => {
       if (Array.isArray(items)) setActivity(items);
     });
+    const uPluginsUpdated = window.pokat.onPluginsUpdated((next) => {
+      if (Array.isArray(next)) setPlugins(next);
+    });
+    const uRulesUpdated = window.pokat.onAutomationRulesUpdated((next) => {
+      if (Array.isArray(next)) setAutomationRules(next);
+    });
+    const uAutoTrigger = window.pokat.onAutomationTrigger((ev) => {
+      if (settingsRef.current.dotPaused) return;
+      const prompt = `[자동 실행 규칙: ${ev.ruleName}]\n이벤트 출처: ${ev.triggerSource}\n제목: ${ev.eventTitle}\n상세: ${ev.eventDetail}\n\n요청 작업: ${ev.actionPrompt}`;
+      const item = {
+        prompt,
+        enableTerminal: true,
+        enableComputerUse: false,
+        source: 'proactive' as const,
+        sourceLabel: ev.ruleName,
+      };
+      if (isAgentBusyRef.current) {
+        const exists = pendingTriggersRef.current.some((q) => q.sourceLabel === item.sourceLabel);
+        if (!exists && pendingTriggersRef.current.length < 5) {
+          pendingTriggersRef.current.push(item);
+        }
+        return;
+      }
+      void handleSendInMain(item.prompt, null, {
+        enableTerminal: item.enableTerminal,
+        enableComputerUse: item.enableComputerUse,
+        source: item.source,
+        sourceLabel: item.sourceLabel,
+      });
+    });
+    const uUnloaded = window.pokat.onLocalEngineUnloaded((ev) => {
+      if (ev.reason === 'idle' || ev.reason === 'game_fullscreen') {
+        void refreshLocalEngine();
+      }
+    });
     const uClipboardUpdated = window.pokat.onClipboardUpdated((items) => {
       if (Array.isArray(items)) setClipboardItems(items);
     });
     const uProactive = window.pokat.onProactiveEvent((ev) => {
       if (settingsRef.current.dotPaused) return;
-      if (ev.kind === 'health' || ev.kind === 'heartbeat') {
+      if (
+        ev.kind === 'health' ||
+        ev.kind === 'heartbeat' ||
+        ev.kind === 'catchup' ||
+        ev.kind === 'game_summary'
+      ) {
         const current =
           threadsRef.current.find((t) => t.id === MAIN_THREAD_ID) ??
           threadsRef.current[0] ??
@@ -1182,6 +1244,10 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
       uWatchersUpdated();
       uWatcherTrigger();
       uActivityUpdated();
+      uPluginsUpdated();
+      uRulesUpdated();
+      uAutoTrigger();
+      uUnloaded();
       uClipboardUpdated();
       uProactive();
       uDotPause();
@@ -1475,6 +1541,8 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
               memories={memories}
               watchers={watchers}
               routines={routines}
+              plugins={plugins}
+              automationRules={automationRules}
               activity={activity}
               onToggleDotPaused={(paused) => void patchSettings({ dotPaused: paused })}
               onToggleComputerHistory={(enabled) =>
@@ -1526,6 +1594,26 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
                   .deleteWatcher(id)
                   .then((res) => setWatchers(res.watchers))
                   .catch(() => {});
+              }}
+              onToggleAutomationRule={(id, enabled) => {
+                void window.pokat
+                  .toggleAutomationRule(id, enabled)
+                  .then((res) => setAutomationRules(res.rules))
+                  .catch(() => {});
+              }}
+              onDeleteAutomationRule={(id) => {
+                void window.pokat
+                  .deleteAutomationRule(id)
+                  .then((res) => setAutomationRules(res.rules))
+                  .catch(() => {});
+              }}
+              onSyncPluginsNow={() => {
+                void window.pokat.syncPluginsNow().catch(() => {});
+              }}
+              onOpenPluginSettings={() => {
+                setHubOpen(false);
+                setSettingsInitialTab('plugins');
+                setSettingsOpen(true);
               }}
               onSaveRoutines={(next) => {
                 setRoutines(next);
@@ -1614,6 +1702,8 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
           localEngineStatus={localEngineStatus}
           ollamaStatus={ollamaStatus}
           ollamaProgress={ollamaProgress}
+          plugins={plugins}
+          onPluginsChange={setPlugins}
           initialTab={settingsInitialTab}
           onSave={(next) => void updateSettings(next)}
           onStartLocalBootstrap={(m, dir) => void startLocalBootstrap(m, dir)}
