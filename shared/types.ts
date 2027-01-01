@@ -93,6 +93,8 @@ export interface PokatSettings {
   approvalMode: ApprovalMode;
   reasoningEffort: ReasoningEffort;
   theme: ThemeMode;
+  assistantName?:string;
+  mascotColor?:'white'|'blue'|'mint'|'lilac';
   persona: string;
   workspaceDir: string;
   hideMainOnCapture: boolean;
@@ -915,6 +917,7 @@ export interface PokatBridge {
   focusWindow: (titleContains: string) => Promise<{ ok: boolean; title?: string }>;
   closeWindow: (titleContains: string) => Promise<{ ok: boolean; title?: string }>;
   openApp: (target: string, args?: string) => Promise<string>;
+  actOnControl: (opts: {windowTitle: string; label: string; kind: string; checked?: boolean}) => Promise<{state: 'verified' | 'invoked'; detail: string}>;
   inspectUi: (opts?: { windowTitle?: string; filter?: string; maxItems?: number }) => Promise<UiInspectResult>;
   clipboardRead: () => Promise<string>;
   clipboardWrite: (text: string) => Promise<void>;

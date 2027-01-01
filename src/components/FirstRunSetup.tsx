@@ -37,7 +37,8 @@ import {
   PROVIDER_META,
 } from '../../shared/types';
 import { PokatMascot } from './PokatMascot';
-import { PokatSidebarLogo, PokatWordmark } from './PokatWordmark';
+import lockup from '../assets/pokat-white.svg';
+import { PokatSidebarLogo } from './PokatWordmark';
 
 declare global {
   interface Window {
@@ -465,11 +466,11 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
           setCustomOllamaTag('');
           setSelectedLocalModel(card.id);
         }}
-        className={`w-full px-4 py-3 rounded-2xl border text-left transition-colors flex items-center gap-3.5 ${
+        className={`w-full px-4 py-3 rounded-xl border text-left transition-colors flex items-center gap-3.5 ${
           isComingSoon
             ? 'border-base-200/80 dark:border-base-800/80 bg-base-50/60 dark:bg-base-900/40 opacity-60 cursor-not-allowed'
             : selected
-              ? 'border-brand bg-brand/[0.06] dark:bg-brand/15'
+              ? 'border-brand bg-base-100 dark:bg-base-800'
               : 'border-base-200 dark:border-base-800 hover:bg-base-50 dark:hover:bg-base-850/60'
         }`}
       >
@@ -483,14 +484,14 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                 className={`px-1.5 py-0.5 rounded-md text-[10.5px] font-medium ${
                   isComingSoon
                     ? 'bg-base-200/80 dark:bg-base-800 text-base-500 dark:text-base-400'
-                    : 'bg-brand/12 text-brand'
+                    : 'bg-base-100 dark:bg-base-800 text-base-700 dark:text-base-200'
                 }`}
               >
                 {badge}
               </span>
             )}
             {ready && (
-              <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400">
+              <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-base-600 dark:text-base-300">
                 <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
                 설치됨
               </span>
@@ -508,7 +509,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
             </span>
           )}
           <span
-            className={`size-[18px] rounded-full border flex items-center justify-center ${
+            className={`size-[18px] rounded-lg border flex items-center justify-center ${
               selected
                 ? 'border-brand bg-brand text-white'
                 : 'border-base-300 dark:border-base-700'
@@ -531,10 +532,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
           isMaximized ? '' : 'border border-base-200/70 dark:border-base-850'
         }`}
       >
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute left-1/2 top-[52%] -translate-x-1/2 w-[144%] h-[150%] rounded-[50%] bg-[linear-gradient(150deg,#6eb4ff_0%,#1d86ff_48%,#0077ff_100%)] opacity-55 dark:opacity-24 blur-[clamp(92px,9.5vw,200px)] z-0"
-        />
+
         <div className="pokat-home-noise" aria-hidden="true" />
 
         {/* Frameless window drag bar */}
@@ -550,7 +548,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
               type="button"
               onClick={handleToggleTheme}
               aria-label={theme === 'light' ? '다크 모드로 전환' : '라이트 모드로 전환'}
-              className="h-7 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium text-base-600 dark:text-base-300 hover:bg-base-100/80 dark:hover:bg-base-850 transition-colors"
+              className="h-7 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11.5px] font-medium text-base-600 dark:text-base-300 hover:bg-base-100/80 dark:hover:bg-base-850 transition-colors"
             >
               {theme === 'light' ? <Moon size={12} aria-hidden="true" /> : <Sun size={12} aria-hidden="true" />}
               <span>{theme === 'light' ? '다크' : '라이트'}</span>
@@ -564,32 +562,21 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
         </header>
 
         {/* Centered welcome content */}
-        <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 pb-14 text-center">
+        <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 pb-11 text-center">
           <div className="anim-msg flex flex-col items-center">
-            <PokatMascot size={78} float animateIdle trackCursor glow interactive className="mb-5" />
-            <PokatWordmark
-              height={26}
-              className="text-base-950 dark:text-base-0 mb-5"
-            />
-            <h1 className="text-[28px] font-semibold tracking-tight text-base-950 dark:text-base-0">
-              Pokat에 오신 것을 환영합니다
-            </h1>
-            <p className="mt-2.5 text-[15px] text-base-600 dark:text-base-300 max-w-md leading-relaxed">
-              내 Windows PC에서 바로 실행되는 로컬 AI 비서를 몇 단계로 준비합니다.
-            </p>
-
-            <div className="mt-8 flex flex-col items-center gap-3">
+            <h1><img className="brand-lockup" src={lockup} alt="Pokat" /></h1>
+            <div className="absolute bottom-[8%] flex flex-col items-center gap-2">
               <button
                 type="button"
                 onClick={() => setStep(1)}
-                className="h-11 px-8 rounded-full bg-brand text-white text-sm font-semibold shadow-sm hover:opacity-92 active:scale-[0.98] transition-[transform,opacity]"
+                className="h-11 px-10 rounded-xl bg-white text-[#174479] text-sm font-semibold hover:opacity-92 active:scale-[0.98] transition-[transform,opacity]"
               >
                 시작하기
               </button>
               <button
                 type="button"
                 onClick={onSkip}
-                className="px-3 py-1.5 rounded-full text-xs font-medium text-base-600 dark:text-base-300 hover:bg-base-900/5 dark:hover:bg-white/10 transition-colors"
+                className="px-3 py-2 rounded-lg text-[13px] font-medium text-[#092e5b] dark:text-white hover:bg-white/15 transition-colors"
               >
                 기본 설정으로 바로 시작
               </button>
@@ -679,14 +666,14 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                   <button
                     type="button"
                     onClick={() => setStep(2)}
-                    className="h-9 px-4 rounded-full border border-base-200 dark:border-base-700 text-xs font-medium text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-850"
+                    className="h-9 px-4 rounded-lg border border-base-200 dark:border-base-700 text-xs font-medium text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-850"
                   >
                     이전 단계로
                   </button>
                   <button
                     type="button"
                     onClick={() => onStartBootstrap(effectiveEngine, effectiveLocalModel, storageDir)}
-                    className="h-9 px-5 rounded-full bg-brand text-white text-xs font-medium hover:opacity-90"
+                    className="h-9 px-5 rounded-lg bg-brand text-white text-xs font-medium hover:opacity-90"
                   >
                     다시 시도
                   </button>
@@ -696,7 +683,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                   <button
                     type="button"
                     onClick={onFinishAfterBootstrap}
-                    className="h-9 px-5 rounded-full bg-brand text-white text-xs font-medium hover:opacity-90"
+                    className="h-9 px-5 rounded-lg bg-brand text-white text-xs font-medium hover:opacity-90"
                   >
                     백그라운드에서 계속하고 바로 시작
                   </button>
@@ -707,7 +694,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                         onCancelBootstrap();
                         setStep(3);
                       }}
-                      className="h-9 px-4 rounded-full border border-base-200 dark:border-base-700 text-xs font-medium text-base-600 dark:text-base-300 hover:bg-base-100 dark:hover:bg-base-850"
+                      className="h-9 px-4 rounded-lg border border-base-200 dark:border-base-700 text-xs font-medium text-base-600 dark:text-base-300 hover:bg-base-100 dark:hover:bg-base-850"
                     >
                       취소
                     </button>
@@ -764,7 +751,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                     isActive
                       ? 'bg-brand text-white'
                       : isDone
-                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        ? 'bg-base-100 dark:bg-base-800 text-base-600 dark:text-base-300'
                         : 'border border-base-300 dark:border-base-700 text-base-400'
                   }`}
                 >
@@ -833,7 +820,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
             {step === 1 && (
               <div className="space-y-7">
                 <div>
-                  <h1 className="text-[22px] font-semibold tracking-tight text-base-950 dark:text-base-0">
+                  <h1 className="text-[22px] font-semibold  text-base-950 dark:text-base-0">
                     PC 환경 및 저장 위치
                   </h1>
                   <p className="mt-1.5 text-sm text-base-500 dark:text-base-400">
@@ -842,7 +829,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                 </div>
 
                 {/* 3-column hairline hardware summary */}
-                <div className="grid grid-cols-[1.05fr_0.75fr_1.25fr] divide-x divide-base-100 dark:divide-base-850 rounded-2xl border border-base-200 dark:border-base-800 py-4 px-2">
+                <div className="grid grid-cols-[1.05fr_0.75fr_1.25fr] divide-x divide-base-100 dark:divide-base-850 rounded-xl border border-base-200 dark:border-base-800 py-4 px-2">
                   <div className="px-3.5 min-w-0">
                     <span className="block text-[11px] text-base-400 mb-1">그래픽카드</span>
                     <span className="block text-[13px] font-semibold text-base-900 dark:text-base-100 truncate tabular">
@@ -910,9 +897,9 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                           key={d.letter}
                           type="button"
                           onClick={() => setStorageDir(d.path)}
-                          className={`w-full px-4 py-3 rounded-2xl border flex items-center justify-between text-left transition-colors ${
+                          className={`w-full px-4 py-3 rounded-xl border flex items-center justify-between text-left transition-colors ${
                             active
-                              ? 'border-brand bg-brand/[0.06] dark:bg-brand/15'
+                              ? 'border-brand bg-base-100 dark:bg-base-800'
                               : 'border-base-200 dark:border-base-800 hover:bg-base-50 dark:hover:bg-base-850/60'
                           }`}
                         >
@@ -925,7 +912,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                                 {d.mediaType}
                               </span>
                               {d.recommended && (
-                                <span className="px-1.5 py-0.5 rounded bg-brand/12 text-brand text-[10.5px] font-medium">
+                                <span className="px-1.5 py-0.5 rounded bg-base-100 dark:bg-base-800 text-base-700 dark:text-base-200 text-[10.5px] font-medium">
                                   추천
                                 </span>
                               )}
@@ -953,7 +940,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2 text-xs text-base-600 dark:text-base-300 pt-1">
-                  <Cpu size={14} className="text-brand shrink-0" aria-hidden="true" />
+                  <Cpu size={14} className="text-base-700 dark:text-base-200 shrink-0" aria-hidden="true" />
                   <span>{engineStatusText}</span>
                 </div>
               </div>
@@ -962,7 +949,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
             {step === 2 && (
               <div className="space-y-6">
                 <div>
-                  <h1 className="text-[22px] font-semibold tracking-tight text-base-950 dark:text-base-0">
+                  <h1 className="text-[22px] font-semibold  text-base-950 dark:text-base-0">
                     AI 모델 선택
                   </h1>
                   <p className="mt-1.5 text-sm text-base-500 dark:text-base-400">
@@ -1010,7 +997,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                         onClick={() => setLocalEngine('local')}
                         className={`px-3 py-2 rounded-xl border text-left transition-colors ${
                           localEngine === 'local'
-                            ? 'border-brand bg-brand/[0.06] dark:bg-brand/15'
+                            ? 'border-brand bg-base-100 dark:bg-base-800'
                             : 'border-base-200 dark:border-base-800 hover:bg-base-50 dark:hover:bg-base-850/60'
                         }`}
                       >
@@ -1026,14 +1013,14 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                         onClick={() => setLocalEngine('ollama')}
                         className={`px-3 py-2 rounded-xl border text-left transition-colors ${
                           localEngine === 'ollama'
-                            ? 'border-brand bg-brand/[0.06] dark:bg-brand/15'
+                            ? 'border-brand bg-base-100 dark:bg-base-800'
                             : 'border-base-200 dark:border-base-800 hover:bg-base-50 dark:hover:bg-base-850/60'
                         }`}
                       >
                         <span className="flex items-center gap-1.5 text-xs font-semibold text-base-900 dark:text-base-100">
                           <span>기존 Ollama 사용</span>
                           {ollamaStatus?.running && (
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-medium">
+                            <span className="px-1.5 py-0.5 rounded bg-base-100 dark:bg-base-800 text-base-600 dark:text-base-300 text-[10px] font-medium">
                               실행 중
                             </span>
                           )}
@@ -1198,7 +1185,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                         type="button"
                         disabled={testing || isCloudMissingKey}
                         onClick={() => void handleTestCloud()}
-                        className="h-8 px-4 rounded-full bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-950 text-xs font-medium hover:opacity-90 disabled:opacity-45"
+                        className="h-8 px-4 rounded-lg bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-950 text-xs font-medium hover:opacity-90 disabled:opacity-45"
                       >
                         {testing ? '확인 중...' : '연결 테스트'}
                       </button>
@@ -1206,7 +1193,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                         <span
                           className={`inline-flex items-center gap-1.5 text-xs ${
                             testResult.ok
-                              ? 'text-emerald-600 dark:text-emerald-400'
+                              ? 'text-base-600 dark:text-base-300'
                               : 'text-red-600 dark:text-red-400'
                           }`}
                         >
@@ -1227,7 +1214,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
             {step === 3 && (
               <div className="space-y-7">
                 <div>
-                  <h1 className="text-[22px] font-semibold tracking-tight text-base-950 dark:text-base-0">
+                  <h1 className="text-[22px] font-semibold  text-base-950 dark:text-base-0">
                     권한 및 시작 설정
                   </h1>
                   <p className="mt-1.5 text-sm text-base-500 dark:text-base-400">
@@ -1247,13 +1234,13 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                           key={opt.mode}
                           type="button"
                           onClick={() => setApprovalMode(opt.mode)}
-                          className={`w-full px-4 py-3 rounded-2xl border flex items-center gap-3.5 text-left transition-colors ${
+                          className={`w-full px-4 py-3 rounded-xl border flex items-center gap-3.5 text-left transition-colors ${
                             active
-                              ? 'border-brand bg-brand/[0.06] dark:bg-brand/15'
+                              ? 'border-brand bg-base-100 dark:bg-base-800'
                               : 'border-base-200 dark:border-base-800 hover:bg-base-50 dark:hover:bg-base-850/60'
                           }`}
                         >
-                          <span className={active ? 'text-brand shrink-0' : 'text-base-400 shrink-0'}>
+                          <span className={active ? 'text-base-700 dark:text-base-200 shrink-0' : 'text-base-400 shrink-0'}>
                             {opt.icon}
                           </span>
                           <span className="flex-1 min-w-0">
@@ -1344,7 +1331,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
           <button
             type="button"
             onClick={() => setStep((prev) => (prev === 3 ? 2 : prev === 2 ? 1 : 0))}
-            className="h-9 px-4 rounded-full text-xs font-medium text-base-600 dark:text-base-300 hover:bg-base-100 dark:hover:bg-base-850 transition-colors"
+            className="h-9 px-4 rounded-lg text-xs font-medium text-base-600 dark:text-base-300 hover:bg-base-100 dark:hover:bg-base-850 transition-colors"
           >
             이전
           </button>
@@ -1360,7 +1347,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
                 type="button"
                 disabled={step === 2 && isCloudMissingKey}
                 onClick={() => setStep((prev) => (prev === 1 ? 2 : 3))}
-                className="h-9 px-6 rounded-full bg-brand text-white text-xs font-semibold hover:opacity-90 disabled:opacity-45 transition-opacity"
+                className="h-9 px-6 rounded-lg bg-brand text-white text-xs font-semibold hover:opacity-90 disabled:opacity-45 transition-opacity"
               >
                 다음
               </button>
@@ -1368,7 +1355,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({
               <button
                 type="button"
                 onClick={handleFinalAction}
-                className="h-9 px-6 rounded-full bg-brand text-white text-xs font-semibold hover:opacity-90 transition-opacity"
+                className="h-9 px-6 rounded-lg bg-brand text-white text-xs font-semibold hover:opacity-90 transition-opacity"
               >
                 {isChosenLocalReady ? 'Pokat 시작하기' : '설치하고 시작하기'}
               </button>

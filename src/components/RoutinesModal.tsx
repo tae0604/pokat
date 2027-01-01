@@ -62,9 +62,9 @@ export const RoutinesModal: React.FC<RoutinesModalProps> = ({
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="anim-backdrop fixed inset-0 z-50 bg-black/40 dark:bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+      className="anim-backdrop fixed inset-0 z-50 bg-black/40 dark:bg-black/60 flex items-center justify-center p-4"
     >
-      <div className="anim-modal w-[min(560px,calc(100vw-40px))] max-h-[calc(100vh-56px)] rounded-2xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-900 shadow-2xl flex flex-col overflow-hidden">
+      <div className="anim-modal w-[min(560px,calc(100vw-40px))] max-h-[calc(100vh-56px)] rounded-xl surface-raised flex flex-col overflow-hidden">
         <div className="h-12 shrink-0 px-5 flex items-center justify-between border-b border-base-100 dark:border-base-850/60">
           <h2 id="pokat-routines-title" className="text-sm font-semibold text-base-900 dark:text-base-100">
             예약 작업
@@ -155,7 +155,7 @@ export const RoutinesModal: React.FC<RoutinesModalProps> = ({
               <button
                 type="submit"
                 disabled={!name.trim() || !prompt.trim()}
-                className="h-9 px-3.5 rounded-full inline-flex items-center gap-1.5 bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-950 text-xs font-medium hover:opacity-90 disabled:opacity-40"
+                className="h-9 px-3.5 rounded-lg inline-flex items-center gap-1.5 bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-950 text-xs font-medium hover:opacity-90 disabled:opacity-40"
               >
                 <Plus size={13} aria-hidden="true" />
                 <span>예약 추가</span>
@@ -206,7 +206,7 @@ export const RoutinesModal: React.FC<RoutinesModalProps> = ({
                           onRunNow(r);
                           onClose();
                         }}
-                        className="px-2.5 py-1 rounded-full border border-base-200 dark:border-base-700 inline-flex items-center gap-1 text-[11px] font-medium text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-850"
+                        className="px-2.5 py-1 rounded-lg border border-base-200 dark:border-base-700 inline-flex items-center gap-1 text-[11px] font-medium text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-850"
                       >
                         <Play size={11} aria-hidden="true" />
                         <span>실행</span>

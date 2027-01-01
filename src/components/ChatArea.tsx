@@ -57,6 +57,7 @@ import {
 import { renderSafeMarkdown } from '../utils/markdown';
 import { ApprovalCard } from './ApprovalCard';
 import { EffortSlider } from './EffortSlider';
+import { PokatWordmark } from './PokatWordmark';
 import { PokatMascot, type MascotState } from './PokatMascot';
 import { TurnActivity, type ActivityStep } from './TurnActivity';
 
@@ -136,12 +137,6 @@ const APPROVAL_ITEMS: Array<{
   },
 ];
 
-function getTimeGreeting(): string {
-  const hour = new Date().getHours();
-  if (hour >= 5 && hour < 12) return '좋은 아침이에요';
-  if (hour >= 12 && hour < 18) return '무엇을 함께 할까요?';
-  return '편안한 저녁이에요';
-}
 
 function makeReplyExcerpt(raw: string): string {
   const clean = raw
@@ -910,7 +905,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   준비 중
                 </span>
               ) : selected ? (
-                <Check size={12} className="text-brand shrink-0" aria-hidden="true" />
+                <Check size={12} className="text-base-700 dark:text-base-200 shrink-0" aria-hidden="true" />
               ) : null}
             </button>
           );
@@ -951,7 +946,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       준비 중
                     </span>
                   ) : selected ? (
-                    <Check size={12} className="text-brand shrink-0" aria-hidden="true" />
+                    <Check size={12} className="text-base-700 dark:text-base-200 shrink-0" aria-hidden="true" />
                   ) : null}
                 </button>
               );
@@ -976,7 +971,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               }`}
             >
               <span>{PROVIDER_META[pid].shortName}</span>
-              {selected && <Check size={12} className="text-brand shrink-0" aria-hidden="true" />}
+              {selected && <Check size={12} className="text-base-700 dark:text-base-200 shrink-0" aria-hidden="true" />}
             </button>
           );
         })}
@@ -996,7 +991,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   onStartBootstrap(currentModel);
                 }
               }}
-              className="w-full px-2 py-1.5 rounded-xl text-xs font-medium text-brand hover:bg-brand/10 text-left"
+              className="w-full px-2 py-1.5 rounded-xl text-xs font-medium text-base-700 dark:text-base-200 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] text-left"
             >
               {currentModelLabel} 설치
             </button>
@@ -1027,15 +1022,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     return (
       <div
         aria-live="polite"
-        className={`relative z-20 w-full ${maxWidthClass} mx-auto rounded-2xl border px-4 py-2.5 space-y-2 shadow-sm ${
+        className={`relative z-20 w-full ${maxWidthClass} mx-auto rounded-xl border px-4 py-2.5 space-y-2 ${
           glassy
-            ? 'border-white/70 dark:border-base-800 bg-white/80 dark:bg-base-900/80 backdrop-blur-md'
-            : 'border-base-200 dark:border-base-800 bg-base-50/95 dark:bg-base-850/95 backdrop-blur-md'
+            ? 'border-white/70 dark:border-base-800 bg-white/80 dark:bg-base-900/80'
+            : 'border-base-200 dark:border-base-800 bg-base-50/95 dark:bg-base-850/95'
         }`}
       >
         <div className="flex items-center justify-between gap-3 text-xs text-base-700 dark:text-base-300">
           <span className="flex items-center gap-2 min-w-0">
-            <Cpu size={13} className="shrink-0 text-brand" aria-hidden="true" />
+            <Cpu size={13} className="shrink-0 text-base-700 dark:text-base-200" aria-hidden="true" />
             <span className="truncate font-medium">{ollamaProgress.message}</span>
           </span>
           <span className="flex items-center gap-2 shrink-0 tabular">
@@ -1078,8 +1073,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       <div
         className={
           isHome
-            ? 'relative z-30 max-w-[660px] w-full mx-auto rounded-[24px] border border-black/[0.06] dark:border-white/[0.07] bg-[#f4f5f7] dark:bg-[#1d1e21] px-4.5 pt-3.5 pb-2.5 min-h-[96px] flex flex-col justify-between transition-colors duration-150 focus-within:border-black/[0.12] dark:focus-within:border-white/[0.14]'
-            : 'relative z-20 max-w-[740px] w-full mx-auto rounded-[24px] border border-black/[0.06] dark:border-white/[0.07] bg-[#f4f5f7] dark:bg-[#1d1e21] px-4 pt-3 pb-2.5 transition-colors duration-150 focus-within:border-black/[0.12] dark:focus-within:border-white/[0.14]'
+            ? 'relative z-30 max-w-[660px] w-full mx-auto rounded-3xl border hairline bg-white dark:bg-base-850 composer-panel px-4.5 pt-3.5 pb-2.5 min-h-[96px] flex flex-col justify-between transition-colors duration-150 focus-within:border-black/[0.12] dark:focus-within:border-white/[0.14]'
+            : 'relative z-20 max-w-[740px] w-full mx-auto rounded-3xl border hairline bg-white dark:bg-base-850 composer-panel px-4 pt-3 pb-2.5 transition-colors duration-150 focus-within:border-black/[0.12] dark:focus-within:border-white/[0.14]'
         }
       >
         {replyTarget && (
@@ -1137,7 +1132,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 key={f.id}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-base-100 dark:bg-base-800 text-xs text-base-700 dark:text-base-200 max-w-[220px]"
               >
-                <FileText size={12.5} className="text-brand shrink-0" aria-hidden="true" />
+                <FileText size={12.5} className="text-base-700 dark:text-base-200 shrink-0" aria-hidden="true" />
                 <span className="truncate">{f.name}</span>
                 <span className="text-[10.5px] text-base-400 shrink-0 tabular">
                   ({formatBytes(f.size)})
@@ -1189,7 +1184,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               submit();
             }
           }}
-          className="no-focus-ring w-full bg-transparent resize-none min-h-[26px] max-h-[160px] text-[14.5px] leading-relaxed text-base-900 dark:text-base-100 placeholder:text-base-400 dark:placeholder:text-base-500 px-1"
+          className="no-focus-ring w-full bg-transparent resize-none min-h-[26px] max-h-[160px] text-[14.5px] leading-relaxed text-base-900 dark:text-base-100 placeholder:text-base-600 dark:placeholder:text-base-400 px-1"
         />
 
         <div className="mt-2 flex items-center justify-between gap-2">
@@ -1213,7 +1208,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
               {plusOpen && (
                 <div
-                  className={`absolute ${posLeft} w-60 max-h-[calc(100vh-80px)] overflow-y-auto rounded-2xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-850 shadow-xl p-1.5 z-50`}
+                  className={`absolute ${posLeft} w-60 max-h-[calc(100vh-80px)] overflow-y-auto rounded-xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-850 shadow-panel p-1.5 z-50`}
                 >
                   <button
                     type="button"
@@ -1254,7 +1249,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     </span>
                     <span
                       className={`text-[11px] font-medium ${
-                        enableWebSearch ? 'text-brand' : 'text-base-400 dark:text-base-500'
+                        enableWebSearch ? 'text-base-700 dark:text-base-200' : 'text-base-400 dark:text-base-500'
                       }`}
                     >
                       {enableWebSearch ? '켜짐' : '꺼짐'}
@@ -1271,7 +1266,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     </span>
                     <span
                       className={`text-[11px] font-medium ${
-                        enableTerminal ? 'text-brand' : 'text-base-400 dark:text-base-500'
+                        enableTerminal ? 'text-base-700 dark:text-base-200' : 'text-base-400 dark:text-base-500'
                       }`}
                     >
                       {enableTerminal ? '켜짐' : '꺼짐'}
@@ -1288,7 +1283,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     </span>
                     <span
                       className={`text-[11px] font-medium ${
-                        enableComputerUse ? 'text-brand' : 'text-base-400 dark:text-base-500'
+                        enableComputerUse ? 'text-base-700 dark:text-base-200' : 'text-base-400 dark:text-base-500'
                       }`}
                     >
                       {enableComputerUse ? '켜짐' : '꺼짐'}
@@ -1310,20 +1305,20 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   setCompanionOpen(false);
                   setApprovalOpen((v) => !v);
                 }}
-                className={`h-8 px-2.5 rounded-full flex items-center gap-1.5 text-xs font-medium transition-colors ${
+                className={`h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-colors ${
                   settings.approvalMode === 'auto'
                     ? 'text-amber-700 dark:text-amber-400 hover:bg-amber-500/10'
                     : 'text-base-600 dark:text-base-400 hover:bg-base-100 dark:hover:bg-base-800 hover:text-base-900 dark:hover:text-base-100'
                 }`}
               >
-                {renderApprovalIcon(settings.approvalMode, 13.5)}
+                {renderApprovalIcon(settings.approvalMode, 14)}
                 <span>{approvalMeta.label}</span>
               </button>
 
               {approvalOpen && (
                 <div
                   role="menu"
-                  className={`absolute ${posLeft} w-72 max-h-[calc(100vh-80px)] overflow-y-auto rounded-2xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-850 shadow-xl p-1.5 z-50`}
+                  className={`absolute ${posLeft} w-72 max-h-[calc(100vh-80px)] overflow-y-auto rounded-xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-850 shadow-panel p-1.5 z-50`}
                 >
                   <div className="px-2.5 pt-1.5 pb-2 text-xs font-medium text-base-500">
                     Pokat은 어떻게 승인할까요?
@@ -1358,7 +1353,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                           </span>
                         </span>
                         {selected && (
-                          <Check size={14} className="mt-0.5 text-brand shrink-0" aria-hidden="true" />
+                          <Check size={14} className="mt-0.5 text-base-700 dark:text-base-200 shrink-0" aria-hidden="true" />
                         )}
                       </button>
                     );
@@ -1383,7 +1378,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   setEffortView('slider');
                   setEffortOpen((v) => !v);
                 }}
-                className={`h-8 px-2.5 rounded-full flex items-center gap-1.5 text-xs transition-colors ${
+                className={`h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs transition-colors ${
                   effortOpen
                     ? 'bg-base-100 dark:bg-base-800'
                     : 'hover:bg-base-100 dark:hover:bg-base-800'
@@ -1401,7 +1396,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
               {effortOpen && (
                 <div
-                  className={`absolute ${effortPosRight} w-[256px] max-h-[calc(100vh-72px)] overflow-hidden rounded-2xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-850 shadow-xl p-3 z-50`}
+                  className={`absolute ${effortPosRight} w-[256px] max-h-[calc(100vh-72px)] overflow-hidden rounded-xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-850 shadow-panel p-3 z-50`}
                 >
                   {effortView === 'slider' ? (
                     <div key="slider" className="anim-tab flex flex-col items-center gap-2.5">
@@ -1411,7 +1406,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         aria-label="모델 선택 목록 열기"
                         className="group inline-flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl hover:bg-base-100/90 dark:hover:bg-base-800 transition-colors"
                       >
-                        <span className="text-[13px] font-semibold text-brand leading-tight">
+                        <span className="text-[13px] font-semibold text-base-700 dark:text-base-200 leading-tight">
                           {EFFORT_LABELS[effort]}
                         </span>
                         <span className="inline-flex items-center gap-0.5 text-[11.5px] text-base-500 dark:text-base-400">
@@ -1456,7 +1451,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 onClick={submit}
                 disabled={!text.trim() && !attached && attachedFiles.length === 0}
                 aria-label="메시지 전송"
-                className="size-8 rounded-full flex items-center justify-center bg-brand text-white hover:bg-[#0066dd] active:scale-95 disabled:bg-brand/45 disabled:text-white/80 transition-[transform,background-color,color,opacity] duration-150 shrink-0"
+                className="size-8 rounded-full flex items-center justify-center bg-base-900 text-white dark:bg-white dark:text-base-900 hover:opacity-85 active:scale-95 disabled:opacity-35 transition-[transform,background-color,color,opacity] duration-150 shrink-0"
               >
                 <ArrowUp size={16} strokeWidth={2.2} aria-hidden="true" />
               </button>
@@ -1481,29 +1476,25 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         aria-label="Pokat 시작"
       >
         {isDragOver && (
-          <div className="pointer-events-none absolute inset-4 z-50 rounded-3xl border-2 border-dashed border-brand bg-base-0/80 dark:bg-base-900/80 backdrop-blur-sm flex items-center justify-center">
-            <span className="text-sm font-medium text-brand">
+          <div className="pointer-events-none absolute inset-4 z-50 rounded-3xl border-2 border-dashed border-brand bg-base-0/80 dark:bg-base-900/80 flex items-center justify-center">
+            <span className="text-sm font-medium text-base-700 dark:text-base-200">
               파일이나 이미지를 놓아 첨부하세요
             </span>
           </div>
         )}
-        <div className="pokat-home-orb" aria-hidden="true" />
         <div className="pokat-home-noise" aria-hidden="true" />
 
         <div className="relative z-10 w-full flex flex-col items-center">
-          <div className="mb-7 anim-msg flex flex-col items-center text-center">
+          <div className="mb-9 anim-msg flex items-center justify-center text-white gap-1">
             <PokatMascot
-              size={86}
+              size={64}
               float
               animateIdle
               trackCursor
-              glow
               interactive
               enableSmokeHook
             />
-            <h1 className="mt-5 text-[23px] font-medium tracking-[-0.02em] text-base-950 dark:text-base-0">
-              {getTimeGreeting()}
-            </h1>
+            <h1 aria-label={settings.assistantName?.trim()||'Pokat'} className="truncate max-w-[70%] text-[40px] font-semibold tracking-tight">{settings.assistantName?.trim()||<PokatWordmark height={44} />}</h1>
           </div>
 
           {renderComposer('home')}
@@ -1559,15 +1550,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       aria-label="대화"
     >
       {isDragOver && (
-        <div className="pointer-events-none absolute inset-4 z-50 rounded-3xl border-2 border-dashed border-brand bg-base-0/80 dark:bg-base-900/80 backdrop-blur-sm flex items-center justify-center">
-          <span className="text-sm font-medium text-brand">
+        <div className="pointer-events-none absolute inset-4 z-50 rounded-3xl border-2 border-dashed border-brand bg-base-0/80 dark:bg-base-900/80 flex items-center justify-center">
+          <span className="text-sm font-medium text-base-700 dark:text-base-200">
             파일이나 이미지를 놓아 첨부하세요
           </span>
         </div>
       )}
 
       {chatSearchOpen && (
-        <div className="anim-popover-down absolute top-14 right-4 z-40 w-[284px] rounded-xl border border-base-200 dark:border-base-700 bg-base-0/95 dark:bg-base-850/95 backdrop-blur-md shadow-lg px-2.5 py-1.5 flex items-center gap-1.5">
+        <div className="anim-popover-down absolute top-14 right-4 z-40 w-[284px] rounded-xl border border-base-200 dark:border-base-700 bg-base-0/95 dark:bg-base-850/95 shadow-panel px-2.5 py-1.5 flex items-center gap-1.5">
           <Search size={13} className="text-base-400 shrink-0" aria-hidden="true" />
           <input
             ref={searchInputRef}
@@ -1631,10 +1622,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           </button>
         </div>
       )}
-      {/* Top fade behind floating mascot */}
+      {/* Mask messages scrolling behind the mascot */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute top-0 inset-x-0 h-[108px] z-20 bg-gradient-to-b from-base-0 from-55% via-base-0/95 via-78% to-transparent dark:from-[#131416] dark:from-55% dark:via-[#131416]/95 dark:via-78% dark:to-transparent"
+        className="pointer-events-none absolute top-0 inset-x-0 h-[88px] z-20 bg-base-0 dark:bg-[#131416]"
       />
 
       {/* Floating top-center interactive 3D mascot + quiet borderless label */}
@@ -1652,7 +1643,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             }
             animateIdle
             trackCursor
-            glow
             interactive
             enableSmokeHook
           />
@@ -1680,7 +1670,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           ) : (
             <>
               <span className="font-medium text-base-900 dark:text-base-100 shrink-0">
-                Pokat
+                {settings.assistantName?.trim()||'Pokat'}
               </span>
               {dotPaused && (
                 <span className="text-[11px] text-amber-600 dark:text-amber-400 shrink-0">
@@ -1699,7 +1689,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </button>
 
         {companionOpen && (
-          <div className="pointer-events-auto anim-popover-down absolute top-full left-1/2 -translate-x-1/2 mt-2 w-[272px] rounded-2xl border border-base-200 dark:border-base-700/85 bg-base-0 dark:bg-base-900 shadow-2xl overflow-hidden z-50">
+          <div className="pointer-events-auto anim-popover-down absolute top-full left-1/2 -translate-x-1/2 mt-2 w-[272px] rounded-xl surface-raised overflow-hidden z-50">
             {companionView === 'controls' ? (
               <div className="anim-tab">
                 <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-base-100 dark:border-base-800">
@@ -1740,7 +1730,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       <span className="text-[11px] font-medium text-base-500 dark:text-base-400">
                         Reasoning effort
                       </span>
-                      <span className="text-[11px] font-semibold text-brand">
+                      <span className="text-[11px] font-semibold text-base-700 dark:text-base-200">
                         {EFFORT_LABELS[effort]}
                       </span>
                     </div>
@@ -1795,7 +1785,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         <Bookmark size={13.5} className="text-base-500 shrink-0" aria-hidden="true" />
                         <span>Pokat 허브 열기</span>
                         {unreadActivityCount > 0 && (
-                          <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-brand text-white text-[10px] font-semibold inline-flex items-center justify-center tabular">
+                          <span className="min-w-[16px] h-[16px] px-1 rounded-lg bg-base-900 text-white dark:bg-white dark:text-base-900 text-[10px] font-semibold inline-flex items-center justify-center tabular">
                             {unreadActivityCount}
                           </span>
                         )}
@@ -1886,7 +1876,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
             const dividerNode = showDateDivider ? (
               <div className="py-2 flex justify-center">
-                <span className="px-3 py-0.5 rounded-full text-[11px] font-medium text-base-500 dark:text-base-400 bg-base-100/80 dark:bg-base-850/80">
+                <span className="px-3 py-0.5 rounded-lg text-[11px] font-medium text-base-500 dark:text-base-400 bg-base-100/80 dark:bg-base-850/80">
                   {formatDateDivider(turn.timestamp)}
                 </span>
               </div>
@@ -1931,7 +1921,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       <img
                         src={`data:${m.imageMimeType ?? 'image/jpeg'};base64,${m.imageBase64}`}
                         alt="사용자가 첨부한 화면"
-                        className="max-w-[240px] max-h-[150px] object-cover rounded-2xl border border-base-200 dark:border-base-800"
+                        className="max-w-[240px] max-h-[150px] object-cover rounded-xl border border-base-200 dark:border-base-800"
                       />
                     )}
                     {m.replyTo && (
@@ -2007,7 +1997,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       <div
                         className={`chat-bubble-ai ${
                           hasRichMarkdownBlock(turn.content) ? 'w-full' : 'w-fit max-w-[min(86%,600px)]'
-                        } min-w-0 max-w-full rounded-[20px] rounded-bl-[6px] px-4 py-3 text-base-900 dark:text-base-100 ${
+                        } min-w-0 max-w-full py-2 text-base-900 dark:text-base-100 ${
                           activeSearchId === turn.id ? 'ring-2 ring-brand/55' : ''
                         }`}
                       >
@@ -2021,7 +2011,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       </div>
                     ) : turnIsRunning && !turn.activeTool ? (
                       <div
-                        className="inline-flex items-center gap-1.5 rounded-[20px] rounded-bl-[6px] px-4 py-3.5 bg-[#f2f3f5] dark:bg-[#202124]"
+                        className="inline-flex items-center gap-1.5 py-3"
                         aria-label="답변 작성 중"
                       >
                         <span className="pokat-typing-dot" />
@@ -2037,7 +2027,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                             key={`${chip.kind}_${cIdx}`}
                             type="button"
                             onClick={() => onOpenDotActivity?.(chip.tab)}
-                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11.5px] text-base-500 dark:text-base-400 bg-black/[0.035] dark:bg-white/[0.05] hover:bg-black/[0.07] dark:hover:bg-white/[0.09] hover:text-base-900 dark:hover:text-base-100 transition-colors"
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[11.5px] text-base-500 dark:text-base-400 bg-black/[0.035] dark:bg-white/[0.05] hover:bg-black/[0.07] dark:hover:bg-white/[0.09] hover:text-base-900 dark:hover:text-base-100 transition-colors"
                           >
                             <Check size={11} className="shrink-0 opacity-70" aria-hidden="true" />
                             <span>{chip.label}</span>
@@ -2124,7 +2114,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 isInstant={effort === 'instant'}
               />
               <div
-                className="inline-flex items-center gap-1.5 rounded-[20px] rounded-bl-[6px] px-4 py-3.5 bg-[#f2f3f5] dark:bg-[#202124]"
+                className="inline-flex items-center gap-1.5 py-3"
                 aria-label="답변 작성 중"
               >
                 <span className="pokat-typing-dot" />
@@ -2143,13 +2133,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       </div>
 
       {/* Bottom fade + floating composer */}
-      <div className="relative shrink-0 px-4 pb-4 pt-2 bg-gradient-to-t from-base-0 via-base-0/95 to-transparent dark:from-[#131416] dark:via-[#131416]/95 dark:to-transparent space-y-2">
+      <div className="relative shrink-0 px-4 pb-4 pt-2 bg-base-0 dark:bg-[#131416] space-y-2">
         {showScrollDown && (
           <button
             type="button"
             onClick={scrollToBottom}
             aria-label="맨 아래로 이동"
-            className="absolute -top-10 left-1/2 -translate-x-1/2 z-30 size-8 rounded-full flex items-center justify-center border border-base-200 dark:border-base-700 bg-base-0/92 dark:bg-base-850/92 text-base-700 dark:text-base-200 shadow-md backdrop-blur-md hover:bg-base-100 dark:hover:bg-base-800 transition-colors"
+            className="absolute -top-10 left-1/2 -translate-x-1/2 z-30 size-8 rounded-full flex items-center justify-center border border-base-200 dark:border-base-700 bg-base-0/92 dark:bg-base-850/92 text-base-700 dark:text-base-200 shadow-panel hover:bg-base-100 dark:hover:bg-base-800 transition-colors"
           >
             <ArrowDown size={15} aria-hidden="true" />
           </button>

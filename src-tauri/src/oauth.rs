@@ -67,14 +67,22 @@ fn normalize_broker_url(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let low = trimmed.to_lowercase();
-    if low.starts_with("https://")
-        || low.starts_with("http://127.0.0.1")
-        || low.starts_with("http://localhost")
-    {
-        Some(trimmed.to_string())
-    } else {
-        None
+    let url = url::Url::parse(trimmed).ok()?;
+    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    (url.scheme() == "https" || (url.scheme() == "http" && local)).then(|| trimmed.to_owned())
+}
+
+fn refresh_route<'a>(account: &Value, broker: Option<&'a str>, local: bool) -> Result<Option<&'a str>, String> {
+    let saved = account["oauthRoute"].as_str().unwrap_or(DEFAULT_OAUTH_BROKER_URL);
+    if saved == "desktop" && account["provider"] == "google" && local {
+        return Ok(None);
+    }
+    match broker {
+        Some(current) if current == saved => Ok(Some(current)),
+        _ => Err("로그인 설정이 변경되었습니다. 해당 계정을 다시 연결하세요.".into()),
     }
 }
 
@@ -102,6 +110,14 @@ pub fn save_local_oauth_config(
     google_client_id: Option<String>,
     google_client_secret: Option<String>,
 ) -> Result<Value, String> {
+    if let Some(id) = google_client_id.as_deref().map(str::trim) {
+        if !id.is_empty() && (!id.ends_with(".apps.googleusercontent.com") || id.contains(char::is_whitespace)) {
+            return Err("Google 데스크톱 앱의 Client ID를 확인하세요.".into());
+        }
+        if google_client_secret.is_none() && secrets::get_secret(LOCAL_GOOGLE_CLIENT_ID_KEY).as_deref() != Some(id) {
+            secrets::delete_secret(LOCAL_GOOGLE_CLIENT_SECRET_KEY)?;
+        }
+    }
     if let Some(raw_url) = broker_url {
         let trimmed = raw_url.trim().trim_end_matches('/').to_string();
         if !trimmed.is_empty() && normalize_broker_url(&trimmed).is_none() {
@@ -250,7 +266,12 @@ pub fn save_oauth_account_tokens(
     refresh_token: Option<&str>,
     expires_in_sec: Option<i64>,
     scope: &str,
+    route: &str,
 ) -> Result<Value, String> {
+    if access_token.trim().is_empty() { return Err("액세스 토큰이 없습니다. 다시 연결하세요.".into()); }
+    if provider == "google" && refresh_token.unwrap_or("").trim().is_empty() {
+        return Err("Google 오프라인 권한을 받지 못했습니다. 계정 권한을 확인하고 다시 연결하세요.".into());
+    }
     let raw_id = account_raw["id"]
         .as_str()
         .or_else(|| account_raw["email"].as_str())
@@ -309,6 +330,7 @@ pub fn save_oauth_account_tokens(
         "avatarUrl": account_raw["avatarUrl"].as_str().unwrap_or(""),
         "workspaceName": account_raw["workspaceName"].as_str().unwrap_or(""),
         "scopes": scope,
+        "oauthRoute": route,
         "connectedAt": now_ms,
         "expiresAt": expires_at,
         "isDefault": true,
@@ -412,7 +434,7 @@ pub fn disconnect_oauth_account(plugin_id: &str, account_id: &str) -> Result<(),
 fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
-        .user_agent("Pokat/1.7.0")
+        .user_agent("Pokat/1.8.0")
         .build()
         .map_err(|e| format!("HTTP 클라이언트 생성 실패: {e}"))
 }
@@ -486,6 +508,8 @@ pub async fn get_valid_access_token(
     plugin_id: &str,
     provider_filter: Option<&str>,
 ) -> Result<(String, Value), String> {
+    static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = REFRESH.lock().await;
     let account = get_default_oauth_account(plugin_id, provider_filter)
         .ok_or_else(|| format!("{plugin_id}에 연결된 OAuth 계정이 없습니다."))?;
     let account_id = account["accountId"].as_str().unwrap_or("").to_string();
@@ -497,45 +521,51 @@ pub async fn get_valid_access_token(
 
     if should_refresh_token(expires_at, now_ms) {
         if let Some(rt) = secrets::get_secret(&refresh_secret_key(plugin_id, &account_id)) {
-            let refreshed = if let Some(broker) = active_broker_url() {
-                refresh_token_via_broker(&broker, &provider, &rt).await
-            } else if provider == "google" && has_local_google_client() {
-                refresh_google_direct(&rt).await
-            } else {
-                Err("토큰 갱신 경로가 없습니다.".to_string())
+            let broker = active_broker_url();
+            let refreshed = match refresh_route(&account, broker.as_deref(), has_local_google_client())? {
+                Some(url) => refresh_token_via_broker(url, &provider, &rt).await,
+                None => refresh_google_direct(&rt).await,
             };
-
-            if let Ok(rv) = refreshed {
-                if let Some(new_at) = rv["accessToken"].as_str().filter(|s| !s.is_empty()) {
-                    let new_rt = rv["refreshToken"].as_str();
-                    let expires_in = rv["expiresIn"].as_i64();
-                    let new_exp = expires_in.filter(|&s| s > 0).map(|s| Utc::now().timestamp_millis() + s * 1000);
-                    let _ = secrets::set_secret(&access_secret_key(plugin_id, &account_id), new_at);
-                    if let Some(r) = new_rt.filter(|s| !s.is_empty()) {
-                        let _ = secrets::set_secret(&refresh_secret_key(plugin_id, &account_id), r);
-                    }
-                    if let Some((mk, mode)) = mirrored_secret_target(plugin_id, None) {
-                        if mode == "access" {
-                            let _ = secrets::set_secret(mk, new_at);
-                        }
-                    }
-                    let mut state = storage::load_plugins_state();
-                    if let Some(arr) = state[plugin_id]["accounts"].as_array_mut() {
-                        if let Some(item) = arr
-                            .iter_mut()
-                            .find(|a| a["accountId"].as_str() == Some(account_id.as_str()))
-                        {
-                            if let Some(obj) = item.as_object_mut() {
-                                obj.insert("expiresAt".to_string(), json!(new_exp));
-                            }
-                            let updated = item.clone();
-                            let _ = storage::save_plugins_state(&state);
-                            return Ok((new_at.to_string(), updated));
-                        }
-                    }
-                    return Ok((new_at.to_string(), account));
+            let rv = match refreshed {
+                Ok(value) => value,
+                Err(e) if e.contains("invalid_grant") || e.contains("revoked") || e.contains("expired") =>
+                    return Err("계정 인증이 만료되었거나 취소됐습니다. 플러그인에서 다시 로그인하세요.".into()),
+                Err(_) if expires_at.is_some_and(|exp| exp > now_ms + 5000) => return Ok((access_token, account)),
+                Err(_) => return Err("인증 갱신 실패. 네트워크를 확인한 뒤 계정을 다시 연결하세요.".into()),
+            };
+            if let Some(new_at) = rv["accessToken"].as_str().filter(|s| !s.is_empty()) {
+                let new_rt = rv["refreshToken"].as_str();
+                let expires_in = rv["expiresIn"].as_i64();
+                let new_exp = expires_in.filter(|&s| s > 0).map(|s| Utc::now().timestamp_millis() + s * 1000);
+                secrets::set_secret(&access_secret_key(plugin_id, &account_id), new_at)?;
+                if let Some(r) = new_rt.filter(|s| !s.is_empty()) {
+                    secrets::set_secret(&refresh_secret_key(plugin_id, &account_id), r)?;
                 }
+                if let Some((mk, mode)) = mirrored_secret_target(plugin_id, None) {
+                    if mode == "access" {
+                        let _ = secrets::set_secret(mk, new_at);
+                    }
+                }
+                let mut state = storage::load_plugins_state();
+                if let Some(arr) = state[plugin_id]["accounts"].as_array_mut() {
+                    if let Some(item) = arr
+                        .iter_mut()
+                        .find(|a| a["accountId"].as_str() == Some(account_id.as_str()))
+                    {
+                        if let Some(obj) = item.as_object_mut() {
+                            obj.insert("expiresAt".to_string(), json!(new_exp));
+                        }
+                        let updated = item.clone();
+                        storage::save_plugins_state(&state)?;
+                        return Ok((new_at.to_string(), updated));
+                    }
+                }
+                return Err("연결된 계정이 변경되었습니다.".into());
             }
+            return Err("인증 갱신 응답에 토큰이 없습니다. 다시 로그인하세요.".into());
+        }
+        if expires_at.is_some_and(|exp| exp <= now_ms) {
+            return Err("인증이 만료되었습니다. 플러그인에서 다시 로그인하세요.".into());
         }
     }
 
@@ -715,7 +745,7 @@ pub async fn get_oauth_broker_status() -> Value {
     };
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
-        .user_agent("Pokat/1.7.0")
+        .user_agent("Pokat/1.8.0")
         .build();
     let Ok(c) = client else {
         return json!({
@@ -756,9 +786,8 @@ pub async fn start_oauth_login(
 
     let plugin = plugin_id.trim().to_lowercase();
     let prov = provider.trim().to_lowercase();
-    let broker = active_broker_url();
-    let use_direct_google =
-        broker.is_none() && prov == "google" && has_local_google_client();
+    let use_direct_google = prov == "google" && has_local_google_client();
+    let broker = if use_direct_google { None } else { active_broker_url() };
 
     if broker.is_none() && !use_direct_google {
         return Err("OAUTH_NOT_CONFIGURED: OAuth 중계 서버가 아직 연결되지 않았습니다. Cloudflare Worker 배포 후 연결하거나 고급 설정에서 서버 주소를 입력하세요.".to_string());
@@ -901,6 +930,7 @@ pub async fn start_oauth_login(
                 refresh_token,
                 expires_in,
                 scope,
+                broker.as_deref().unwrap_or("desktop"),
             );
             match saved {
                 Ok(account_meta) => {
@@ -974,6 +1004,17 @@ mod tests {
         let pairs = parse_loopback_query(req).unwrap();
         assert_eq!(find_param(&pairs, "ticket"), Some("abc.def"));
         assert_eq!(find_param(&pairs, "nonce"), Some("xyz123"));
+    }
+
+    #[test]
+    fn refresh_credentials_stay_with_original_provider() {
+        let direct = json!({"provider":"google","oauthRoute":"desktop"});
+        assert_eq!(refresh_route(&direct,Some(DEFAULT_OAUTH_BROKER_URL),true),Ok(None));
+        assert!(refresh_route(&direct,Some(DEFAULT_OAUTH_BROKER_URL),false).is_err());
+        assert!(refresh_route(&json!({}),Some("https://other.example"),true).is_err());
+        assert_eq!(refresh_route(&json!({}),Some(DEFAULT_OAUTH_BROKER_URL),true),Ok(Some(DEFAULT_OAUTH_BROKER_URL)));
+        assert!(normalize_broker_url("http://localhost.example").is_none());
+        assert!(normalize_broker_url("http://127.0.0.1:8000").is_some());
     }
 
     #[test]

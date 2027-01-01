@@ -58,6 +58,7 @@ interface PokatHubDrawerProps {
   onRunRoutineNow: (routine: PokatRoutine) => void;
   onMarkAllRead: () => void;
   onClearActivity: () => void;
+  onDelegate: (prompt: string) => void;
   onAskPrompt: (prompt: string) => void;
   onPickWorkspace: () => void;
   onToggleTheme: () => void;
@@ -159,6 +160,7 @@ export const PokatHubDrawer: React.FC<PokatHubDrawerProps> = ({
   onRunRoutineNow,
   onMarkAllRead,
   onClearActivity,
+  onDelegate,
   onAskPrompt,
   onPickWorkspace,
   onToggleTheme,
@@ -233,7 +235,7 @@ export const PokatHubDrawer: React.FC<PokatHubDrawerProps> = ({
       {/* Header */}
       <div className="shrink-0 px-4 pt-3 pb-2.5 flex items-start justify-between gap-2">
         <div className="min-w-0 space-y-0.5">
-          <h2 className="text-[14px] font-semibold tracking-tight text-base-950 dark:text-white">
+          <h2 className="text-[14px] font-semibold  text-base-950 dark:text-white">
             Pokat
           </h2>
           <p className="text-[11px] text-base-500 dark:text-base-400 tabular truncate">
@@ -359,7 +361,7 @@ export const PokatHubDrawer: React.FC<PokatHubDrawerProps> = ({
                       type="button"
                       onClick={() => onToggleActionItem(item.id, 'done')}
                       aria-label={`${item.title} 완료 처리`}
-                      className="mt-0.5 size-4 rounded-full border border-base-300 dark:border-white/[0.28] hover:border-base-900 dark:hover:border-white shrink-0 transition-colors"
+                      className="mt-0.5 size-4 rounded-lg border border-base-300 dark:border-white/[0.28] hover:border-base-900 dark:hover:border-white shrink-0 transition-colors"
                     />
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <span className="block text-[12.5px] leading-snug text-base-900 dark:text-base-100 break-words">
@@ -373,6 +375,8 @@ export const PokatHubDrawer: React.FC<PokatHubDrawerProps> = ({
                         </span>
                       )}
                     </div>
+                    <button type="button" className="text-xs shrink-0 text-base-600 dark:text-base-400 hover:underline py-1"
+                      onClick={()=>onDelegate([item.title,item.detail].filter(Boolean).join('\n'))}>맡기기</button>
                     <button
                       type="button"
                       onClick={() => onDeleteActionItem(item.id)}
@@ -434,7 +438,7 @@ export const PokatHubDrawer: React.FC<PokatHubDrawerProps> = ({
                           type="button"
                           onClick={() => onToggleActionItem(item.id, 'open')}
                           aria-label={`${item.title} 다시 열기`}
-                          className="mt-0.5 size-4 rounded-full bg-base-900 dark:bg-white text-white dark:text-base-950 flex items-center justify-center shrink-0"
+                          className="mt-0.5 size-4 rounded-lg bg-base-900 dark:bg-white text-white dark:text-base-950 flex items-center justify-center shrink-0"
                         >
                           <Check size={10} strokeWidth={2.5} aria-hidden="true" />
                         </button>
@@ -624,7 +628,7 @@ export const PokatHubDrawer: React.FC<PokatHubDrawerProps> = ({
                 type="submit"
                 disabled={!watchPrompt.trim()}
                 aria-label="포켓에게 감시 또는 예약 요청"
-                className="size-7 rounded-full bg-base-900 text-white dark:bg-white dark:text-base-950 flex items-center justify-center disabled:opacity-25 shrink-0"
+                className="size-7 rounded-lg bg-base-900 text-white dark:bg-white dark:text-base-950 flex items-center justify-center disabled:opacity-25 shrink-0"
               >
                 <ArrowUp size={13} aria-hidden="true" />
               </button>

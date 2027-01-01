@@ -330,11 +330,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Update notification strip */}
       {availableUpdate && onOpenUpdate && (
-        <div className="shrink-0 mx-2 mb-1.5 px-2.5 py-2 rounded-xl bg-brand/10 dark:bg-brand/15 border border-brand/20 flex items-center justify-between gap-2">
+        <div className="shrink-0 mx-2 mb-1.5 px-2.5 py-2 rounded-xl bg-base-100 dark:bg-base-800 border border-base-300 dark:border-base-600 flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={onOpenUpdate}
-            className="flex-1 min-w-0 text-left text-[11.5px] font-medium text-brand hover:underline truncate"
+            className="flex-1 min-w-0 text-left text-[11.5px] font-medium text-base-700 dark:text-base-200 hover:underline truncate"
           >
             v{availableUpdate} 업데이트 가능
           </button>
@@ -343,7 +343,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={onDismissUpdate}
               aria-label="업데이트 알림 닫기"
-              className="text-brand/70 hover:text-brand text-xs leading-none px-1"
+              className="text-base-700 dark:text-base-200/70 hover:text-brand text-xs leading-none px-1"
             >
               ×
             </button>

@@ -12,7 +12,7 @@ import {
   MemoryStick,
   Play,
   Plus,
-  Sparkles,
+  MessageSquare,
   Trash2,
   X,
 } from 'lucide-react';
@@ -148,13 +148,13 @@ function renderActivityBadge(kind: DotActivityItem['kind'], status: DotActivityI
       );
     case 'briefing':
       return (
-        <span className="mt-0.5 size-8 rounded-xl bg-brand/12 text-brand flex items-center justify-center shrink-0">
-          <Sparkles size={14} aria-hidden="true" />
+        <span className="mt-0.5 size-8 rounded-xl bg-base-100 dark:bg-base-800 text-base-700 dark:text-base-200 flex items-center justify-center shrink-0">
+          <MessageSquare size={14} aria-hidden="true" />
         </span>
       );
     case 'reminder':
       return (
-        <span className="mt-0.5 size-8 rounded-xl bg-emerald-500/12 text-emerald-500 flex items-center justify-center shrink-0">
+        <span className="mt-0.5 size-8 rounded-xl bg-base-100 dark:bg-base-800 text-base-600 dark:text-base-300 flex items-center justify-center shrink-0">
           <Bell size={14} aria-hidden="true" />
         </span>
       );
@@ -292,15 +292,15 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="anim-backdrop fixed inset-0 z-50 bg-black/45 dark:bg-black/65 backdrop-blur-[3px] flex items-center justify-center p-4"
+      className="anim-backdrop fixed inset-0 z-50 bg-black/45 dark:bg-black/65 flex items-center justify-center p-4"
     >
-      <div className="anim-modal w-[min(600px,calc(100vw-32px))] h-[min(580px,calc(100vh-56px))] rounded-2xl border border-base-200/90 dark:border-white/[0.08] bg-base-0 dark:bg-[#16171a] shadow-2xl flex flex-col overflow-hidden">
+      <div className="anim-modal w-[min(600px,calc(100vw-32px))] h-[min(580px,calc(100vh-56px))] rounded-xl surface-raised flex flex-col overflow-hidden">
         {/* Header */}
         <div className="shrink-0 px-5 pt-4 pb-3 flex items-start justify-between gap-3">
           <div className="min-w-0 space-y-0.5">
             <h2
               id="pokat-activity-title"
-              className="text-[15px] font-semibold tracking-tight text-base-950 dark:text-white truncate"
+              className="text-[15px] font-semibold  text-base-950 dark:text-white truncate"
             >
               활동 및 예약
             </h2>
@@ -316,11 +316,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
               aria-checked={!dotPaused}
               aria-label={dotPaused ? '백그라운드 실행 켜기' : '백그라운드 실행 일시 중지'}
               onClick={() => onToggleDotPaused(!dotPaused)}
-              className={`h-7 ps-2.5 pe-1.5 rounded-full inline-flex items-center gap-2 text-[11px] font-medium border transition-colors ${
-                dotPaused
-                  ? 'border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                  : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-              }`}
+              className="btn-ghost text-xs"
             >
               <span className="inline-flex items-center gap-1.5">
                 <span
@@ -333,7 +329,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
               </span>
               <span
                 className={`relative w-6 h-3.5 rounded-full transition-colors ${
-                  dotPaused ? 'bg-amber-500/35' : 'bg-emerald-500'
+                  dotPaused ? 'bg-base-300' : 'bg-brand'
                 }`}
                 aria-hidden="true"
               >
@@ -381,7 +377,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
                 <Icon size={13.5} aria-hidden="true" />
                 <span>{item.label}</span>
                 {'badge' in item && item.badge > 0 && (
-                  <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-brand text-white text-[10px] font-semibold inline-flex items-center justify-center tabular">
+                  <span className="min-w-[16px] h-[16px] px-1 rounded-lg bg-base-900 text-white dark:bg-white dark:text-base-900 text-[10px] font-semibold inline-flex items-center justify-center tabular">
                     {item.badge}
                   </span>
                 )}
@@ -391,7 +387,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
                 {active && (
                   <span
                     aria-hidden="true"
-                    className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-brand"
+                    className="absolute inset-x-0 bottom-0 h-[2px] bg-base-900 dark:bg-white"
                   />
                 )}
               </button>
@@ -459,7 +455,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
                     <div className="h-1 rounded-full bg-base-200/80 dark:bg-white/[0.08] overflow-hidden">
                       <div
                         className={`h-full rounded-full ${
-                          telemetry.freeDiskGb < 8 ? 'bg-amber-500' : 'bg-emerald-500'
+                          telemetry.freeDiskGb < 8 ? 'bg-amber-500' : 'bg-brand'
                         }`}
                         style={{ width: `${Math.max(4, Math.min(100, telemetry.diskUsedPct))}%` }}
                       />
@@ -496,7 +492,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
               </div>
 
               {activity.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-base-200 dark:border-white/[0.1] bg-base-50/40 dark:bg-white/[0.02] px-5 py-10 text-center space-y-3">
+                <div className="rounded-xl border border-dashed border-base-200 dark:border-white/[0.1] bg-base-50/40 dark:bg-white/[0.02] px-5 py-10 text-center space-y-3">
                   <div className="space-y-1">
                     <p className="text-[13px] font-medium text-base-800 dark:text-base-200">
                       아직 포켓 활동 기록이 없습니다
@@ -512,7 +508,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
                         onAskSummary('현재 CPU, 메모리 점유율 상위 프로세스와 C 드라이브 여유 공간을 점검해줘.');
                         onClose();
                       }}
-                      className="h-8 px-3.5 rounded-full bg-brand text-white text-[11.5px] font-medium hover:bg-[#0066dd] inline-flex items-center gap-1.5 transition-colors"
+                      className="h-8 px-3.5 rounded-lg bg-base-900 text-white dark:bg-white dark:text-base-900 text-[11.5px] font-medium hover:opacity-85 inline-flex items-center gap-1.5 transition-colors"
                     >
                       <Cpu size={12.5} aria-hidden="true" />
                       <span>PC 상태 점검 맡기기</span>
@@ -523,9 +519,9 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
                         onAskSummary('오늘 내 PC 활동 기록을 분석해서 깔끔하게 요약해줘.');
                         onClose();
                       }}
-                      className="h-8 px-3.5 rounded-full border border-base-200 dark:border-white/[0.12] text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-white/[0.06] text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors"
+                      className="h-8 px-3.5 rounded-lg border border-base-200 dark:border-white/[0.12] text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-white/[0.06] text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-colors"
                     >
-                      <Sparkles size={12.5} aria-hidden="true" />
+                      <MessageSquare size={12.5} aria-hidden="true" />
                       <span>오늘 PC 활동 요약 맡기기</span>
                     </button>
                   </div>
@@ -538,7 +534,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
                       className={`rounded-xl border px-3.5 py-2.5 flex items-start gap-3 transition-colors ${
                         item.read
                           ? 'border-base-200/70 dark:border-white/[0.06] bg-base-0 dark:bg-white/[0.025]'
-                          : 'border-brand/30 bg-brand/[0.045] dark:bg-brand/[0.1]'
+                          : 'border-base-300 dark:border-base-600 bg-base-100 dark:bg-base-800'
                       }`}
                     >
                       {renderActivityBadge(item.kind, item.status)}
@@ -573,9 +569,9 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
               {/* Natural-language Pokat delegation bar (no manual cron form) */}
               <form
                 onSubmit={submitSchedulePrompt}
-                className="rounded-2xl border border-base-200/85 dark:border-white/[0.09] bg-base-50/75 dark:bg-white/[0.035] p-2.5 flex items-center gap-2 focus-within:border-brand/50 transition-colors"
+                className="rounded-xl border border-base-200/85 dark:border-white/[0.09] bg-base-50/75 dark:bg-white/[0.035] p-2.5 flex items-center gap-2 focus-within:border-base-300 dark:border-base-600 transition-colors"
               >
-                <Sparkles size={15} className="ms-1.5 text-brand shrink-0" aria-hidden="true" />
+                <MessageSquare size={15} className="ms-1.5 text-base-700 dark:text-base-200 shrink-0" aria-hidden="true" />
                 <input
                   value={scheduleInput}
                   onChange={(e) => setScheduleInput(e.target.value)}
@@ -589,7 +585,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
                 <button
                   type="submit"
                   disabled={!scheduleInput.trim()}
-                  className="h-8 px-3 rounded-xl bg-brand text-white text-[11.5px] font-medium inline-flex items-center gap-1 hover:bg-[#0066dd] disabled:opacity-40 shrink-0 transition-colors"
+                  className="h-8 px-3 rounded-xl bg-base-900 text-white dark:bg-white dark:text-base-900 text-[11.5px] font-medium inline-flex items-center gap-1 hover:opacity-85 disabled:opacity-40 shrink-0 transition-colors"
                 >
                   <span>포켓에게 맡기기</span>
                   <ArrowUp size={12.5} aria-hidden="true" />
@@ -627,7 +623,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
                             <span className="text-[13px] font-semibold text-base-900 dark:text-white truncate">
                               {r.name}
                             </span>
-                            <span className="px-2 py-0.5 rounded-full bg-brand/10 text-brand text-[10.5px] font-medium inline-flex items-center gap-1 tabular">
+                            <span className="px-2 py-0.5 rounded-lg bg-base-100 dark:bg-base-800 text-base-700 dark:text-base-200 text-[10.5px] font-medium inline-flex items-center gap-1 tabular">
                               <Clock size={10} aria-hidden="true" />
                               {formatScheduleLabel(r)}
                             </span>
@@ -736,7 +732,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
                         <button
                           type="button"
                           onClick={() => addPreset(preset)}
-                          className="h-7 w-full rounded-lg border border-base-200 dark:border-white/[0.1] bg-base-0 dark:bg-white/[0.04] hover:border-brand/50 hover:text-brand text-[11px] font-medium text-base-800 dark:text-base-200 inline-flex items-center justify-center gap-1 transition-colors"
+                          className="h-7 w-full rounded-lg border border-base-200 dark:border-white/[0.1] bg-base-0 dark:bg-white/[0.04] hover:border-base-300 dark:border-base-600 hover:text-brand text-[11px] font-medium text-base-800 dark:text-base-200 inline-flex items-center justify-center gap-1 transition-colors"
                         >
                           <Plus size={11.5} aria-hidden="true" />
                           <span>맡기기</span>
@@ -785,7 +781,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
                       key={h}
                       type="button"
                       onClick={() => setHistoryHours(h)}
-                      className={`h-7 px-2.5 rounded-full text-[11px] font-medium transition-colors tabular ${
+                      className={`h-7 px-2.5 rounded-lg text-[11px] font-medium transition-colors tabular ${
                         historyHours === h
                           ? 'bg-base-900 text-base-0 dark:bg-white dark:text-base-950'
                           : 'bg-base-100 dark:bg-white/[0.06] text-base-600 dark:text-base-300 hover:bg-base-200 dark:hover:bg-white/[0.1]'
@@ -803,9 +799,9 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
                       onAskSummary('오늘 내 PC 활동 기록을 분석해서 깔끔하게 요약해줘');
                       onClose();
                     }}
-                    className="h-7 px-3 rounded-full bg-brand/12 hover:bg-brand/20 text-brand text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+                    className="h-7 px-3 rounded-full bg-base-100 dark:bg-base-800 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] text-base-700 dark:text-base-200 text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
                   >
-                    <Sparkles size={11.5} aria-hidden="true" />
+                    <MessageSquare size={11.5} aria-hidden="true" />
                     <span>포켓에게 요약 맡기기</span>
                   </button>
                   <button
@@ -814,7 +810,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
                       await window.pokat.clearPcHistory();
                       setHistory(await window.pokat.getPcHistory({ hours: historyHours }));
                     }}
-                    className="h-7 px-2.5 rounded-full border border-base-200 dark:border-white/[0.1] text-[11px] text-base-500 hover:bg-base-100 dark:hover:bg-white/[0.06]"
+                    className="h-7 px-2.5 rounded-lg border border-base-200 dark:border-white/[0.1] text-[11px] text-base-500 hover:bg-base-100 dark:hover:bg-white/[0.06]"
                   >
                     기록 비우기
                   </button>
@@ -822,7 +818,7 @@ export const DotActivityModal: React.FC<DotActivityModalProps> = ({
               </div>
 
               {!history || history.entries.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-base-200 dark:border-white/[0.08] py-10 px-4 text-center space-y-1">
+                <div className="rounded-xl border border-dashed border-base-200 dark:border-white/[0.08] py-10 px-4 text-center space-y-1">
                   <p className="text-xs font-medium text-base-700 dark:text-base-300">
                     기록된 PC 활동이 없습니다
                   </p>

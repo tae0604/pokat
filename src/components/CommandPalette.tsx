@@ -12,7 +12,7 @@ import {
   Play,
   Search,
   Settings,
-  Sparkles,
+  MessageSquare,
   Sun,
   Trash2,
 } from 'lucide-react';
@@ -335,7 +335,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         label: `추론 단계: ${label}`,
         subtitle: isActive ? '사용 중' : undefined,
         keywords: `effort reasoning 추론 ${label}`,
-        icon: <Sparkles size={13} aria-hidden="true" />,
+        icon: <MessageSquare size={13} aria-hidden="true" />,
         active: isActive,
         action: () => {
           onClose();
@@ -386,7 +386,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           id: 'fallback_ask',
           group: '바로 질문',
           label: `Pokat에게 바로 물어보기: ${query.trim()}`,
-          icon: <Sparkles size={14} aria-hidden="true" />,
+          icon: <MessageSquare size={14} aria-hidden="true" />,
           action: () => {
             onClose();
             onSendPrompt(query.trim());
@@ -426,9 +426,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="anim-backdrop fixed inset-0 z-50 bg-black/35 dark:bg-black/55 backdrop-blur-[2px] flex items-start justify-center pt-[12vh] px-4"
+      className="anim-backdrop fixed inset-0 z-50 bg-black/35 dark:bg-black/55 flex items-start justify-center pt-[12vh] px-4"
     >
-      <div className="anim-modal w-[min(540px,calc(100vw-32px))] rounded-2xl border border-base-200 dark:border-base-700/90 bg-base-0 dark:bg-base-900 shadow-2xl overflow-hidden flex flex-col">
+      <div className="anim-modal w-[min(540px,calc(100vw-32px))] rounded-xl surface-raised overflow-hidden flex flex-col">
         <div className="h-12 px-4 flex items-center gap-2.5 border-b border-base-100 dark:border-base-800 shrink-0">
           <Search size={15} className="text-base-400 shrink-0" aria-hidden="true" />
           <input
@@ -488,7 +488,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   >
                     <span
                       className={`shrink-0 ${
-                        item.active || isSelected ? 'text-brand' : 'text-base-400 dark:text-base-500'
+                        item.active || isSelected ? 'text-base-700 dark:text-base-200' : 'text-base-400 dark:text-base-500'
                       }`}
                     >
                       {item.icon}

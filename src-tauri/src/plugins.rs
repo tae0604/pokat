@@ -430,7 +430,7 @@ fn update_plugin_sync_meta(plugin_id: &str, status: Option<&str>, error: Option<
 fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
-        .user_agent("Pokat/1.7.0")
+        .user_agent("Pokat/1.8.0")
         .build()
         .map_err(|e| format!("HTTP 클라이언트 오류: {e}"))
 }
@@ -830,11 +830,10 @@ async fn fetch_calendar_combined(cfg: &Value, days_ahead: i64) -> Result<Vec<Val
         }
     }
 
-    if let Ok((gtok, _)) = oauth::get_valid_access_token("calendar", Some("google")).await {
+    if oauth::get_default_oauth_account("calendar",Some("google")).is_some() {
+        let (gtok,_) = oauth::get_valid_access_token("calendar",Some("google")).await?;
         let cal_id = cfg["googleCalendarId"].as_str().unwrap_or("primary");
-        if let Ok(mut g_evs) = google_api::gcal_list_events(&gtok, cal_id, days_ahead).await {
-            events.append(&mut g_evs);
-        }
+        events.extend(google_api::gcal_list_events(&gtok,cal_id,days_ahead).await?);
     } else if let Some(gtok) = secrets::get_secret(&secret_key("calendar", "googleToken")) {
         let cal_id = cfg["googleCalendarId"].as_str().unwrap_or("primary");
         if let Ok(mut g_evs) = google_api::gcal_list_events(&gtok, cal_id, days_ahead).await {
@@ -867,6 +866,11 @@ pub async fn test_plugin(plugin_id: &str) -> Value {
     let state = storage::load_plugins_state();
     let (_, cfg, _, _, _) = get_plugin_record(&state, meta);
 
+    if matches!(meta.id, "calendar" | "email" | "gdrive") && oauth::get_default_oauth_account(meta.id,Some("google")).is_some() {
+        if let Err(e) = oauth::get_valid_access_token(meta.id,Some("google")).await {
+            return json!({"ok":false,"message":e});
+        }
+    }
     let res: Result<String, String> = match meta.id {
         "weather" => {
             let city = cfg["city"].as_str().unwrap_or("서울");
@@ -1366,7 +1370,8 @@ async fn execute_plugin_action_inner(
             let limit = params["limit"].as_u64().unwrap_or(8) as usize;
             let unseen = params["unseenOnly"].as_bool().unwrap_or(false);
             let query = params["query"].as_str();
-            if let Ok((gtok, _)) = oauth::get_valid_access_token("email", Some("google")).await {
+            if oauth::get_default_oauth_account("email",Some("google")).is_some() {
+                let (gtok, _) = oauth::get_valid_access_token("email", Some("google")).await?;
                 google_api::gmail_list_messages(&gtok, limit, unseen, query)
                     .await
                     .map(|list| json!({ "ok": true, "summary": format!("Gmail {}통 조회됨", list.len()), "data": list }))
@@ -1398,7 +1403,8 @@ async fn execute_plugin_action_inner(
         }
         ("email", "read") => {
             let uid = params["uid"].as_str().unwrap_or("");
-            if let Ok((gtok, _)) = oauth::get_valid_access_token("email", Some("google")).await {
+            if oauth::get_default_oauth_account("email",Some("google")).is_some() {
+                let (gtok, _) = oauth::get_valid_access_token("email", Some("google")).await?;
                 google_api::gmail_read_message(&gtok, uid)
                     .await
                     .map(|d| json!({ "ok": true, "summary": format!("Gmail 읽음: {}", d.subject), "data": d }))
@@ -1428,7 +1434,8 @@ async fn execute_plugin_action_inner(
             let subject = params["subject"].as_str().unwrap_or("");
             let body = params["body"].as_str().unwrap_or("");
             let reply_to = params["inReplyTo"].as_str();
-            if let Ok((gtok, acct)) = oauth::get_valid_access_token("email", Some("google")).await {
+            if oauth::get_default_oauth_account("email",Some("google")).is_some() {
+                let (gtok, acct) = oauth::get_valid_access_token("email", Some("google")).await?;
                 let from_email = acct["email"].as_str().unwrap_or("");
                 google_api::gmail_send_message(&gtok, from_email, to, subject, body, reply_to)
                     .await
@@ -2515,7 +2522,7 @@ pub async fn resolve_rss_feed_url(raw_url: &str) -> String {
     }
     if let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
-        .user_agent("Pokat/1.7.0")
+        .user_agent("Pokat/1.8.0")
         .build()
     {
         if let Ok(res) = client.get(trimmed).send().await {

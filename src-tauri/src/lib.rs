@@ -13,6 +13,7 @@ mod pebble;
 mod plugins;
 mod power;
 mod proactive;
+mod projects;
 mod remote;
 mod routines;
 mod secrets;
@@ -21,6 +22,7 @@ mod terminal;
 mod updater;
 mod watchers;
 mod web;
+mod uia_action;
 mod win32;
 
 use serde::Deserialize;
@@ -1600,6 +1602,7 @@ pub fn run() {
             close_window_cmd,
             open_app_cmd,
             inspect_ui_cmd,
+            uia_action::act_on_control,
             clipboard_read_cmd,
             clipboard_write_cmd,
             get_memories_cmd,
@@ -1623,6 +1626,9 @@ pub fn run() {
             emergency_stop_cmd,
             clear_emergency_stop_cmd,
             files_list,
+            projects::project_load,
+            projects::project_save,
+            projects::project_export,
             files_read,
             files_write,
             files_search,

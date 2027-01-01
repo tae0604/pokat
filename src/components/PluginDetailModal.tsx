@@ -1,18 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import {
-  CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ExternalLink,
   Eye,
   EyeOff,
   FolderOpen,
   Loader2,
-  LogOut,
+  MessageSquare,
   Plus,
   RefreshCw,
   X,
-  XCircle,
 } from 'lucide-react';
 import type {
   OAuthBrokerStatus,
@@ -30,42 +29,22 @@ interface PluginDetailModalProps {
   onRunPrompt?: (prompt: string) => void;
   onClose: () => void;
   initialTab?: DetailTab;
+  variant?: 'modal' | 'page';
 }
 
 export type DetailTab = 'overview' | 'tools' | 'advanced';
 
 const PROVIDER_META: Record<
   OAuthProviderId,
-  { name: string; summary: string }
+  { name: string }
 > = {
-  google: {
-    name: 'Google',
-    summary: '브라우저에서 계정을 선택하고 권한을 허용하면 자동으로 연결됩니다.',
-  },
-  microsoft: {
-    name: 'Microsoft (Outlook)',
-    summary: 'Outlook 메일과 캘린더를 브라우저 로그인 한 번으로 연결합니다.',
-  },
-  github: {
-    name: 'GitHub',
-    summary: '알림, 이슈 조회 및 작성 권한으로 계정을 연결합니다.',
-  },
-  discord: {
-    name: 'Discord',
-    summary: '브라우저에서 서버와 채널을 선택하면 웹훅이 자동으로 연결됩니다.',
-  },
-  notion: {
-    name: 'Notion',
-    summary: '공유할 워크스페이스와 페이지를 브라우저에서 바로 선택하세요.',
-  },
-  slack: {
-    name: 'Slack',
-    summary: '워크스페이스를 승인해 채널 조회와 메시지 전송을 연결합니다.',
-  },
-  todoist: {
-    name: 'Todoist',
-    summary: '할 일 조회와 추가, 완료 권한으로 계정을 연결합니다.',
-  },
+  google: { name: 'Google' },
+  microsoft: { name: 'Microsoft' },
+  github: { name: 'GitHub' },
+  discord: { name: 'Discord' },
+  notion: { name: 'Notion' },
+  slack: { name: 'Slack' },
+  todoist: { name: 'Todoist' },
 };
 
 const PLUGIN_EXAMPLES: Record<PluginId, string[]> = {
@@ -280,8 +259,7 @@ const PLUGIN_GUIDE_LINKS: Partial<Record<PluginId, { label: string; url: string 
   },
 };
 
-const INPUT_CLS =
-  'h-8 px-2.5 rounded-lg border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-850 text-xs text-base-900 dark:text-base-100 placeholder:text-base-400 dark:placeholder:text-base-500';
+const INPUT_CLS = 'field';
 
 const openExternal = (url: string) => {
   void window.pokat.openApp(url).catch(() => {});
@@ -295,6 +273,7 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
   onRunPrompt,
   onClose,
   initialTab = 'overview',
+  variant = 'modal',
 }) => {
   const [tab, setTab] = useState<DetailTab>(initialTab);
   const [cfg, setCfg] = useState<Record<string, unknown>>({ ...(plugin.config ?? {}) });
@@ -327,12 +306,15 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // Close the detail page before the settings window handles Escape.
+        e.preventDefault();
+        e.stopPropagation();
         if (loginBusyProvider) void window.pokat.oauthCancelLogin();
         onClose();
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [loginBusyProvider, onClose]);
 
   const handleClose = () => {
@@ -348,10 +330,10 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
   const connected = plugin.enabled && plugin.configured;
 
   const canLoginWith = (prov: OAuthProviderId): boolean => {
+    if (prov === 'google' && brokerStatus?.hasLocalGoogleClient) return true;
     if (brokerStatus?.configured && brokerStatus.reachable) {
       return brokerStatus.providers[prov] !== false;
     }
-    if (prov === 'google' && brokerStatus?.hasLocalGoogleClient) return true;
     return false;
   };
 
@@ -361,10 +343,6 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
     try {
       const res = await window.pokat.oauthStartLogin(plugin.id, prov);
       if (res.plugins) onPluginsChange(res.plugins);
-      setFeedback({
-        ok: true,
-        text: `${res.account.email || res.account.displayName} 계정이 연결되었습니다.`,
-      });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (msg.includes('OAUTH_NOT_CONFIGURED')) {
@@ -386,7 +364,6 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
     try {
       const next = await window.pokat.oauthDisconnectAccount(plugin.id, accountId);
       onPluginsChange(next);
-      setFeedback({ ok: true, text: '계정 연결을 해제했습니다.' });
     } catch (e) {
       setFeedback({ ok: false, text: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -473,14 +450,14 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
     }
   };
 
-  const handleSaveOAuthServer = async () => {
+  const handleSaveOAuthServer = async (reset = false) => {
     setBusy(true);
     setFeedback(null);
     try {
       await window.pokat.oauthSaveLocalConfig({
-        brokerUrl: brokerUrlInput.trim(),
-        googleClientId: localGClientId.trim() || undefined,
-        googleClientSecret: localGClientSecret.trim() || undefined,
+        brokerUrl: reset ? undefined : brokerUrlInput.trim(),
+        googleClientId: reset ? '' : localGClientId.trim() || undefined,
+        googleClientSecret: reset ? '' : localGClientSecret.trim() || undefined,
       });
       setLocalGClientId('');
       setLocalGClientSecret('');
@@ -512,7 +489,7 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
             {label}
           </label>
           {saved && (
-            <span className="text-[10px] text-emerald-600 dark:text-emerald-400">저장됨</span>
+            <span className="text-[11px] text-base-500">저장됨</span>
           )}
         </div>
         <div className="relative">
@@ -550,16 +527,16 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
       const imapPresets = ['naver', 'kakao', 'custom'];
       const curKey = imapPresets.includes(mailPreset) ? mailPreset : 'naver';
       return (
-        <div className="rounded-xl border border-base-200 dark:border-base-800 bg-base-50/60 dark:bg-base-950/60 p-4 space-y-3">
+        <div className="rounded-lg border hairline p-4 space-y-3">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-base-900 dark:text-base-100">
-              이메일 계정 연결 (앱 비밀번호)
+            <span className="text-[13px] font-medium text-base-900 dark:text-base-100">
+              이메일 계정 (앱 비밀번호)
             </span>
             {MAIL_PRESETS[curKey]?.guideUrl && (
               <button
                 type="button"
                 onClick={() => openExternal(MAIL_PRESETS[curKey].guideUrl!)}
-                className="inline-flex items-center gap-1 text-[11px] text-brand hover:underline"
+                className="inline-flex items-center gap-1 text-xs text-base-500 hover:text-base-900 dark:hover:text-base-100 hover:underline"
               >
                 <span>{MAIL_PRESETS[curKey].guideLabel}</span>
                 <ExternalLink size={11} />
@@ -587,10 +564,10 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
                         : {}),
                     }))
                   }
-                  className={`h-7 px-3 rounded-full text-[11px] border transition-colors ${
+                  className={`h-7 px-3 rounded-lg text-xs border transition-colors ${
                     curKey === key
-                      ? 'bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-950 border-transparent font-medium'
-                      : 'border-base-200 dark:border-base-700 text-base-600 dark:text-base-400 hover:bg-base-100 dark:hover:bg-base-850'
+                      ? 'bg-base-900 text-white dark:bg-white dark:text-base-900 border-transparent font-medium'
+                      : 'hairline text-base-600 dark:text-base-400 hover-fill'
                   }`}
                 >
                   {p.label}
@@ -610,7 +587,7 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
           <button
             type="button"
             onClick={() => setShowImapAdv((v) => !v)}
-            className="inline-flex items-center gap-1 text-[11px] text-base-500 hover:text-base-800 dark:hover:text-base-200"
+            className="inline-flex items-center gap-1 text-xs text-base-500 hover:text-base-900 dark:hover:text-base-100"
           >
             {showImapAdv ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
             <span>IMAP / SMTP 서버 설정</span>
@@ -648,7 +625,7 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
               type="button"
               disabled={busy}
               onClick={() => void handleConnectManual()}
-              className="h-8 px-3.5 rounded-lg bg-brand text-white text-xs font-medium hover:opacity-90 disabled:opacity-50"
+              className="btn-primary"
             >
               연결하기
             </button>
@@ -659,9 +636,9 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
 
     if (plugin.id === 'weather') {
       return (
-        <div className="space-y-3 rounded-xl border border-base-200 dark:border-base-800 bg-base-50/60 dark:bg-base-950/60 p-4">
-          <div className="text-xs font-medium text-base-900 dark:text-base-100">
-            로그인 없이 바로 사용 가능
+        <div className="space-y-3 rounded-lg border hairline p-4">
+          <div className="text-[13px] font-medium text-base-900 dark:text-base-100">
+            기본 도시
           </div>
           <div className="flex gap-2">
             <input
@@ -674,9 +651,9 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
               type="button"
               disabled={busy}
               onClick={() => void handleConnectManual()}
-              className="h-8 px-3.5 rounded-lg bg-brand text-white text-xs font-medium hover:opacity-90 disabled:opacity-50"
+              className="btn-primary"
             >
-              저장 및 확인
+              저장
             </button>
           </div>
         </div>
@@ -685,8 +662,8 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
 
     if (plugin.id === 'obsidian') {
       return (
-        <div className="space-y-3 rounded-xl border border-base-200 dark:border-base-800 bg-base-50/60 dark:bg-base-950/60 p-4">
-          <div className="text-xs font-medium text-base-900 dark:text-base-100">
+        <div className="space-y-3 rounded-lg border hairline p-4">
+          <div className="text-[13px] font-medium text-base-900 dark:text-base-100">
             Obsidian 볼트 폴더
           </div>
           <div className="flex gap-2">
@@ -702,7 +679,7 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
                 const picked = await window.pokat.pickFolder();
                 if (picked) setCfg((p) => ({ ...p, vaultPath: picked }));
               }}
-              className="h-8 px-2.5 rounded-lg border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-850 text-xs text-base-700 dark:text-base-200 inline-flex items-center gap-1"
+              className="btn-secondary"
             >
               <FolderOpen size={13} />
               <span>선택</span>
@@ -713,7 +690,7 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
               type="button"
               disabled={busy}
               onClick={() => void handleConnectManual()}
-              className="h-8 px-3.5 rounded-lg bg-brand text-white text-xs font-medium hover:opacity-90 disabled:opacity-50"
+              className="btn-primary"
             >
               연결하기
             </button>
@@ -724,9 +701,9 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
 
     if (plugin.id === 'rss') {
       return (
-        <div className="space-y-3 rounded-xl border border-base-200 dark:border-base-800 bg-base-50/60 dark:bg-base-950/60 p-4">
-          <div className="text-xs font-medium text-base-900 dark:text-base-100">
-            블로그, 뉴스, 유튜브 채널 주소 추가
+        <div className="space-y-3 rounded-lg border hairline p-4">
+          <div className="text-[13px] font-medium text-base-900 dark:text-base-100">
+            피드 주소 추가
           </div>
           <div className="flex gap-2">
             <input
@@ -747,18 +724,18 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
                 setRssInput('');
                 void handleConnectManual(nextCfg);
               }}
-              className="h-8 px-3.5 rounded-lg bg-brand text-white text-xs font-medium hover:opacity-90 disabled:opacity-50 inline-flex items-center gap-1"
+              className="btn-primary"
             >
               <Plus size={13} />
               <span>추가</span>
             </button>
           </div>
           {feedUrls.length > 0 && (
-            <div className="space-y-1.5">
+            <div className="divide-y divide-black/[0.06] dark:divide-white/[0.06] border-t hairline pt-1">
               {feedUrls.map((u) => (
                 <div
                   key={u}
-                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-base-0 dark:bg-base-900 border border-base-200 dark:border-base-800 text-[11px]"
+                  className="flex items-center justify-between gap-2 py-2 text-xs"
                 >
                   <span className="truncate text-base-700 dark:text-base-300">{u}</span>
                   <button
@@ -771,7 +748,7 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
                     }}
                     className="text-base-400 hover:text-red-500 shrink-0"
                   >
-                    <X size={12} />
+                    <X size={13} />
                   </button>
                 </div>
               ))}
@@ -783,16 +760,16 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
 
     if (plugin.id === 'telegram') {
       return (
-        <div className="space-y-3 rounded-xl border border-base-200 dark:border-base-800 bg-base-50/60 dark:bg-base-950/60 p-4">
+        <div className="space-y-3 rounded-lg border hairline p-4">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-base-900 dark:text-base-100">
+            <span className="text-[13px] font-medium text-base-900 dark:text-base-100">
               Telegram 봇 연결
             </span>
             {guide && (
               <button
                 type="button"
                 onClick={() => openExternal(guide.url)}
-                className="inline-flex items-center gap-1 text-[11px] text-brand hover:underline"
+                className="inline-flex items-center gap-1 text-xs text-base-500 hover:text-base-900 dark:hover:text-base-100 hover:underline"
               >
                 <span>{guide.label}</span>
                 <ExternalLink size={11} />
@@ -802,30 +779,30 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
           {renderSecretInput('botToken', '봇 토큰', '123456789:AAH...')}
           <div className="space-y-1">
             <div className="flex items-center justify-between">
-              <label className="text-[11px] font-medium text-base-700 dark:text-base-300">
+              <label className="text-[11px] font-medium text-base-600 dark:text-base-400">
                 Chat ID
               </label>
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleLoadOptions()}
-                className="text-[11px] text-brand hover:underline"
+                className="text-xs text-base-600 dark:text-base-400 hover:text-base-900 dark:hover:text-base-100 hover:underline"
               >
-                Chat ID 자동 찾기
+                목록에서 찾기
               </button>
             </div>
             <div className="flex gap-2">
               <input
                 value={String(cfg.chatId ?? '')}
                 onChange={(e) => setCfg((p) => ({ ...p, chatId: e.target.value }))}
-                placeholder="봇과 대화 시작 후 자동 찾기"
+                placeholder="봇과 대화 시작 후 찾기"
                 className={`${INPUT_CLS} flex-1 min-w-0`}
               />
               {tgBotUrl && (
                 <button
                   type="button"
                   onClick={() => openExternal(tgBotUrl)}
-                  className="h-8 px-2.5 rounded-lg border border-base-200 dark:border-base-700 text-[11px] text-base-700 dark:text-base-200 shrink-0"
+                  className="btn-secondary text-xs"
                 >
                   봇 열기
                 </button>
@@ -854,7 +831,7 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
               type="button"
               disabled={busy}
               onClick={() => void handleConnectManual()}
-              className="h-8 px-3.5 rounded-lg bg-brand text-white text-xs font-medium hover:opacity-90 disabled:opacity-50"
+              className="btn-primary"
             >
               연결하기
             </button>
@@ -864,15 +841,15 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
     }
 
     return (
-      <div className="space-y-3 rounded-xl border border-base-200 dark:border-base-800 bg-base-50/60 dark:bg-base-950/60 p-4">
-        <div className="text-xs font-medium text-base-900 dark:text-base-100">
-          외부 자동화 웹훅 등록
+      <div className="space-y-3 rounded-lg border hairline p-4">
+        <div className="text-[13px] font-medium text-base-900 dark:text-base-100">
+          웹훅 등록
         </div>
         <div className="grid grid-cols-[120px_1fr_auto] gap-2">
           <input
             value={whName}
             onChange={(e) => setWhName(e.target.value)}
-            placeholder="이름 (예: 조명 켜기)"
+            placeholder="이름 (예: 조명)"
             className={INPUT_CLS}
           />
           <input
@@ -892,20 +869,20 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
               setWhUrl('');
               void handleConnectManual(nextCfg);
             }}
-            className="h-8 px-3 rounded-lg bg-brand text-white text-xs font-medium hover:opacity-90 disabled:opacity-50"
+            className="btn-primary"
           >
             추가
           </button>
         </div>
         {webhookEps.length > 0 && (
-          <div className="space-y-1.5">
+          <div className="divide-y divide-black/[0.06] dark:divide-white/[0.06] border-t hairline pt-1">
             {webhookEps.map((ep, i) => (
               <div
                 key={`${ep.name}-${i}`}
-                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-base-0 dark:bg-base-900 border border-base-200 dark:border-base-800 text-[11px]"
+                className="flex items-center justify-between gap-2 py-2 text-xs"
               >
-                <span className="truncate text-base-700 dark:text-base-300">
-                  <strong className="font-medium text-base-900 dark:text-base-100">{ep.name}</strong>{' '}
+                <span className="truncate text-base-600 dark:text-base-400">
+                  <span className="font-medium text-base-900 dark:text-base-100">{ep.name}</span>{' '}
                   {ep.url}
                 </span>
                 <button
@@ -918,7 +895,7 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
                   }}
                   className="text-base-400 hover:text-red-500 shrink-0"
                 >
-                  <X size={12} />
+                  <X size={13} />
                 </button>
               </div>
             ))}
@@ -929,6 +906,671 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
     );
   };
 
+  const isPage = variant === 'page';
+
+  const inner = (
+    <div className={isPage ? 'flex flex-col space-y-5' : 'flex flex-col flex-1 min-h-0'}>
+      {/* Header */}
+      <div className={isPage ? 'space-y-4' : 'px-6 pt-5 pb-4 shrink-0'}>
+        {isPage && (
+          <button
+            type="button"
+            onClick={handleClose}
+            className="btn-ghost h-7 -ml-2 px-2 text-xs text-base-500"
+          >
+            <ChevronLeft size={14} strokeWidth={1.75} />
+            <span>플러그인</span>
+          </button>
+        )}
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <PluginBrandIcon pluginId={plugin.id} size={32} />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2.5">
+                <h3 className="text-[15px] font-semibold text-base-950 dark:text-base-0 truncate">
+                  {plugin.name}
+                </h3>
+                <span className="inline-flex items-center gap-1.5 text-xs text-base-500 shrink-0">
+                  <span
+                    className={`size-1.5 rounded-full ${
+                      connected ? 'bg-emerald-500' : 'bg-base-300 dark:bg-white/[0.22]'
+                    }`}
+                  />
+                  <span>{connected ? '연결됨' : '미연결'}</span>
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-base-500 truncate">
+                {plugin.description}
+              </p>
+            </div>
+          </div>
+          {!isPage && (
+            <button
+              type="button"
+              onClick={handleClose}
+              aria-label="상세 창 닫기"
+              className="btn-ghost size-7 p-0"
+            >
+              <X size={16} strokeWidth={1.75} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Tab Bar */}
+      <div
+        className={`flex items-center gap-5 border-b hairline shrink-0 ${
+          isPage ? '' : 'px-6'
+        }`}
+      >
+        {(
+          [
+            { id: 'overview', label: '개요' },
+            { id: 'tools', label: '도구' },
+            { id: 'advanced', label: '고급 설정' },
+          ] as Array<{ id: DetailTab; label: string }>
+        ).map((t) => {
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`relative pb-2.5 text-[13px] transition-colors ${
+                active
+                  ? 'text-base-950 dark:text-base-0 font-medium'
+                  : 'text-base-500 hover:text-base-800 dark:hover:text-base-200'
+              }`}
+            >
+              {t.label}
+              {active && (
+                <span className="absolute inset-x-0 bottom-0 h-[1.5px] bg-base-950 dark:bg-base-0" />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Body */}
+      <div
+        className={
+          isPage
+            ? 'space-y-6 pb-2'
+            : 'flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-5'
+        }
+      >
+        {tab === 'overview' && (
+          <>
+            {hasOAuth ? (
+              <div className="space-y-3">
+                {oauthProviders.includes('google') && (
+                  <details className="text-xs text-base-600 dark:text-base-400 leading-relaxed">
+                    <summary className="cursor-pointer">Google 로그인 문제 해결</summary>
+                    <div className="flex gap-2 items-center my-2">
+                      <span>{brokerStatus?.hasLocalGoogleClient?'개인 데스크톱 클라이언트':brokerStatus?.providers.google?'Google 중계 서버 사용 가능':'중계 서버 설정 확인 필요'}</span>
+                      {accounts.length>0 && <button type="button" className="btn-secondary" disabled={busy} onClick={()=>void handleTest()}>연결 검사</button>}
+                    </div>
+                    <p className="mt-2">403 access_denied가 뜨면 테스트 사용자 등록 여부를 확인하세요. 테스트 모드에서는 7일 뒤 다시 로그인해야 할 수 있습니다. 공용 앱은 운영자가 게시와 검토를 진행해야 합니다.</p>
+                    <p>개인 프로젝트를 쓰려면 고급 설정에서 Google 데스크톱 앱 클라이언트를 저장한 뒤 다시 연결하세요.</p>
+                    <button className="mt-1 underline" onClick={() => openExternal('https://console.cloud.google.com/auth/audience')}>Google 인증 플랫폼 열기</button>
+                  </details>
+                )}
+                {oauthProviders.map((prov) => {
+                  const pMeta = PROVIDER_META[prov];
+                  const provAccounts = accounts.filter((a) => a.provider === prov);
+                  const isLoggingIn = loginBusyProvider === prov;
+                  const available = canLoginWith(prov);
+
+                  return (
+                    <div
+                      key={prov}
+                      className="rounded-lg border hairline divide-y divide-black/[0.06] dark:divide-white/[0.06]"
+                    >
+                      {provAccounts.length === 0 ? (
+                        <div className="flex items-center justify-between gap-3 px-4 py-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <ProviderBadgeIcon provider={prov} size={18} />
+                            <span className="text-[13px] font-medium text-base-900 dark:text-base-100">
+                              {pMeta.name}
+                            </span>
+                          </div>
+                          {isLoggingIn ? (
+                            <button
+                              type="button"
+                              onClick={() => void window.pokat.oauthCancelLogin()}
+                              className="btn-secondary h-7 px-2.5 text-xs"
+                            >
+                              취소
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busy || Boolean(loginBusyProvider)}
+                              onClick={() => void handleOAuthLogin(prov)}
+                              className="btn-primary h-8 px-3.5 text-xs"
+                            >
+                              로그인
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        provAccounts.map((acc) => (
+                          <div
+                            key={acc.accountId}
+                            className="flex items-center justify-between gap-3 px-4 py-3"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              {acc.avatarUrl ? (
+                                <img
+                                  src={acc.avatarUrl}
+                                  alt=""
+                                  className="size-5 rounded-full object-cover shrink-0"
+                                />
+                              ) : (
+                                <ProviderBadgeIcon provider={prov} size={16} />
+                              )}
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-[13px] font-medium text-base-900 dark:text-base-100 truncate">
+                                    {acc.email || acc.displayName}
+                                  </span>
+                                  {acc.isDefault && (
+                                    <span className="text-[11px] text-base-500 shrink-0">
+                                      기본
+                                    </span>
+                                  )}
+                                </div>
+                                {acc.workspaceName && (
+                                  <div className="text-xs text-base-500 truncate">
+                                    {acc.workspaceName}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={busy || Boolean(loginBusyProvider)}
+                                onClick={() => void handleOAuthLogin(prov)}
+                                className="btn-secondary h-7 px-2.5 text-xs"
+                              >
+                                계정 추가
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleDisconnect(acc.accountId)}
+                                className="btn-ghost h-7 px-2 text-xs hover:text-red-600 dark:hover:text-red-400"
+                              >
+                                연결 해제
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+
+                      {isLoggingIn && (
+                        <div className="flex items-center gap-2 px-4 py-2.5 text-xs text-base-500">
+                          <Loader2 size={13} className="animate-spin shrink-0" />
+                          <span>브라우저에서 로그인을 완료해 주세요</span>
+                        </div>
+                      )}
+
+                      {!available && provAccounts.length === 0 && !isLoggingIn && (
+                        <div className="flex items-center justify-between gap-2 px-4 py-2.5 text-xs text-base-500">
+                          <span>
+                            {brokerStatus?.configured && brokerStatus.reachable
+                              ? '서버에 OAuth 앱 키가 등록되지 않았습니다.'
+                              : 'OAuth 서버에 연결할 수 없습니다.'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setTab('advanced')}
+                            className="text-base-700 dark:text-base-300 hover:underline shrink-0"
+                          >
+                            고급 설정
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {plugin.id === 'calendar' && (
+                  <button
+                    type="button"
+                    onClick={() => setTab('advanced')}
+                    className="text-xs text-base-500 hover:text-base-900 dark:hover:text-base-100 inline-flex items-center gap-1"
+                  >
+                    <span>ICS 구독 주소, 알림 설정</span>
+                    <ChevronRight size={12} />
+                  </button>
+                )}
+              </div>
+            ) : (
+              renderNonOAuthSetup()
+            )}
+
+            {connected && (
+              <div className="flex items-center justify-between py-3 border-t hairline text-[13px] text-base-800 dark:text-base-200">
+                <span>백그라운드 동기화</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={plugin.enabled}
+                  onClick={() => void handleToggleEnabled(!plugin.enabled)}
+                  className={`relative inline-flex items-center h-5 w-9 rounded-full transition-colors ${
+                    plugin.enabled ? 'bg-brand' : 'bg-black/[0.15] dark:bg-white/[0.18]'
+                  }`}
+                >
+                  <span
+                    className={`block size-3.5 rounded-full bg-white transition-transform ${
+                      plugin.enabled ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
+
+            {examples.length > 0 && (
+              <div className="space-y-1 pt-1">
+                <h4 className="text-xs font-medium text-base-500 mb-1.5">
+                  이렇게 써보세요
+                </h4>
+                {examples.slice(0, 3).map((ex) => (
+                  <button
+                    key={ex}
+                    type="button"
+                    onClick={() => {
+                      onRunPrompt?.(ex);
+                      handleClose();
+                    }}
+                    className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[13px] text-base-700 dark:text-base-300 hover-fill transition-colors"
+                  >
+                    <MessageSquare size={14} strokeWidth={1.75} className="text-base-400 shrink-0" />
+                    <span className="truncate">{ex}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+
+        {tab === 'tools' && (
+          <div className="space-y-4">
+            <div className="rounded-lg border hairline divide-y divide-black/[0.06] dark:divide-white/[0.06]">
+              {toolItems.map((it) => (
+                <div key={it.name} className="px-4 py-3">
+                  <div className="text-[13px] font-medium text-base-900 dark:text-base-100">
+                    {it.name}
+                  </div>
+                  <p className="mt-0.5 text-xs text-base-500">
+                    {it.desc}
+                  </p>
+                </div>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleTest()}
+                className="btn-secondary text-xs"
+              >
+                연결 테스트
+              </button>
+              {plugin.supportsPolling && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleSyncNow()}
+                  className="btn-secondary text-xs"
+                >
+                  <RefreshCw size={12} className={busy ? 'animate-spin' : ''} />
+                  <span>지금 동기화</span>
+                </button>
+              )}
+            </div>
+            {(plugin.lastStatus || plugin.lastError) && (
+              <p
+                className={`text-xs ${
+                  plugin.lastError
+                    ? 'text-red-600 dark:text-red-400'
+                    : 'text-base-500'
+                }`}
+              >
+                {plugin.lastError ?? plugin.lastStatus}
+              </p>
+            )}
+          </div>
+        )}
+
+        {tab === 'advanced' && (
+          <div className="space-y-4">
+            {plugin.id === 'email' && (
+              <div className="rounded-lg border hairline p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-medium text-base-900 dark:text-base-100">
+                    Gmail 앱 비밀번호 (선택)
+                  </span>
+                  {MAIL_PRESETS.gmail.guideUrl && (
+                    <button
+                      type="button"
+                      onClick={() => openExternal(MAIL_PRESETS.gmail.guideUrl!)}
+                      className="inline-flex items-center gap-1 text-xs text-base-500 hover:text-base-900 dark:hover:text-base-100 hover:underline"
+                    >
+                      <span>{MAIL_PRESETS.gmail.guideLabel}</span>
+                      <ExternalLink size={11} />
+                    </button>
+                  )}
+                </div>
+                <div className="space-y-2">
+                  <input
+                    value={String(cfg.email ?? '')}
+                    onChange={(e) => setCfg((p) => ({ ...p, email: e.target.value }))}
+                    placeholder="Gmail 주소"
+                    className={`${INPUT_CLS} w-full`}
+                  />
+                  {renderSecretInput('appPassword', '앱 비밀번호', '16자리 앱 비밀번호')}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowImapAdv((v) => !v)}
+                  className="inline-flex items-center gap-1 text-xs text-base-500 hover:text-base-900 dark:hover:text-base-100"
+                >
+                  {showImapAdv ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                  <span>IMAP / SMTP 서버 설정</span>
+                </button>
+                {showImapAdv && (
+                  <div className="grid grid-cols-[1fr_76px] gap-2">
+                    <input
+                      value={String(cfg.imapHost ?? '')}
+                      onChange={(e) => setCfg((p) => ({ ...p, imapHost: e.target.value }))}
+                      placeholder="IMAP 서버"
+                      className={INPUT_CLS}
+                    />
+                    <input
+                      type="number"
+                      value={Number(cfg.imapPort ?? 993)}
+                      onChange={(e) => setCfg((p) => ({ ...p, imapPort: Number(e.target.value) }))}
+                      className={INPUT_CLS}
+                    />
+                    <input
+                      value={String(cfg.smtpHost ?? '')}
+                      onChange={(e) => setCfg((p) => ({ ...p, smtpHost: e.target.value }))}
+                      placeholder="SMTP 서버"
+                      className={INPUT_CLS}
+                    />
+                    <input
+                      type="number"
+                      value={Number(cfg.smtpPort ?? 465)}
+                      onChange={(e) => setCfg((p) => ({ ...p, smtpPort: Number(e.target.value) }))}
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                )}
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleConnectManual()}
+                    className="btn-primary"
+                  >
+                    연결하기
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {plugin.id === 'calendar' && (
+              <div className="rounded-lg border hairline p-4 space-y-2.5">
+                <div className="text-[13px] font-medium text-base-900 dark:text-base-100">
+                  ICS 구독 주소 및 알림
+                </div>
+                <input
+                  value={String(cfg.icsUrl ?? '')}
+                  onChange={(e) => setCfg((p) => ({ ...p, icsUrl: e.target.value }))}
+                  placeholder="https://.../basic.ics"
+                  className={`${INPUT_CLS} w-full`}
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs text-base-500">
+                    일정 시작 전 알림 (분)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={120}
+                    value={Number(cfg.remindMinutes ?? 15)}
+                    onChange={(e) =>
+                      setCfg((p) => ({ ...p, remindMinutes: Number(e.target.value) }))
+                    }
+                    className={`${INPUT_CLS} w-20`}
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleConnectManual()}
+                    className="btn-primary"
+                  >
+                    저장하기
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {['discord', 'slack', 'notion', 'github', 'todoist'].includes(plugin.id) && (
+              <div className="rounded-lg border hairline p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-medium text-base-900 dark:text-base-100">
+                    토큰 또는 웹훅 직접 입력
+                  </span>
+                  {guide && (
+                    <button
+                      type="button"
+                      onClick={() => openExternal(guide.url)}
+                      className="inline-flex items-center gap-1 text-xs text-base-500 hover:text-base-900 dark:hover:text-base-100 hover:underline"
+                    >
+                      <span>{guide.label}</span>
+                      <ExternalLink size={11} />
+                    </button>
+                  )}
+                </div>
+                {plugin.id === 'discord' && (
+                  <>
+                    {renderSecretInput('webhookUrl', '웹훅 URL', 'https://discord.com/api/webhooks/...')}
+                    {renderSecretInput('botToken', '봇 토큰 (선택)', '채널 대화 읽기용')}
+                    <input
+                      value={String(cfg.channelId ?? '')}
+                      onChange={(e) => setCfg((p) => ({ ...p, channelId: e.target.value }))}
+                      placeholder="채널 ID (봇 사용 시)"
+                      className={`${INPUT_CLS} w-full`}
+                    />
+                  </>
+                )}
+                {plugin.id === 'slack' && (
+                  <>
+                    {renderSecretInput('webhookUrl', '웹훅 URL', 'https://hooks.slack.com/services/...')}
+                    {renderSecretInput('botToken', '봇 토큰', 'xoxb-...')}
+                  </>
+                )}
+                {plugin.id === 'notion' &&
+                  renderSecretInput('apiToken', 'Integration 토큰', 'ntn_...')}
+                {plugin.id === 'github' && (
+                  <>
+                    {renderSecretInput('token', '개인 액세스 토큰 (PAT)', 'ghp_...')}
+                    <input
+                      value={String(cfg.defaultRepo ?? '')}
+                      onChange={(e) => setCfg((p) => ({ ...p, defaultRepo: e.target.value }))}
+                      placeholder="기본 저장소 (owner/repo)"
+                      className={`${INPUT_CLS} w-full`}
+                    />
+                  </>
+                )}
+                {plugin.id === 'todoist' &&
+                  renderSecretInput('apiToken', 'Todoist API 토큰', '토큰 붙여넣기')}
+
+                {['slack', 'notion', 'todoist'].includes(plugin.id) && (
+                  <div className="space-y-1.5">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleLoadOptions()}
+                      className="text-xs text-base-600 dark:text-base-400 hover:text-base-900 dark:hover:text-base-100 hover:underline"
+                    >
+                      {plugin.id === 'slack'
+                        ? '채널 목록 불러오기'
+                        : plugin.id === 'notion'
+                          ? '데이터베이스 목록 불러오기'
+                          : '프로젝트 목록 불러오기'}
+                    </button>
+                    {options.length > 0 && (
+                      <div className="relative">
+                        <select
+                          value={String(
+                            plugin.id === 'slack'
+                              ? cfg.channelId ?? ''
+                              : plugin.id === 'notion'
+                                ? cfg.defaultDatabaseId ?? ''
+                                : cfg.projectId ?? '',
+                          )}
+                          onChange={(e) => {
+                            const key =
+                              plugin.id === 'slack'
+                                ? 'channelId'
+                                : plugin.id === 'notion'
+                                  ? 'defaultDatabaseId'
+                                  : 'projectId';
+                            setCfg((p) => ({ ...p, [key]: e.target.value }));
+                          }}
+                          className={`${INPUT_CLS} w-full appearance-none pr-8`}
+                        >
+                          <option value="">항목 선택</option>
+                          {options.map((o) => (
+                            <option key={o.id} value={o.id}>
+                              {o.label}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown size={13} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-base-400" />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleConnectManual()}
+                    className="btn-primary"
+                  >
+                    연결하기
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {hasOAuth && (
+              <div className="rounded-lg border hairline p-4 space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowOAuthAdv((v) => !v)}
+                  className="w-full flex items-center justify-between text-[13px] font-medium text-base-900 dark:text-base-100"
+                >
+                  <span>OAuth 중계 서버</span>
+                  {showOAuthAdv ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                </button>
+                {showOAuthAdv && (
+                  <div className="space-y-2 pt-1">
+                    <input
+                      value={brokerUrlInput}
+                      onChange={(e) => setBrokerUrlInput(e.target.value)}
+                      placeholder="https://pokat-oauth-broker.yourname.workers.dev"
+                      className={`${INPUT_CLS} w-full`}
+                    />
+                    {oauthProviders.includes('google') && (
+                      <>
+                        <div className="pt-1 text-xs text-base-500">
+                          Google 데스크톱 앱 클라이언트
+                          <label className="ml-2 underline cursor-pointer">JSON 불러오기
+                            <input className="sr-only" type="file" accept=".json,application/json" onChange={async ev=>{
+                              const file=ev.target.files?.[0];
+                              ev.target.value='';
+                              if(!file)return;
+                              try {
+                                if(file.size>65536) throw Error();
+                                const {installed}=JSON.parse(await file.text());
+                                if(typeof installed?.client_id!=='string' || !installed.client_id.endsWith('.apps.googleusercontent.com') ||
+                                  typeof installed.client_secret!=='string' || !installed.client_secret) throw Error();
+                                setLocalGClientId(installed.client_id);
+                                setLocalGClientSecret(installed.client_secret);
+                                setFeedback({ok:true,text:'불러왔습니다. 저장 후 Google 계정을 다시 연결하세요.'});
+                              } catch {setFeedback({ok:false,text:'Google Cloud에서 받은 데스크톱 앱용 JSON 파일을 선택하세요.'})}
+                            }}/>
+                          </label>
+                        </div>
+                        <div className="text-xs leading-relaxed text-base-600 dark:text-base-400">
+                          {brokerStatus?.hasLocalGoogleClient ? '새 Google 로그인은 개인 클라이언트를 사용합니다.' : '현재 공용 서버를 사용합니다. 개인 클라이언트를 저장하면 다음 로그인부터 적용됩니다.'}
+                          {' '}기존 계정은 다시 연결해야 변경됩니다.
+                          {brokerStatus?.hasLocalGoogleClient && <button type="button" disabled={busy} className="ml-2 underline" onClick={() => void handleSaveOAuthServer(true)}>개인 키 삭제 및 서버로 전환</button>}
+                        </div>
+                        <input
+                          value={localGClientId}
+                          onChange={(e) => setLocalGClientId(e.target.value)}
+                          placeholder={
+                            brokerStatus?.hasLocalGoogleClient
+                              ? '저장됨 (변경 시 새 ID 입력)'
+                              : 'Google Client ID'
+                          }
+                          className={`${INPUT_CLS} w-full`}
+                        />
+                        <input
+                          type="password"
+                          value={localGClientSecret}
+                          onChange={(e) => setLocalGClientSecret(e.target.value)}
+                          placeholder="Google Client Secret (선택)"
+                          className={`${INPUT_CLS} w-full`}
+                        />
+                      </>
+                    )}
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleSaveOAuthServer()}
+                        className="btn-primary h-7 px-3 text-xs"
+                      >
+                        저장
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {feedback && !feedback.ok && (
+          <p className="text-xs text-red-600 dark:text-red-400">
+            {feedback.text}
+          </p>
+        )}
+        {feedback && feedback.ok && (
+          <p className="text-xs text-base-500">
+            {feedback.text}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+
+  if (isPage) {
+    return <div className="anim-tab">{inner}</div>;
+  }
+
   return (
     <div
       role="dialog"
@@ -937,631 +1579,10 @@ export const PluginDetailModal: React.FC<PluginDetailModalProps> = ({
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) handleClose();
       }}
-      className="anim-backdrop fixed inset-0 z-[60] bg-black/45 dark:bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-4"
+      className="anim-backdrop fixed inset-0 z-[60] bg-black/40 dark:bg-black/60 flex items-center justify-center p-4"
     >
-      <div className="anim-modal w-[min(560px,calc(100vw-32px))] max-h-[min(640px,calc(100vh-48px))] rounded-2xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-900 shadow-2xl flex flex-col overflow-hidden">
-        {/* Header */}
-        <div className="px-6 pt-5 pb-4 shrink-0">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="size-11 rounded-xl bg-base-50/80 dark:bg-white/[0.04] ring-1 ring-black/[0.05] dark:ring-white/[0.07] flex items-center justify-center shrink-0 overflow-hidden">
-                <PluginBrandIcon pluginId={plugin.id} size={36} />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <h3 className="text-base font-semibold text-base-950 dark:text-base-0 truncate">
-                    {plugin.name}
-                  </h3>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0 ${
-                      connected
-                        ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
-                        : 'bg-base-100 dark:bg-base-800 text-base-500 dark:text-base-400'
-                    }`}
-                  >
-                    {connected ? '연결됨' : '미연결'}
-                  </span>
-                </div>
-                <p className="mt-0.5 text-xs text-base-500 dark:text-base-400 truncate">
-                  {plugin.description}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleClose}
-              aria-label="상세 창 닫기"
-              className="size-7 rounded-lg flex items-center justify-center text-base-500 hover:bg-base-100 dark:hover:bg-base-850 hover:text-base-900 dark:hover:text-base-100 shrink-0"
-            >
-              <X size={16} />
-            </button>
-          </div>
-
-          {examples.length > 0 && (
-            <div className="mt-4 space-y-1">
-              {examples.map((ex) => (
-                <button
-                  key={ex}
-                  type="button"
-                  onClick={() => {
-                    onRunPrompt?.(ex);
-                    handleClose();
-                  }}
-                  className="w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2 text-left text-xs text-base-600 dark:text-base-300 hover:bg-base-100/80 dark:hover:bg-base-850 transition-colors"
-                >
-                  <ChevronRight size={13} className="text-base-400 shrink-0" />
-                  <span className="truncate">{ex}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Tab Bar */}
-        <div className="px-6 flex items-center gap-5 border-b border-base-100 dark:border-base-800 shrink-0">
-          {(
-            [
-              { id: 'overview', label: '개요' },
-              { id: 'tools', label: '도구' },
-              { id: 'advanced', label: '고급 설정' },
-            ] as Array<{ id: DetailTab; label: string }>
-          ).map((t) => {
-            const active = tab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id)}
-                className={`relative pb-2.5 text-xs font-medium transition-colors ${
-                  active
-                    ? 'text-base-950 dark:text-base-0'
-                    : 'text-base-500 dark:text-base-400 hover:text-base-800 dark:hover:text-base-200'
-                }`}
-              >
-                {t.label}
-                {active && (
-                  <span className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-base-950 dark:bg-base-0" />
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 space-y-4">
-          {tab === 'overview' && (
-            <>
-              {hasOAuth ? (
-                <div className="space-y-3">
-                  {oauthProviders.map((prov, idx) => {
-                    const pMeta = PROVIDER_META[prov];
-                    const provAccounts = accounts.filter((a) => a.provider === prov);
-                    const isLoggingIn = loginBusyProvider === prov;
-                    const available = canLoginWith(prov);
-                    const isSecondary = idx > 0;
-
-                    return (
-                      <div
-                        key={prov}
-                        className={`rounded-xl border p-4 space-y-3 ${
-                          isSecondary
-                            ? 'border-base-200/80 dark:border-base-800/80 bg-base-0 dark:bg-base-900'
-                            : 'border-base-200 dark:border-base-800 bg-base-50/60 dark:bg-base-950/60'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="flex items-start gap-2.5 min-w-0">
-                            <div className="mt-0.5 shrink-0">
-                              <ProviderBadgeIcon provider={prov} size={18} />
-                            </div>
-                            <div className="min-w-0">
-                              <div className="text-xs font-semibold text-base-900 dark:text-base-100">
-                                {pMeta.name}
-                              </div>
-                              <p className="mt-0.5 text-[11px] leading-relaxed text-base-500 dark:text-base-400">
-                                {pMeta.summary}
-                              </p>
-                            </div>
-                          </div>
-
-                          {provAccounts.length === 0 && !isLoggingIn && (
-                            <button
-                              type="button"
-                              disabled={busy || Boolean(loginBusyProvider)}
-                              onClick={() => void handleOAuthLogin(prov)}
-                              className={`h-8 px-4 rounded-lg text-xs font-medium shrink-0 transition-opacity disabled:opacity-50 ${
-                                isSecondary
-                                  ? 'border border-base-300 dark:border-base-700 bg-base-0 dark:bg-base-850 text-base-800 dark:text-base-100 hover:bg-base-100 dark:hover:bg-base-800'
-                                  : 'bg-brand text-white hover:opacity-90'
-                              }`}
-                            >
-                              로그인
-                            </button>
-                          )}
-
-                          {isLoggingIn && (
-                            <button
-                              type="button"
-                              onClick={() => void window.pokat.oauthCancelLogin()}
-                              className="h-8 px-3 rounded-lg border border-base-300 dark:border-base-700 text-xs text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-850 shrink-0"
-                            >
-                              취소
-                            </button>
-                          )}
-                        </div>
-
-                        {isLoggingIn && (
-                          <div className="flex items-center gap-2 text-[11px] text-brand">
-                            <Loader2 size={13} className="animate-spin shrink-0" />
-                            <span>브라우저에서 계정을 선택하고 권한을 허용해 주세요…</span>
-                          </div>
-                        )}
-
-                        {!available && provAccounts.length === 0 && !isLoggingIn && (
-                          <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-500/8 border border-amber-500/20 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
-                            <span>
-                              {brokerStatus?.configured && brokerStatus.reachable
-                                ? '이 서비스의 OAuth 앱 키가 서버에 아직 등록되지 않았습니다.'
-                                : 'OAuth 서버 연결 대기 중입니다.'}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setTab('advanced')}
-                              className="font-medium underline shrink-0"
-                            >
-                              고급 설정
-                            </button>
-                          </div>
-                        )}
-
-                        {provAccounts.length > 0 && (
-                          <div className="space-y-2 pt-1">
-                            {provAccounts.map((acc) => {
-                              const initial = (acc.displayName || acc.email || prov)
-                                .charAt(0)
-                                .toUpperCase();
-                              return (
-                                <div
-                                  key={acc.accountId}
-                                  className="flex items-center justify-between gap-3 rounded-lg bg-base-0 dark:bg-base-900 border border-base-200 dark:border-base-800 px-3 py-2"
-                                >
-                                  <div className="flex items-center gap-2.5 min-w-0">
-                                    <span className="size-7 rounded-full bg-brand/15 text-brand text-xs font-semibold flex items-center justify-center shrink-0">
-                                      {initial}
-                                    </span>
-                                    <div className="min-w-0">
-                                      <div className="flex items-center gap-1.5">
-                                        <span className="size-1.5 rounded-full bg-emerald-500 shrink-0" />
-                                        <span className="text-xs font-medium text-base-900 dark:text-base-100 truncate">
-                                          {acc.email || acc.displayName}
-                                        </span>
-                                      </div>
-                                      {acc.workspaceName && (
-                                        <div className="text-[10px] text-base-500 dark:text-base-400 truncate">
-                                          {acc.workspaceName}
-                                        </div>
-                                      )}
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center gap-1.5 shrink-0">
-                                    <button
-                                      type="button"
-                                      disabled={busy || Boolean(loginBusyProvider)}
-                                      onClick={() => void handleOAuthLogin(prov)}
-                                      className="h-7 px-2.5 rounded-md border border-base-200 dark:border-base-700 text-[11px] text-base-700 dark:text-base-300 hover:bg-base-100 dark:hover:bg-base-850"
-                                    >
-                                      계정 추가
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={busy}
-                                      onClick={() => void handleDisconnect(acc.accountId)}
-                                      className="h-7 px-2 rounded-md text-[11px] text-base-500 hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400 inline-flex items-center gap-1"
-                                    >
-                                      <LogOut size={11} />
-                                      <span>해제</span>
-                                    </button>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-
-                  {plugin.id === 'calendar' && (
-                    <button
-                      type="button"
-                      onClick={() => setTab('advanced')}
-                      className="text-[11px] text-base-500 dark:text-base-400 hover:text-base-900 dark:hover:text-base-100 inline-flex items-center gap-1"
-                    >
-                      <span>ICS 구독 주소, 로컬 캘린더 설정</span>
-                      <ChevronRight size={12} />
-                    </button>
-                  )}
-                </div>
-              ) : (
-                renderNonOAuthSetup()
-              )}
-
-              {connected && (
-                <div className="flex items-center justify-between pt-1 text-xs text-base-600 dark:text-base-400">
-                  <span>백그라운드에서 이 플러그인 사용</span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={plugin.enabled}
-                    onClick={() => void handleToggleEnabled(!plugin.enabled)}
-                    className={`relative inline-flex items-center h-4 w-7 rounded-full transition-colors ${
-                      plugin.enabled ? 'bg-brand' : 'bg-base-300 dark:bg-white/[0.18]'
-                    }`}
-                  >
-                    <span
-                      className={`block size-3 rounded-full bg-white shadow-xs transition-transform ${
-                        plugin.enabled ? 'translate-x-[14px]' : 'translate-x-[2px]'
-                      }`}
-                    />
-                  </button>
-                </div>
-              )}
-            </>
-          )}
-
-          {tab === 'tools' && (
-            <div className="space-y-4">
-              <div className="divide-y divide-base-100 dark:divide-base-800 border border-base-200 dark:border-base-800 rounded-xl overflow-hidden">
-                {toolItems.map((it) => (
-                  <div key={it.name} className="px-4 py-3 bg-base-0 dark:bg-base-900">
-                    <div className="text-xs font-medium text-base-900 dark:text-base-100">
-                      {it.name}
-                    </div>
-                    <p className="mt-0.5 text-[11px] text-base-500 dark:text-base-400">
-                      {it.desc}
-                    </p>
-                  </div>
-                ))}
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleTest()}
-                  className="h-8 px-3.5 rounded-lg border border-base-200 dark:border-base-700 text-xs font-medium text-base-800 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-850 disabled:opacity-50"
-                >
-                  연결 테스트
-                </button>
-                {plugin.supportsPolling && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleSyncNow()}
-                    className="h-8 px-3.5 rounded-lg border border-base-200 dark:border-base-700 text-xs font-medium text-base-800 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-850 inline-flex items-center gap-1.5 disabled:opacity-50"
-                  >
-                    <RefreshCw size={12} className={busy ? 'animate-spin' : ''} />
-                    <span>지금 동기화</span>
-                  </button>
-                )}
-              </div>
-              {(plugin.lastStatus || plugin.lastError) && (
-                <p
-                  className={`text-[11px] ${
-                    plugin.lastError
-                      ? 'text-red-600 dark:text-red-400'
-                      : 'text-base-500 dark:text-base-400'
-                  }`}
-                >
-                  {plugin.lastError ?? plugin.lastStatus}
-                </p>
-              )}
-            </div>
-          )}
-
-          {tab === 'advanced' && (
-            <div className="space-y-4">
-              {plugin.id === 'email' && (
-                <div className="rounded-xl border border-base-200 dark:border-base-800 p-4 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-base-900 dark:text-base-100">
-                      Gmail 앱 비밀번호로 연결 (선택)
-                    </span>
-                    {MAIL_PRESETS.gmail.guideUrl && (
-                      <button
-                        type="button"
-                        onClick={() => openExternal(MAIL_PRESETS.gmail.guideUrl!)}
-                        className="inline-flex items-center gap-1 text-[11px] text-brand hover:underline"
-                      >
-                        <span>{MAIL_PRESETS.gmail.guideLabel}</span>
-                        <ExternalLink size={11} />
-                      </button>
-                    )}
-                  </div>
-                  <div className="space-y-2">
-                    <input
-                      value={String(cfg.email ?? '')}
-                      onChange={(e) => setCfg((p) => ({ ...p, email: e.target.value }))}
-                      placeholder="Gmail 주소"
-                      className={`${INPUT_CLS} w-full`}
-                    />
-                    {renderSecretInput('appPassword', '앱 비밀번호', '16자리 앱 비밀번호')}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowImapAdv((v) => !v)}
-                    className="inline-flex items-center gap-1 text-[11px] text-base-500 hover:text-base-800 dark:hover:text-base-200"
-                  >
-                    {showImapAdv ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                    <span>IMAP / SMTP 서버 설정</span>
-                  </button>
-                  {showImapAdv && (
-                    <div className="grid grid-cols-[1fr_76px] gap-2">
-                      <input
-                        value={String(cfg.imapHost ?? '')}
-                        onChange={(e) => setCfg((p) => ({ ...p, imapHost: e.target.value }))}
-                        placeholder="IMAP 서버"
-                        className={INPUT_CLS}
-                      />
-                      <input
-                        type="number"
-                        value={Number(cfg.imapPort ?? 993)}
-                        onChange={(e) => setCfg((p) => ({ ...p, imapPort: Number(e.target.value) }))}
-                        className={INPUT_CLS}
-                      />
-                      <input
-                        value={String(cfg.smtpHost ?? '')}
-                        onChange={(e) => setCfg((p) => ({ ...p, smtpHost: e.target.value }))}
-                        placeholder="SMTP 서버"
-                        className={INPUT_CLS}
-                      />
-                      <input
-                        type="number"
-                        value={Number(cfg.smtpPort ?? 465)}
-                        onChange={(e) => setCfg((p) => ({ ...p, smtpPort: Number(e.target.value) }))}
-                        className={INPUT_CLS}
-                      />
-                    </div>
-                  )}
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleConnectManual()}
-                      className="h-8 px-3.5 rounded-lg bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-950 text-xs font-medium hover:opacity-90 disabled:opacity-50"
-                    >
-                      연결하기
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {plugin.id === 'calendar' && (
-                <div className="rounded-xl border border-base-200 dark:border-base-800 p-4 space-y-2.5">
-                  <div className="text-xs font-medium text-base-900 dark:text-base-100">
-                    ICS 구독 주소 및 알림
-                  </div>
-                  <input
-                    value={String(cfg.icsUrl ?? '')}
-                    onChange={(e) => setCfg((p) => ({ ...p, icsUrl: e.target.value }))}
-                    placeholder="https://.../basic.ics"
-                    className={`${INPUT_CLS} w-full`}
-                  />
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-[11px] text-base-600 dark:text-base-400">
-                      일정 시작 전 알림 (분)
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={120}
-                      value={Number(cfg.remindMinutes ?? 15)}
-                      onChange={(e) =>
-                        setCfg((p) => ({ ...p, remindMinutes: Number(e.target.value) }))
-                      }
-                      className={`${INPUT_CLS} w-20`}
-                    />
-                  </div>
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleConnectManual()}
-                      className="h-8 px-3.5 rounded-lg bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-950 text-xs font-medium hover:opacity-90 disabled:opacity-50"
-                    >
-                      저장하기
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {['discord', 'slack', 'notion', 'github', 'todoist'].includes(plugin.id) && (
-                <div className="rounded-xl border border-base-200 dark:border-base-800 p-4 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-base-900 dark:text-base-100">
-                      토큰 또는 웹훅 직접 입력
-                    </span>
-                    {guide && (
-                      <button
-                        type="button"
-                        onClick={() => openExternal(guide.url)}
-                        className="inline-flex items-center gap-1 text-[11px] text-brand hover:underline"
-                      >
-                        <span>{guide.label}</span>
-                        <ExternalLink size={11} />
-                      </button>
-                    )}
-                  </div>
-                  {plugin.id === 'discord' && (
-                    <>
-                      {renderSecretInput('webhookUrl', '웹훅 URL', 'https://discord.com/api/webhooks/...')}
-                      {renderSecretInput('botToken', '봇 토큰 (선택)', '채널 대화 읽기용')}
-                      <input
-                        value={String(cfg.channelId ?? '')}
-                        onChange={(e) => setCfg((p) => ({ ...p, channelId: e.target.value }))}
-                        placeholder="채널 ID (봇 사용 시)"
-                        className={`${INPUT_CLS} w-full`}
-                      />
-                    </>
-                  )}
-                  {plugin.id === 'slack' && (
-                    <>
-                      {renderSecretInput('webhookUrl', '웹훅 URL', 'https://hooks.slack.com/services/...')}
-                      {renderSecretInput('botToken', '봇 토큰', 'xoxb-...')}
-                    </>
-                  )}
-                  {plugin.id === 'notion' &&
-                    renderSecretInput('apiToken', 'Integration 토큰', 'ntn_...')}
-                  {plugin.id === 'github' && (
-                    <>
-                      {renderSecretInput('token', '개인 액세스 토큰 (PAT)', 'ghp_...')}
-                      <input
-                        value={String(cfg.defaultRepo ?? '')}
-                        onChange={(e) => setCfg((p) => ({ ...p, defaultRepo: e.target.value }))}
-                        placeholder="기본 저장소 (owner/repo)"
-                        className={`${INPUT_CLS} w-full`}
-                      />
-                    </>
-                  )}
-                  {plugin.id === 'todoist' &&
-                    renderSecretInput('apiToken', 'Todoist API 토큰', '토큰 붙여넣기')}
-
-                  {['slack', 'notion', 'todoist'].includes(plugin.id) && (
-                    <div className="space-y-1.5">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleLoadOptions()}
-                        className="text-[11px] text-brand hover:underline"
-                      >
-                        {plugin.id === 'slack'
-                          ? '채널 목록 불러오기'
-                          : plugin.id === 'notion'
-                            ? '데이터베이스 목록 불러오기'
-                            : '프로젝트 목록 불러오기'}
-                      </button>
-                      {options.length > 0 && (
-                        <div className="relative">
-                          <select
-                            value={String(
-                              plugin.id === 'slack'
-                                ? cfg.channelId ?? ''
-                                : plugin.id === 'notion'
-                                  ? cfg.defaultDatabaseId ?? ''
-                                  : cfg.projectId ?? '',
-                            )}
-                            onChange={(e) => {
-                              const key =
-                                plugin.id === 'slack'
-                                  ? 'channelId'
-                                  : plugin.id === 'notion'
-                                    ? 'defaultDatabaseId'
-                                    : 'projectId';
-                              setCfg((p) => ({ ...p, [key]: e.target.value }));
-                            }}
-                            className={`${INPUT_CLS} w-full appearance-none pr-8`}
-                          >
-                            <option value="">항목 선택</option>
-                            {options.map((o) => (
-                              <option key={o.id} value={o.id}>
-                                {o.label}
-                              </option>
-                            ))}
-                          </select>
-                          <ChevronDown size={13} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-base-400" />
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleConnectManual()}
-                      className="h-8 px-3.5 rounded-lg bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-950 text-xs font-medium hover:opacity-90 disabled:opacity-50"
-                    >
-                      연결하기
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {hasOAuth && (
-                <div className="rounded-xl border border-base-200 dark:border-base-800 p-4 space-y-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setShowOAuthAdv((v) => !v)}
-                    className="w-full flex items-center justify-between text-xs font-medium text-base-900 dark:text-base-100"
-                  >
-                    <span>OAuth 중계 서버 설정</span>
-                    {showOAuthAdv ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                  </button>
-                  {showOAuthAdv && (
-                    <div className="space-y-2 pt-1">
-                      <input
-                        value={brokerUrlInput}
-                        onChange={(e) => setBrokerUrlInput(e.target.value)}
-                        placeholder="https://pokat-oauth-broker.yourname.workers.dev"
-                        className={`${INPUT_CLS} w-full`}
-                      />
-                      {oauthProviders.includes('google') && (
-                        <>
-                          <div className="pt-1 text-[10px] text-base-500 dark:text-base-400">
-                            또는 자체 Google Desktop OAuth Client ID 직접 등록 (선택)
-                          </div>
-                          <input
-                            value={localGClientId}
-                            onChange={(e) => setLocalGClientId(e.target.value)}
-                            placeholder={
-                              brokerStatus?.hasLocalGoogleClient
-                                ? '저장됨 (변경 시 새 ID 입력)'
-                                : 'Google Client ID'
-                            }
-                            className={`${INPUT_CLS} w-full`}
-                          />
-                          <input
-                            type="password"
-                            value={localGClientSecret}
-                            onChange={(e) => setLocalGClientSecret(e.target.value)}
-                            placeholder="Google Client Secret (선택)"
-                            className={`${INPUT_CLS} w-full`}
-                          />
-                        </>
-                      )}
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleSaveOAuthServer()}
-                          className="h-7 px-3 rounded-lg bg-brand text-white text-[11px] font-medium hover:opacity-90 disabled:opacity-50"
-                        >
-                          서버 설정 저장
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {feedback && (
-            <div
-              className={`flex items-start gap-2 rounded-xl px-3 py-2 text-xs ${
-                feedback.ok
-                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-red-500/10 text-red-700 dark:text-red-300'
-              }`}
-            >
-              {feedback.ok ? (
-                <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-              ) : (
-                <XCircle size={14} className="mt-0.5 shrink-0" />
-              )}
-              <span>{feedback.text}</span>
-            </div>
-          )}
-        </div>
+      <div className="anim-modal surface-raised w-[min(560px,calc(100vw-32px))] max-h-[min(640px,calc(100vh-48px))] rounded-xl flex flex-col overflow-hidden">
+        {inner}
       </div>
     </div>
   );

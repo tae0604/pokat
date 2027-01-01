@@ -331,6 +331,27 @@ export const POKAT_TOOLS: ToolSchema[] = [
     },
   },
   {
+    name: 'act_on_control',
+    description: 'inspect_ui에서 확인한 정확한 창 제목, 이름, 종류로 버튼을 누르거나 탭/목록 선택, 체크 상태를 변경합니다. 좌표 불필요. invoked면 결과를 별도로 확인하세요.',
+    group: 'computer',
+    mutating: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        windowTitle: { type: 'string' }, label: { type: 'string' },
+        kind: { type: 'string', enum: ['Button','Hyperlink','MenuItem','TabItem','RadioButton','ListItem','CheckBox'] },
+        checked: { type: 'boolean', description: 'CheckBox에만 필수' },
+      },
+      required: ['windowTitle','label','kind'],
+    },
+  },
+  {
+    name: 'wait_for_window',
+    description: '앱 실행 후 제목에 검색어가 포함된 창이 하나 나타날 때까지 최대 10초 기다리고 정확한 제목을 확인합니다.',
+    group: 'computer', mutating: false,
+    parameters: {type:'object',properties:{titleContains:{type:'string'}},required:['titleContains']},
+  },
+  {
     name: 'inspect_ui',
     description:
       'Windows UI Automation으로 활성 창(또는 지정 창) 안의 버튼, 링크, 입력창, 탭과 정확한 0~1000 중심 좌표(x, y), 광고 여부(isAd)를 직접 읽습니다. 브라우저/앱 클릭 전 추측하지 말고 먼저 호출하세요.',

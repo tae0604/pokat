@@ -216,6 +216,7 @@ export function installTauriBridge(): void {
     focusWindow: (titleContains) => invoke('focus_window_cmd', { titleContains }),
     closeWindow: (titleContains) => invoke('close_window_cmd', { titleContains }),
     openApp: (target, args) => invoke<string>('open_app_cmd', { target, args: args ?? null }),
+    actOnControl: (opts) => invoke('act_on_control', opts),
     inspectUi: (opts) =>
       invoke('inspect_ui_cmd', {
         windowTitle: opts?.windowTitle ?? null,

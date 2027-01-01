@@ -64,10 +64,10 @@ export const PluginBrandIcon: React.FC<PluginBrandIconProps> = ({
     return (
       <span
         style={{ width: size, height: size }}
-        className={`inline-flex items-center justify-center rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 shrink-0 ${className}`}
+        className={`inline-flex items-center justify-center rounded-lg bg-black/[0.04] dark:bg-white/[0.06] text-base-700 dark:text-base-200 shrink-0 ${className}`}
         aria-hidden="true"
       >
-        <Mail size={iconSize} />
+        <Mail size={iconSize} strokeWidth={1.75} />
       </span>
     );
   }
@@ -75,20 +75,20 @@ export const PluginBrandIcon: React.FC<PluginBrandIconProps> = ({
     return (
       <span
         style={{ width: size, height: size }}
-        className={`inline-flex items-center justify-center rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400 shrink-0 ${className}`}
+        className={`inline-flex items-center justify-center rounded-lg bg-black/[0.04] dark:bg-white/[0.06] text-base-700 dark:text-base-200 shrink-0 ${className}`}
         aria-hidden="true"
       >
-        <CloudSun size={iconSize} />
+        <CloudSun size={iconSize} strokeWidth={1.75} />
       </span>
     );
   }
   return (
     <span
       style={{ width: size, height: size }}
-      className={`inline-flex items-center justify-center rounded-lg bg-slate-500/12 text-slate-600 dark:text-slate-300 shrink-0 ${className}`}
+      className={`inline-flex items-center justify-center rounded-lg bg-black/[0.04] dark:bg-white/[0.06] text-base-700 dark:text-base-200 shrink-0 ${className}`}
       aria-hidden="true"
     >
-      <Webhook size={iconSize} />
+      <Webhook size={iconSize} strokeWidth={1.75} />
     </span>
   );
 };

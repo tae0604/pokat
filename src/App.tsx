@@ -1,3 +1,8 @@
+import {useProjects} from './agent/useProjects';
+import {ProjectSpace} from './components/ProjectSpace';
+import {nextStep} from './agent/projects';
+import { TaskDesk } from './components/TaskDesk';
+import { loadJobs, saveJobs, quickAnswer, quickKind, type Job } from './agent/desk';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_SETTINGS,
@@ -205,6 +210,17 @@ export const App: React.FC = () => {
   const [routines, setRoutines] = useState<PokatRoutine[]>([]);
   const [activity, setActivity] = useState<DotActivityItem[]>([]);
   const [clipboardItems, setClipboardItems] = useState<ClipboardHistoryItem[]>([]);
+  const [jobs,setJobs] = useState<Job[]>(loadJobs);
+  const [deskDraft,setDeskDraft] = useState('');
+  const [deskOpen,setDeskOpen] = useState(false);
+  const [deskPaused,setDeskPaused] = useState(false);
+  const [deskSaved,setDeskSaved] = useState(true);
+  const turnLock = useRef(false);
+  const [turnActive,setTurnActive] = useState(false);
+  useEffect(()=>{ setDeskSaved(saveJobs(jobs)); },[jobs]);
+  const editJob = useCallback((id:string | undefined, patch:Partial<Job>)=>{
+    if(id) setJobs(prev=>prev.map(j=>j.id===id?{...j,...patch}:j));
+  },[]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
   const [hubOpen, setHubOpen] = useState(false);
@@ -254,19 +270,25 @@ export const App: React.FC = () => {
   actionItemsRef.current = actionItems;
 
   const mainThread = threads.find((t) => t.id === MAIN_THREAD_ID) ?? threads[0] ?? createMainThread();
-  const isAgentBusy =
+  const isAgentBusy = turnActive ||
     status.state === 'loading_model' ||
     status.state === 'thinking' ||
     status.state === 'working' ||
     status.state === 'approval';
   const isAgentBusyRef = useRef(false);
-  isAgentBusyRef.current = isAgentBusy;
+  isAgentBusyRef.current = isAgentBusy || turnLock.current;
+  const work=useProjects({enabled:bootReady&&!onboardingOpen&&!settingsOpen&&!isAgentBusy&&!deskPaused,settings:settingsRef,lock:turnLock,abort:abortRef,setBusy:setTurnActive,status:setStatus,computer:mainThread.enableComputerUse,terminal:mainThread.enableTerminal,web:mainThread.enableWebSearch!==false,paused:Boolean(settings.dotPaused)});
+  const openWork=()=>{setDeskOpen(false);work.show(work.running && work.running!=='plan'?work.running:work.selected)};
+
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme);
     document.documentElement.classList.toggle('dark', settings.theme === 'dark');
   }, [settings.theme]);
 
+  useEffect(()=>{
+    document.documentElement.dataset.mascot=settings.mascotColor||'white';
+  },[settings.mascotColor]);
   const refreshLocalEngine = useCallback(async () => {
     try {
       const st = await window.pokat.localEngineGetStatus();
@@ -376,16 +398,24 @@ export const App: React.FC = () => {
         enableComputerUse?: boolean;
         source?: 'user' | 'schedule' | 'proactive';
         sourceLabel?: string;
+        jobId?: string;
         routineId?: string;
         replyTo?: { id: string; role: 'user' | 'assistant'; excerpt: string } | null;
       },
     ) => {
+      if(turnLock.current) return;
+      turnLock.current=true;
+      isAgentBusyRef.current=true;
+      setTurnActive(true);
+      const jobId=overrides?.jobId;
+      editJob(jobId,{state:'running'});
+      setStatus({state:'working',text:'작업 준비 중'});
       const current =
         threadsRef.current.find((t) => t.id === MAIN_THREAD_ID) ??
         threadsRef.current[0] ??
         createMainThread();
-      const useTerminal = overrides?.enableTerminal ?? current.enableTerminal;
-      const useComputerUse = overrides?.enableComputerUse ?? current.enableComputerUse;
+      const useTerminal = current.enableTerminal && overrides?.enableTerminal !== false;
+      const useComputerUse = current.enableComputerUse && overrides?.enableComputerUse !== false;
       const useWebSearch = current.enableWebSearch !== false;
       const turnStartedAt = Date.now();
 
@@ -414,18 +444,28 @@ export const App: React.FC = () => {
       abortRef.current = false;
 
       try {
-        const result = await runAgentTurn({
+        const isolated=Boolean(jobId || overrides?.source==='proactive' || overrides?.source==='schedule');
+        const mergeTurn=(msgs:ChatMessage[])=>isolated?[...current.messages,...msgs]:msgs;
+        const quick = !attachScreen && !overrides?.replyTo ? quickKind(text) : null;
+        const result = quick ? await (async () => {
+          setStatus({state:'working',text:quick+' 확인 중'});
+          const answer=await quickAnswer(quick,useComputerUse,useTerminal,()=>abortRef.current);
+          const messages=[...baseMessages,answer];
+          if(!abortRef.current) persistThreads([{...nextThread,messages,updatedAt:Date.now()}],true);
+          setStatus({state:'idle',text:'대기 중'});
+          return {messages,autoApproveSession:false};
+        })() : await runAgentTurn({
           threadId: MAIN_THREAD_ID,
-          initialMessages: baseMessages,
-          settings: settingsRef.current,
+          initialMessages: isolated ? [userMsg] : baseMessages,
+          settings: isolated ? {...settingsRef.current, approvalMode:'ask'} : settingsRef.current,
           enableTerminal: useTerminal,
           enableComputerUse: useComputerUse,
           enableWebSearch: useWebSearch,
-          autoApproveSession: Boolean(current.autoApproveSession),
+          autoApproveSession: !isolated && Boolean(current.autoApproveSession),
           callbacks: {
             onMessagesChange: (msgs) => {
               const latest = threadsRef.current[0] ?? nextThread;
-              persistThreads([{ ...latest, id: MAIN_THREAD_ID, messages: msgs, updatedAt: Date.now() }], false);
+              persistThreads([{ ...latest, id: MAIN_THREAD_ID, messages: mergeTurn(msgs), updatedAt: Date.now() }], false);
             },
             onStatusChange: (st) => {
               setStatus(st);
@@ -433,6 +473,8 @@ export const App: React.FC = () => {
             requestApproval: (req) =>
               new Promise<'approve' | 'approve_session' | 'deny'>((resolve) => {
                 approvalResolverRef.current = resolve;
+                setDeskOpen(false);
+                work.setOpen(false);
                 setPendingApproval(req);
                 void window.pokat.windowShowMain();
               }),
@@ -440,19 +482,23 @@ export const App: React.FC = () => {
           },
         });
 
-        if (result.autoApproveSession) {
+        if (isolated && !quick) result.messages=mergeTurn(result.messages);
+        if (result.autoApproveSession && !isolated) {
           const latest = threadsRef.current[0] ?? nextThread;
           persistThreads([{ ...latest, id: MAIN_THREAD_ID, autoApproveSession: true }], true);
         } else {
           persistThreads(threadsRef.current, true);
         }
 
-        const lastAsst = [...result.messages]
+        const lastAsst = result.messages.slice(baseMessages.length)
           .reverse()
           .find((m) => m.role === 'assistant' && (m.content || m.errorText));
-        const ok = Boolean(lastAsst && !lastAsst.errorText && lastAsst.status !== 'error');
+        const aborted = abortRef.current || lastAsst?.status==='stopped';
+        const failedTools=result.messages.slice(baseMessages.length).flatMap(m=>m.toolResults??[]).filter(t=>!t.ok);
+        const ok = Boolean(lastAsst && !aborted && !lastAsst.errorText && lastAsst.status !== 'error' && !failedTools.length);
+        editJob(jobId,{state:aborted?'stopped':ok?'done':'failed',summary:aborted?'중단된 작업의 실행 결과를 확인하세요.':(lastAsst?.errorText||failedTools[0]?.summary||lastAsst?.content||'결과를 확인하지 못했습니다.').slice(0,700)});
         const summary = stripMarkdownForSummary(
-          lastAsst?.content || lastAsst?.errorText || '작업을 마쳤습니다.',
+          aborted ? '작업이 중단되었습니다.' : lastAsst?.errorText || failedTools[0]?.summary || lastAsst?.content || '작업 결과를 확인하지 못했습니다.',
         ) || '작업을 마쳤습니다.';
 
         // Record scheduled / briefing results into activity feed and routine summary
@@ -489,7 +535,7 @@ export const App: React.FC = () => {
           const turnTools = result.messages
             .slice(baseMessages.length)
             .flatMap((m) => (m.role === 'tool' && m.toolResults ? m.toolResults : []));
-          const autoChips = await curateTurnAutonomously({
+          const autoChips = quick || aborted || isolated ? [] : await curateTurnAutonomously({
             userText: text,
             turnTools,
             existingActionItems: actionItemsRef.current,
@@ -536,28 +582,35 @@ export const App: React.FC = () => {
             void window.pokat.sendNotification({ title: toastTitle, message: summary }).catch(() => {});
           }
         }
+      } catch(e) {
+        const message=String(e).slice(0,300);
+        editJob(jobId,{state:'failed',summary:message});
+        setStatus({state:'error',text:message});
       } finally {
+        turnLock.current=false;
+        isAgentBusyRef.current=false;
+        setTurnActive(false);
         persistThreads(threadsRef.current, true);
-        if (!abortRef.current && !settingsRef.current.dotPaused && pendingTriggersRef.current.length > 0) {
-          const nextTrig = pendingTriggersRef.current.shift();
-          if (nextTrig) {
-            window.setTimeout(() => {
-              if (!isAgentBusyRef.current && !settingsRef.current.dotPaused) {
-                void handleSendInMain(nextTrig.prompt, null, {
-                  enableTerminal: nextTrig.enableTerminal,
-                  enableComputerUse: nextTrig.enableComputerUse,
-                  source: nextTrig.source,
-                  sourceLabel: nextTrig.sourceLabel,
-                  routineId: nextTrig.routineId,
-                });
-              }
-            }, 250);
-          }
-        }
       }
     },
-    [persistThreads],
+    [persistThreads,editJob],
   );
+
+  // One owner for the desktop and chat timeline. Never replay pending jobs at launch.
+  useEffect(()=>{
+    if (!bootReady || onboardingOpen || isAgentBusy || turnLock.current || settings.dotPaused) return;
+    const next = jobs.find(j=>j.state==='waiting');
+    if ((!next || deskPaused) && (!pendingTriggersRef.current.length || settings.dotPaused || abortRef.current)) return;
+    const timer=window.setTimeout(()=>{
+      if(turnLock.current) return;
+      if(!settingsRef.current.dotPaused && !abortRef.current){
+        const trigger=pendingTriggersRef.current.shift();
+        if(trigger){void handleSendInMain(trigger.prompt,null,trigger); return;}
+      }
+      if(next && !deskPaused) void handleSendInMain(next.prompt,null,{jobId:next.id});
+    },200);
+    return ()=>window.clearTimeout(timer);
+  },[jobs,bootReady,onboardingOpen,isAgentBusy,deskPaused,settings.dotPaused,handleSendInMain]);
 
   useEffect(() => {
     let mounted = true;
@@ -1031,6 +1084,8 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
       setTerminalLog((prev) => `${prev}${ev.chunk}`.slice(-60_000));
     });
     const uStop = window.pokat.onEmergencyStop(() => {
+      setDeskPaused(true);
+      pendingTriggersRef.current=[];
       abortRef.current = true;
       setActiveRunId(null);
       if (approvalResolverRef.current) {
@@ -1256,6 +1311,7 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
   }, [handleSendInMain, persistThreads, refreshLocalEngine, refreshOllama, startBootstrap, startLocalBootstrap]);
 
   const handleClearTimeline = () => {
+    setJobs([]);
     if (isAgentBusy) {
       abortRef.current = true;
       void window.pokat.emergencyStop();
@@ -1374,7 +1430,22 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
       }`}
     >
       <main className="flex-1 min-w-0 h-full flex flex-col bg-base-0 dark:bg-base-900 relative overflow-hidden">
+        <ProjectSpace w={work} busy={isAgentBusy} paused={Boolean(settings.dotPaused)} items={actionItems} model={settings.providers[settings.provider]?.model||settings.provider}/>
+        {deskOpen && <TaskDesk draft={deskDraft} computer={mainThread.enableComputerUse} jobs={jobs} routines={routines} paused={deskPaused} saved={deskSaved} status={status.text}
+          close={()=>setDeskOpen(false)}
+          pause={()=>setDeskPaused(v=>!v)}
+          stop={()=>void window.pokat.emergencyStop()}
+          remove={id=>setJobs(prev=>prev.filter(j=>j.id!==id))}
+          clear={()=>setJobs(prev=>prev.filter(j=>j.state==='running'||j.state==='waiting'))}
+          enqueue={prompt=>{
+            const job:Job={id:crypto.randomUUID(),prompt,state:'waiting',time:Date.now()};
+            setJobs(prev=>[...prev.filter(j=>j.state==='running'||j.state==='waiting'),job,...prev.filter(j=>j.state!=='running'&&j.state!=='waiting').sort((a,b)=>b.time-a.time).slice(0,32)]);
+          }}/>}
         <TopBar
+          onProjects={openWork}
+          attention={work.list.filter(p=>!p.archived&&['blocked','review','active'].includes(nextStep(p)?.state||'')).length}
+          onTasks={()=>{setDeskDraft('');setDeskOpen(true)}}
+          taskCount={jobs.filter(j=>j.state==='running'||j.state==='waiting').length}
           hubOpen={hubOpen}
           inspectorOpen={inspectorOpen}
           isMaximized={isMaximized}
@@ -1512,6 +1583,9 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
               setInspectorOpen(true);
             }}
             onSend={(text, attach, replyTo) => {
+              if(!attach && !replyTo && /^\/(프로젝트|project)(\s|$)/i.test(text.trim())){
+                work.setDraft(text.trim().replace(/^\/\S+\s*/,''));work.show('');return;
+              }
               void handleSendInMain(text, attach ?? null, replyTo ? { replyTo } : undefined);
             }}
             onStop={() => void window.pokat.emergencyStop()}
@@ -1565,6 +1639,7 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
                   .then((res) => setActionItems(res.items))
                   .catch(() => {});
               }}
+              onDelegate={prompt=>{setDeskDraft(prompt);setHubOpen(false);setDeskOpen(true)}}
               onDeleteActionItem={(id) => {
                 void window.pokat
                   .deleteActionItem(id)
@@ -1762,7 +1837,7 @@ Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
           updateProgress.phase === 'installing') && (
           <div
             aria-live="polite"
-            className="fixed bottom-4 right-4 z-50 w-[280px] rounded-2xl border border-base-200 dark:border-base-700 bg-base-0/95 dark:bg-base-900/95 backdrop-blur-md shadow-lg px-3.5 py-2.5 space-y-1.5"
+            className="fixed bottom-4 right-4 z-50 w-[280px] rounded-xl border border-base-200 dark:border-base-700 bg-base-0/95 dark:bg-base-900/95 shadow-panel px-3.5 py-2.5 space-y-1.5"
           >
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="font-medium text-base-800 dark:text-base-100 truncate">

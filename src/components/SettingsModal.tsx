@@ -123,7 +123,7 @@ const Section: React.FC<{ title: string; first?: boolean; children: React.ReactN
 }) => (
   <section className={first ? '' : 'pt-6 mt-6 border-t border-base-100 dark:border-base-850/60'}>
     <h3 className="mb-3 text-[13px] font-medium text-base-900 dark:text-base-100">{title}</h3>
-    <div className="space-y-3">{children}</div>
+    <div className="settings-list">{children}</div>
   </section>
 );
 
@@ -132,19 +132,16 @@ const SettingRow: React.FC<{
   description?: string;
   children: React.ReactNode;
 }> = ({ label, description, children }) => (
-  <div className="space-y-1">
-    <div className="flex min-h-7 items-center justify-between gap-4">
-      <span className="text-xs text-base-800 dark:text-base-200">{label}</span>
-      <div className="shrink-0">{children}</div>
+  <div className="row setting-row">
+    <div className="min-w-0">
+      <span className="text-[13px] text-base-900 dark:text-base-100">{label}</span>
+      {description && <p className="mt-1 text-xs leading-relaxed text-base-600 dark:text-base-400">{description}</p>}
     </div>
-    {description && (
-      <p className="text-[11px] leading-snug text-base-500 dark:text-base-400">{description}</p>
-    )}
+    <div className="shrink-0">{children}</div>
   </div>
 );
 
-const SELECT_CLS =
-  'appearance-none h-8 min-w-[116px] ps-3 pe-8 rounded-lg border border-base-200 dark:border-base-700 bg-base-50/70 dark:bg-base-850 hover:border-base-300 dark:hover:border-base-600 text-xs text-base-900 dark:text-base-100 transition-colors cursor-pointer';
+const SELECT_CLS = 'field appearance-none min-w-[120px] pe-8 transition-colors cursor-pointer';
 
 const StyledSelect: React.FC<React.SelectHTMLAttributes<HTMLSelectElement> & { wrapperClassName?: string }> = ({
   wrapperClassName = '',
@@ -164,8 +161,7 @@ const StyledSelect: React.FC<React.SelectHTMLAttributes<HTMLSelectElement> & { w
   </span>
 );
 
-const INPUT_CLS =
-  'h-8 px-2.5 rounded-lg border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-850 text-xs text-base-900 dark:text-base-100 placeholder:text-base-400 dark:placeholder:text-base-500';
+const INPUT_CLS = 'field';
 
 const TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
   { id: 'general', label: '일반', icon: <SlidersHorizontal size={14} aria-hidden="true" /> },
@@ -291,7 +287,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') restoreThemeAndClose();
+      if (e.key === 'Escape' && !e.defaultPrevented) restoreThemeAndClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -389,9 +385,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) restoreThemeAndClose();
       }}
-      className="anim-backdrop fixed inset-0 z-50 bg-black/40 dark:bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+      className="anim-backdrop fixed inset-0 z-50 bg-black/40 dark:bg-black/60 flex items-center justify-center p-4"
     >
-      <div className="anim-modal w-[min(860px,calc(100vw-48px))] h-[min(590px,calc(100vh-56px))] rounded-2xl border border-base-200 dark:border-base-800 bg-base-0 dark:bg-base-900 shadow-2xl overflow-hidden flex">
+      <div className="anim-modal w-[min(920px,calc(100vw-48px))] h-[min(660px,calc(100vh-56px))] rounded-xl surface-raised overflow-hidden flex">
         {/* Left Navigation Column (Open WebUI SettingsModal.svelte) */}
         <nav
           aria-label="설정 카테고리"
@@ -413,9 +409,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setTab(t.id)}
-                  className={`w-full h-8 px-2.5 rounded-lg flex items-center gap-2 text-xs transition-colors text-left ${
+                  className={`w-full h-8 px-2.5 rounded-md flex items-center gap-2 text-[13px] transition-colors text-left ${
                     active
-                      ? 'bg-base-200/70 dark:bg-base-850 text-base-900 dark:text-base-0 font-medium'
+                      ? 'bg-black/[0.05] dark:bg-white/[0.07] text-base-900 dark:text-base-0 font-medium'
                       : 'text-base-600 dark:text-base-400 hover:bg-base-100 dark:hover:bg-base-900 hover:text-base-900 dark:hover:text-base-100'
                   }`}
                 >
@@ -429,8 +425,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Right Content Pane */}
         <div className="flex-1 flex flex-col min-w-0 bg-base-0 dark:bg-base-900">
-          <div className="h-12 shrink-0 px-6 flex items-center justify-between border-b border-base-100 dark:border-base-850/60">
-            <span className="text-sm font-medium text-base-900 dark:text-base-100">
+          <div className="h-14 shrink-0 px-8 flex items-center justify-between border-b border-base-100 dark:border-base-850/60">
+            <span className="text-[15px] font-semibold text-base-900 dark:text-base-100">
               {activeTabLabel}
             </span>
             <button
@@ -443,7 +439,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           </div>
 
-          <div key={tab} className="anim-tab flex-1 min-h-0 overflow-y-auto px-6 py-4">
+          <div key={tab} className="anim-tab flex-1 min-h-0 overflow-y-auto px-8 py-6">
             {tab === 'general' && (
               <>
                 <Section title="화면 및 기본 동작" first>
@@ -613,7 +609,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       updateProgress.phase === 'installing') && (
                       <div
                         aria-live="polite"
-                        className="rounded-xl border border-base-200 dark:border-base-800 bg-base-50 dark:bg-base-850/60 p-3 space-y-2"
+                        className="border-t hairline pt-3 space-y-2"
                       >
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span className="font-medium text-base-800 dark:text-base-200 truncate">
@@ -652,7 +648,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     )}
 
                   {updateInfo && updateInfo.updateAvailable && (
-                    <div className="rounded-xl border border-brand/25 bg-brand/[0.06] dark:bg-brand/15 p-3 space-y-2">
+                    <div className="rounded-xl border border-base-300 dark:border-base-600 bg-base-100 dark:bg-base-800 p-3 space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-base-900 dark:text-base-100">
                           새 버전 v{updateInfo.latestVersion} 사용 가능
@@ -668,7 +664,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 if (String(err) !== 'CANCELLED') setUpdateError(String(err));
                               }
                             }}
-                            className="h-7 px-3 rounded-full bg-brand text-white text-[11.5px] font-medium hover:opacity-90"
+                            className="h-7 px-3 rounded-lg bg-base-900 text-white dark:bg-white dark:text-base-900 text-[11.5px] font-medium hover:opacity-90"
                           >
                             지금 업데이트
                           </button>
@@ -740,7 +736,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               setLocalEngineTab('ollama');
                               setDraft((prev) => ({ ...prev, provider: 'ollama' }));
                             }}
-                            className="shrink-0 font-medium text-brand hover:underline"
+                            className="shrink-0 font-medium text-base-700 dark:text-base-200 hover:underline"
                           >
                             전환
                           </button>
@@ -807,7 +803,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {isLocalBusy && ollamaProgress ? (
                         <div
                           aria-live="polite"
-                          className="rounded-xl border border-base-200 dark:border-base-800 bg-base-50 dark:bg-base-850/60 p-3 space-y-2"
+                          className="border-t hairline pt-3 space-y-2"
                         >
                           <div className="flex items-center justify-between gap-2 text-xs">
                             <span className="font-medium text-base-800 dark:text-base-200 truncate">
@@ -866,7 +862,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 onClick={() =>
                                   onStartLocalBootstrap(selectedBuiltInModel, currentLocalStorage)
                                 }
-                                className="px-3 py-1 rounded-full bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-950 text-xs font-medium hover:opacity-90"
+                                className="px-3 py-1 rounded-lg bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-950 text-xs font-medium hover:opacity-90"
                               >
                                 설치
                               </button>
@@ -1106,7 +1102,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {isOllamaBusy && ollamaProgress ? (
                     <div
                       aria-live="polite"
-                      className="rounded-xl border border-base-200 dark:border-base-800 bg-base-50 dark:bg-base-850/60 p-3 space-y-2"
+                      className="border-t hairline pt-3 space-y-2"
                     >
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="font-medium text-base-800 dark:text-base-200 truncate">
@@ -1163,7 +1159,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 ollamaCfg.baseUrl,
                               )
                             }
-                            className="px-3 py-1 rounded-full bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-950 text-xs font-medium hover:opacity-90"
+                            className="px-3 py-1 rounded-lg bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-950 text-xs font-medium hover:opacity-90"
                           >
                             설치
                           </button>
@@ -1433,14 +1429,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="button"
                     disabled={testing}
                     onClick={() => void handleTestConnection()}
-                    className="h-8 px-3.5 rounded-full bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-950 text-xs font-medium hover:opacity-90 disabled:opacity-50"
+                    className="h-8 px-3.5 rounded-lg bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-950 text-xs font-medium hover:opacity-90 disabled:opacity-50"
                   >
                     {testing ? '확인 중…' : '연결 테스트'}
                   </button>
                   {testResult && (
                     <span
                       className={`inline-flex items-center gap-1.5 text-xs ${
-                        testResult.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
+                        testResult.ok ? 'text-base-600 dark:text-base-300' : 'text-red-600 dark:text-red-400'
                       }`}
                     >
                       {testResult.ok ? (
@@ -1507,7 +1503,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <span
                       className={`inline-flex items-center gap-1.5 text-xs font-medium ${
                         remoteStatus?.running && remoteStatus?.enabled
-                          ? 'text-emerald-600 dark:text-emerald-400'
+                          ? 'text-base-600 dark:text-base-300'
                           : 'text-base-500 dark:text-base-400'
                       }`}
                     >
@@ -1527,7 +1523,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <p className="text-[11px] text-base-500 dark:text-base-400 mb-1">
                         휴대폰 Pokat의 PC 리모트 화면에 아래 6자리 PIN을 입력하세요.
                       </p>
-                      <span className="font-mono text-2xl font-bold tracking-[0.28em] text-base-900 dark:text-base-0 tabular">
+                      <span className="font-mono text-2xl font-semibold  text-base-900 dark:text-base-0 tabular">
                         {remoteStatus?.pin || '------'}
                       </span>
                     </div>
@@ -1769,7 +1765,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </SettingRow>
                   {unloadMsg && (
-                    <p className="text-[11px] text-emerald-600 dark:text-emerald-400">{unloadMsg}</p>
+                    <p className="text-[11px] text-base-600 dark:text-base-300">{unloadMsg}</p>
                   )}
 
                   <SettingRow
@@ -1795,6 +1791,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </SettingRow>
                 </Section>
 
+                <Section title="내 비서">
+                  <label className="text-xs">이름
+                    <input aria-label="비서 이름" className="field mt-1 w-full" placeholder="Pokat" maxLength={24} value={draft.assistantName||''} onChange={e=>setDraft(p=>({...p,assistantName:e.target.value}))}/>
+                  </label>
+                  <div className="flex items-center gap-2 my-2 text-xs">캐릭터 색상
+                    {(['white','blue','mint','lilac'] as const).map((color,i)=><button key={color} type="button" className="btn-secondary" aria-pressed={(draft.mascotColor||'white')===color} onClick={()=>setDraft(p=>({...p,mascotColor:color}))}>
+                      <span className="size-3 rounded-full border border-black/10" style={{background:['#fff','#7abdff','#82e4c7','#bea5ff'][i]}}/>
+                      {['기본','하늘','민트','라일락'][i]}{(draft.mascotColor||'white')===color?' ✓':''}
+                    </button>)}
+                  </div>
+                </Section>
                 <Section title="맞춤 지침 (선택)">
                   <p className="text-[11px] leading-snug text-base-500 dark:text-base-400">
                     Pokat의 말투나 답변 스타일, 선호하는 작업 방식을 자유롭게 적어둘 수 있습니다. 비워두면 기본 동작으로 실행됩니다.
@@ -1807,7 +1814,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     placeholder="예: 친근한 반말로 짧게 답해줘 / 파일 작업 결과는 표로 정리해줘"
                     value={draft.persona}
                     onChange={(e) => setDraft((p) => ({ ...p, persona: e.target.value }))}
-                    className="w-full p-3 rounded-xl border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-850 text-xs leading-relaxed text-base-900 dark:text-base-100 placeholder:text-base-400 dark:placeholder:text-base-500 resize-y"
+                    className="field h-auto w-full p-3 resize-y leading-relaxed"
                   />
                 </Section>
               </>
@@ -1924,7 +1931,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <button
               type="button"
               onClick={restoreThemeAndClose}
-              className="px-4 py-1.5 rounded-full text-xs font-medium text-base-600 dark:text-base-400 hover:bg-base-100 dark:hover:bg-base-850 transition-colors"
+              className="btn-secondary"
             >
               취소
             </button>
@@ -1934,7 +1941,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onSave(draft);
                 onClose();
               }}
-              className="px-4 py-1.5 rounded-full bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-950 text-xs font-medium hover:opacity-90 transition-opacity"
+              className="btn-primary"
             >
               저장
             </button>

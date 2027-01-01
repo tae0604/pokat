@@ -1,10 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  CheckCircle2,
+  Check,
   Clipboard,
   Search,
   XCircle,
-  Zap,
 } from 'lucide-react';
 import type {
   DiscoveredLocalPlugin,
@@ -25,31 +24,26 @@ interface PluginsSettingsSectionProps {
 const GROUP_SECTIONS: Array<{
   id: string;
   label: string;
-  subtitle: string;
   categories: PluginCategory[];
 }> = [
   {
     id: 'google_workspace',
     label: 'Google Workspace',
-    subtitle: 'Gmail, 캘린더, 드라이브를 Google 계정으로 한 번에 연결하세요.',
     categories: ['google_workspace'],
   },
   {
     id: 'mail_other',
     label: '기타 메일',
-    subtitle: 'Microsoft Outlook과 네이버, 카카오 등 일반 이메일을 따로 연결합니다.',
     categories: ['mail_other'],
   },
   {
     id: 'messaging',
     label: '메신저 및 협업',
-    subtitle: '자주 쓰는 메신저와 노션 문서 도구와 연결합니다.',
     categories: ['messaging'],
   },
   {
     id: 'dev_productivity',
     label: '개발 및 생산성',
-    subtitle: 'GitHub, 할 일, 로컬 노트, 피드, 날씨, 자동화 웹훅.',
     categories: ['dev_auto', 'instant'],
   },
 ];
@@ -167,14 +161,33 @@ export const PluginsSettingsSection: React.FC<PluginsSettingsSectionProps> = ({
     return null;
   };
 
+  if (selectedPlugin) {
+    return (
+      <PluginDetailModal
+        variant="page"
+        plugin={selectedPlugin}
+        brokerStatus={brokerStatus}
+        onRefreshBroker={refreshBroker}
+        onPluginsChange={onPluginsChange}
+        onRunPrompt={onRunPrompt}
+        initialTab={selectedTab}
+        onClose={() => {
+          setSelectedId(null);
+          void refreshDiscovered();
+        }}
+      />
+    );
+  }
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       {/* Search + Filter Bar */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-[200px]">
           <Search
             size={14}
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-base-400"
+            strokeWidth={1.75}
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-base-400"
             aria-hidden="true"
           />
           <input
@@ -182,50 +195,50 @@ export const PluginsSettingsSection: React.FC<PluginsSettingsSectionProps> = ({
             onChange={(e) => setSearch(e.target.value)}
             placeholder="플러그인 검색"
             aria-label="플러그인 검색"
-            className="w-full h-9 pl-9 pr-3 rounded-xl border border-base-200 dark:border-base-700 bg-base-50/70 dark:bg-base-850 text-xs text-base-900 dark:text-base-100 placeholder:text-base-400"
+            className="field w-full pl-8 pr-3"
           />
         </div>
-        <div className="flex items-center gap-1 bg-base-100/80 dark:bg-base-850 p-1 rounded-xl">
+        <div className="flex items-center gap-0.5 rounded-lg border hairline p-0.5">
           <button
             type="button"
             onClick={() => setFilter('all')}
-            className={`h-7 px-3 rounded-lg text-[11px] font-medium transition-colors ${
+            className={`h-7 px-2.5 rounded-md text-xs transition-colors ${
               filter === 'all'
-                ? 'bg-base-0 dark:bg-base-900 text-base-950 dark:text-base-0 shadow-xs'
+                ? 'bg-black/[0.06] dark:bg-white/[0.08] text-base-950 dark:text-base-0 font-medium'
                 : 'text-base-500 dark:text-base-400 hover:text-base-800 dark:hover:text-base-200'
             }`}
           >
-            전체 ({plugins.length})
+            전체 {plugins.length}
           </button>
           <button
             type="button"
             onClick={() => setFilter('connected')}
-            className={`h-7 px-3 rounded-lg text-[11px] font-medium transition-colors ${
+            className={`h-7 px-2.5 rounded-md text-xs transition-colors ${
               filter === 'connected'
-                ? 'bg-base-0 dark:bg-base-900 text-base-950 dark:text-base-0 shadow-xs'
+                ? 'bg-black/[0.06] dark:bg-white/[0.08] text-base-950 dark:text-base-0 font-medium'
                 : 'text-base-500 dark:text-base-400 hover:text-base-800 dark:hover:text-base-200'
             }`}
           >
-            연결됨 ({connectedCount})
+            연결됨 {connectedCount}
           </button>
         </div>
         <button
           type="button"
           onClick={() => setShowQuickPaste((v) => !v)}
-          className={`h-9 px-3 rounded-xl border text-[11px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+          className={`h-8 px-2.5 rounded-lg border text-xs inline-flex items-center gap-1.5 transition-colors ${
             showQuickPaste
-              ? 'border-brand/40 bg-brand/8 text-brand'
-              : 'border-base-200 dark:border-base-700 text-base-600 dark:text-base-300 hover:bg-base-100 dark:hover:bg-base-850'
+              ? 'hairline bg-black/[0.05] dark:bg-white/[0.07] text-base-900 dark:text-base-100 font-medium'
+              : 'hairline text-base-600 dark:text-base-400 hover-fill'
           }`}
         >
-          <Zap size={12} aria-hidden="true" />
-          <span>빠른 붙여넣기</span>
+          <Clipboard size={13} strokeWidth={1.75} aria-hidden="true" />
+          <span>주소로 연결</span>
         </button>
       </div>
 
-      {/* Expandable Smart Paste Drawer */}
+      {/* Expandable Smart Paste */}
       {showQuickPaste && (
-        <div className="rounded-xl border border-base-200 dark:border-base-800 bg-base-50/70 dark:bg-base-950/60 p-3 space-y-2">
+        <div className="rounded-lg border hairline p-3 space-y-2">
           <div className="flex gap-2">
             <input
               value={quickInput}
@@ -233,8 +246,8 @@ export const PluginsSettingsSection: React.FC<PluginsSettingsSectionProps> = ({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') void handleQuickConnect();
               }}
-              placeholder="웹훅, 토큰, ICS, 유튜브/블로그 URL 붙여넣기"
-              className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-850 text-xs text-base-900 dark:text-base-100 placeholder:text-base-400"
+              placeholder="웹훅, 토큰, ICS, 유튜브/블로그 URL"
+              className="field flex-1 min-w-0"
             />
             <button
               type="button"
@@ -244,58 +257,60 @@ export const PluginsSettingsSection: React.FC<PluginsSettingsSectionProps> = ({
                   if (text.trim()) setQuickInput(text.trim());
                 } catch {}
               }}
-              className="h-8 px-2.5 rounded-lg border border-base-200 dark:border-base-700 text-xs text-base-700 dark:text-base-300 hover:bg-base-100 dark:hover:bg-base-850 inline-flex items-center gap-1"
+              className="btn-secondary text-xs"
             >
-              <Clipboard size={12} />
-              <span>붙여넣기</span>
+              붙여넣기
             </button>
             <button
               type="button"
               disabled={quickBusy || !quickInput.trim()}
               onClick={() => void handleQuickConnect()}
-              className="h-8 px-3.5 rounded-lg bg-brand text-white text-xs font-medium hover:opacity-90 disabled:opacity-50"
+              className="btn-primary text-xs"
             >
               연결
             </button>
           </div>
           {quickMsg && (
             <div
-              className={`flex items-center gap-1.5 text-[11px] ${
+              className={`flex items-center gap-1.5 text-xs ${
                 quickMsg.ok
-                  ? 'text-emerald-600 dark:text-emerald-400'
+                  ? 'text-base-600 dark:text-base-400'
                   : 'text-red-600 dark:text-red-400'
               }`}
             >
-              {quickMsg.ok ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
+              {quickMsg.ok ? <Check size={13} /> : <XCircle size={13} />}
               <span>{quickMsg.text}</span>
             </div>
           )}
         </div>
       )}
 
-      {/* Local PC Auto-Discovery Strip */}
+      {/* Local PC Auto-Discovery */}
       {discovered.length > 0 && filter === 'all' && !queryLow && (
-        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-base-200 dark:border-base-800 bg-base-50/50 dark:bg-base-950/40 px-3.5 py-2.5">
-          <span className="text-[11px] font-medium text-base-600 dark:text-base-400 mr-1">
-            내 PC에서 바로 연결 가능
-          </span>
+        <div className="rounded-lg border hairline divide-y divide-black/[0.06] dark:divide-white/[0.06]">
           {discovered.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              disabled={quickBusy}
-              onClick={() => void handleDiscoveredConnect(item)}
-              className="h-7 px-2.5 rounded-full border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-900 text-[11px] text-base-800 dark:text-base-200 hover:border-brand/50 hover:text-brand inline-flex items-center gap-1.5 transition-colors"
-            >
-              <PluginBrandIcon pluginId={item.id} size={14} />
-              <span>{item.label}</span>
-              <span className="text-[10px] text-brand font-medium">바로 연결</span>
-            </button>
+            <div key={item.key} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <PluginBrandIcon pluginId={item.id} size={18} />
+                <span className="text-[13px] text-base-900 dark:text-base-100 truncate">
+                  {item.label}
+                </span>
+                <span className="text-xs text-base-500 shrink-0">PC에서 감지됨</span>
+              </div>
+              <button
+                type="button"
+                disabled={quickBusy}
+                onClick={() => void handleDiscoveredConnect(item)}
+                className="btn-secondary h-7 px-2.5 text-xs"
+              >
+                연결
+              </button>
+            </div>
           ))}
         </div>
       )}
 
-      {/* Grouped 2-Column Catalog */}
+      {/* Grouped Catalog */}
       <div className="space-y-6">
         {GROUP_SECTIONS.map((group) => {
           const items = plugins.filter(
@@ -304,16 +319,11 @@ export const PluginsSettingsSection: React.FC<PluginsSettingsSectionProps> = ({
           if (items.length === 0) return null;
 
           return (
-            <section key={group.id} className="space-y-2.5">
-              <div>
-                <h3 className="text-[13px] font-semibold text-base-950 dark:text-base-0">
-                  {group.label}
-                </h3>
-                <p className="text-[11px] text-base-500 dark:text-base-400">
-                  {group.subtitle}
-                </p>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <section key={group.id} className="space-y-2">
+              <h3 className="text-[13px] font-medium text-base-900 dark:text-base-100">
+                {group.label}
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {items.map((p) => {
                   const sub = accountSubtitle(p);
                   const isConnected = p.enabled && p.configured;
@@ -325,28 +335,26 @@ export const PluginsSettingsSection: React.FC<PluginsSettingsSectionProps> = ({
                         setSelectedTab('overview');
                         setSelectedId(p.id);
                       }}
-                      className="group w-full flex items-center gap-3 rounded-xl border border-base-200/80 dark:border-base-800 bg-base-0 dark:bg-base-900/70 hover:bg-base-50 dark:hover:bg-base-850/80 hover:border-base-300 dark:hover:border-base-700 px-3.5 py-3 text-left transition-all"
+                      className="group w-full flex items-center gap-3 rounded-lg border hairline bg-transparent hover-fill px-3 py-2.5 text-left transition-colors"
                     >
-                      <div className="size-9 rounded-xl bg-base-50/80 dark:bg-white/[0.04] ring-1 ring-black/[0.04] dark:ring-white/[0.06] flex items-center justify-center shrink-0 overflow-hidden">
-                        <PluginBrandIcon pluginId={p.id} size={30} />
-                      </div>
+                      <PluginBrandIcon pluginId={p.id} size={28} />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-base-900 dark:text-base-100 truncate">
+                          <span className="text-[13px] font-medium text-base-900 dark:text-base-100 truncate">
                             {p.name}
                           </span>
                           {isConnected ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-600 dark:text-emerald-400 shrink-0">
+                            <span className="inline-flex items-center gap-1.5 text-xs text-base-500 dark:text-base-400 shrink-0">
                               <span className="size-1.5 rounded-full bg-emerald-500" />
-                              <span className="max-w-[110px] truncate">{sub}</span>
+                              <span className="max-w-[100px] truncate" title={sub ?? undefined}>연결됨</span>
                             </span>
                           ) : (
-                            <span className="px-2 py-0.5 rounded-full bg-base-100 dark:bg-base-800 text-[10px] font-medium text-base-500 dark:text-base-400 group-hover:bg-brand/12 group-hover:text-brand shrink-0 transition-colors">
+                            <span className="text-xs text-base-500 dark:text-base-400 group-hover:text-base-900 dark:group-hover:text-base-100 shrink-0">
                               연결
                             </span>
                           )}
                         </div>
-                        <p className="mt-0.5 text-[11px] text-base-500 dark:text-base-400 truncate">
+                        <p className="mt-0.5 text-xs text-base-600 dark:text-base-400 truncate">
                           {p.description}
                         </p>
                       </div>
@@ -359,26 +367,11 @@ export const PluginsSettingsSection: React.FC<PluginsSettingsSectionProps> = ({
         })}
 
         {plugins.filter(matches).length === 0 && (
-          <div className="py-10 text-center text-xs text-base-400">
+          <div className="py-10 text-center text-[13px] text-base-500">
             일치하는 플러그인이 없습니다.
           </div>
         )}
       </div>
-
-      {selectedPlugin && (
-        <PluginDetailModal
-          plugin={selectedPlugin}
-          brokerStatus={brokerStatus}
-          onRefreshBroker={refreshBroker}
-          onPluginsChange={onPluginsChange}
-          onRunPrompt={onRunPrompt}
-          initialTab={selectedTab}
-          onClose={() => {
-            setSelectedId(null);
-            void refreshDiscovered();
-          }}
-        />
-      )}
     </div>
   );
 };

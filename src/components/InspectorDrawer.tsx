@@ -246,7 +246,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                     <div className="h-1.5 rounded-full bg-base-200/80 dark:bg-base-800 overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-[width] duration-300 ${
-                          telemetry.freeDiskGb < 8 ? 'bg-amber-500' : 'bg-emerald-500'
+                          telemetry.freeDiskGb < 8 ? 'bg-amber-500' : 'bg-brand'
                         }`}
                         style={{ width: `${Math.max(2, telemetry.diskUsedPct)}%` }}
                       />
@@ -265,7 +265,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                       </div>
                       <div className="h-1.5 rounded-full bg-base-200/80 dark:bg-base-800 overflow-hidden">
                         <div
-                          className="h-full rounded-full bg-emerald-500 transition-[width] duration-300"
+                          className="h-full rounded-full bg-brand transition-[width] duration-300"
                           style={{ width: `${Math.max(2, telemetry.batteryPercent)}%` }}
                         />
                       </div>
@@ -346,7 +346,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                               onClick={() =>
                                 onAskPrompt(`아래 내용을 정리하거나 도와줘:\n\n${clip.text}`)
                               }
-                              className="px-1.5 py-0.5 rounded-md bg-brand/10 hover:bg-brand/18 text-brand font-medium"
+                              className="px-1.5 py-0.5 rounded-md bg-base-100 dark:bg-base-800 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] text-base-700 dark:text-base-200 font-medium"
                             >
                               질문
                             </button>
@@ -369,7 +369,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                 <button
                   type="button"
                   onClick={onKillTerminal}
-                  className="text-brand hover:underline"
+                  className="text-base-700 dark:text-base-200 hover:underline"
                 >
                   프로세스 종료
                 </button>
@@ -421,7 +421,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                     onClick={() => setShowGrid((v) => !v)}
                     className={`size-6 rounded-md flex items-center justify-center ${
                       showGrid
-                        ? 'bg-brand/15 text-brand'
+                        ? 'bg-base-100 dark:bg-base-800 text-base-700 dark:text-base-200'
                         : 'text-base-400 hover:bg-base-200/60 dark:hover:bg-base-850'
                     }`}
                   >
@@ -473,7 +473,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                     >
                       <span className="truncate">{w.title}</span>
                       {w.isForeground && (
-                        <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] shrink-0">
+                        <span className="px-1.5 py-0.5 rounded-lg bg-base-100 dark:bg-base-800 text-base-600 dark:text-base-300 text-[10px] shrink-0">
                           전면
                         </span>
                       )}
@@ -497,7 +497,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                     .reverse()
                     .map((l, i) => (
                       <li key={i} className="flex items-center gap-2 text-xs text-base-600 dark:text-base-400">
-                        <span className="text-brand font-medium shrink-0">{l.action}</span>
+                        <span className="text-base-700 dark:text-base-200 font-medium shrink-0">{l.action}</span>
                         <span className="truncate">{l.detail}</span>
                       </li>
                     ))}
@@ -559,7 +559,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                       className="w-full px-2 py-1 rounded-lg flex items-center gap-2 text-xs text-base-700 dark:text-base-300 hover:bg-base-200/50 dark:hover:bg-base-850 text-left"
                     >
                       {e.isDirectory ? (
-                        <Folder size={13} className="text-brand shrink-0" aria-hidden="true" />
+                        <Folder size={13} className="text-base-700 dark:text-base-200 shrink-0" aria-hidden="true" />
                       ) : (
                         <FileText size={13} className="text-base-400 shrink-0" aria-hidden="true" />
                       )}

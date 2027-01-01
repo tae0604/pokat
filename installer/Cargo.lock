@@ -257,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "pokat-setup"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "image",
  "sha2",

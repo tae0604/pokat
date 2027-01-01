@@ -1,0 +1,242 @@
+.work-back {
+  position: fixed;
+  inset: 0;
+  z-index: 85;
+  display: grid;
+  place-items: center;
+  background: #0b163d4a;
+  backdrop-filter: blur(4px);
+}
+.work {
+  display: flex;
+  width: min(948px, 96vw);
+  height: min(756px, 94vh);
+  overflow: hidden;
+  border-radius: 20px;
+  background: #fff;
+  color: #222733;
+  box-shadow: 0 18px 80px #00152d28;
+  --muted: #636e7c;
+  --accent: #1466c1;
+  --line: #e5e9ef;
+  --soft: #f5f7fa;
+  --tint: #e6f2ff;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.dark .work {
+  background: #191b20;
+  color: #f0f4fc;
+  --muted: #a9b6c7;
+  --accent: #80bdff;
+  --line: #343841;
+  --soft: #21252c;
+  --tint: #203855;
+  color-scheme: dark;
+}
+.work aside {
+  display: flex;
+  flex-direction: column;
+  width: 226px;
+  padding: 22px 14px;
+  border-right: 1px solid var(--line);
+  background: linear-gradient(155deg, var(--tint), var(--soft) 190px);
+}
+.work aside > div:first-child {
+  font-size: 16px;
+  letter-spacing: -0.03em;
+  padding-left: 5px;
+}
+.work-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.work svg {
+  flex-shrink: 0;
+}
+.work label:not(.work-row) {
+  display: block;
+}
+.work label,
+.work button {
+  font-weight: 500;
+}
+.work button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+  min-height: 30px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  transition: background 0.15s;
+}
+.work button:hover {
+  background: var(--soft);
+  color: var(--accent);
+}
+.work button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.work .work-chip {
+  border: 1px solid var(--line);
+  padding: 7px 11px;
+}
+.work button[aria-pressed='true'] {
+  background: var(--tint);
+  color: var(--accent);
+  border-color: transparent;
+  font-weight: 600;
+}
+.work .work-go {
+  background: #146ddd;
+  color: white;
+  padding: 8px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.work .work-go:hover {
+  background: #085fc7;
+  color: #fff;
+}
+.work h2 {
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.45;
+  letter-spacing: -0.04em;
+  text-wrap: pretty;
+}
+.work .work-item {
+  display: block;
+  text-align: left;
+  width: 100%;
+  overflow: hidden;
+  padding: 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.work-item small {
+  padding-left: 21px;
+}
+.work-sub,
+.work small,
+.work summary {
+  font-size: 12px;
+  color: var(--muted);
+}
+.work-search {
+  border-bottom: 1px solid var(--line);
+  padding: 8px 3px;
+  margin: 12px 0;
+  color: var(--muted);
+}
+.work .work-search input {
+  border: none;
+  background: transparent;
+  min-width: 0;
+  padding: 2px;
+}
+.work textarea,
+.work input:not([type='checkbox']) {
+  padding: 9px 12px;
+  font-weight: 400;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: transparent;
+  outline-offset: 2px;
+}
+.work textarea {
+  display: block;
+  width: 100%;
+  margin: 7px 0;
+  resize: vertical;
+  min-height: 62px;
+}
+.work textarea:focus,
+.work input:focus {
+  outline: 2px solid var(--accent);
+}
+.work input[type='checkbox'] {
+  accent-color: var(--accent);
+}
+.work .work-info {
+  padding: 10px 18px;
+  color: var(--accent);
+  background: var(--tint);
+  overflow-wrap: anywhere;
+}
+.work-progress {
+  height: 4px;
+  background: var(--line);
+  border-radius: 4px;
+  flex: 1;
+}
+.work-progress.done,
+.work-progress.active {
+  background: #348ef4;
+}
+.work-progress.review,
+.work-progress.blocked {
+  background: #f6ac48;
+}
+.work-step {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+.work-step strong {
+  font-size: 14px;
+  font-weight: 550;
+  min-width: 0;
+}
+.work-index {
+  display: grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  background: var(--soft);
+  border-radius: 50%;
+  font-size: 12px;
+}
+.work-step:is(.done, .active, .review) .work-index {
+  background: var(--tint);
+  color: var(--accent);
+}
+.work-step details,
+.work-step .work-info {
+  margin: 10px 0 0 30px;
+}
+.work pre {
+  user-select: text;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--soft);
+  border-radius: 12px;
+  margin: 8px 0;
+  padding: 14px;
+  line-height: 1.8;
+}
+.work summary {
+  cursor: pointer;
+}
+.work details[open] summary {
+  color: var(--accent);
+}
+.work *:focus-visible {
+  outline-offset: 2px;
+}
+@media (max-width: 900px) {
+  .work aside {
+    width: 197px;
+    padding: 16px 8px;
+  }
+  .work .work-chip {
+    padding: 6px;
+  }
+  .work .px-7 {
+    padding-inline: 16px;
+  }
+}

@@ -307,7 +307,7 @@ export const TurnActivity: React.FC<TurnActivityProps> = ({
             const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
             stickToBottomRef.current = dist <= 18;
           }}
-          className="anim-tab mt-1.5 mb-0.5 w-full max-w-full min-w-0 max-h-60 overflow-y-auto overflow-x-hidden border-s-2 border-base-200/90 dark:border-base-700/80 ps-3 pe-1 space-y-2"
+          className="anim-tab mt-1.5 mb-0.5 w-full max-w-full min-w-0 max-h-60 overflow-y-auto overflow-x-hidden border-s hairline ps-3 pe-1 space-y-2"
         >
           {steps.length === 0 && isRunning && (
             <div className="text-xs text-base-400">추론을 시작하는 중…</div>
@@ -356,7 +356,7 @@ export const TurnActivity: React.FC<TurnActivityProps> = ({
                 </div>
 
                 {(tr.stdout || tr.stderr || (isTerminal && tr.running)) && (
-                  <pre className="w-full max-w-full p-2 rounded-lg bg-base-50 dark:bg-base-850/70 font-mono text-[11px] leading-relaxed text-base-700 dark:text-base-300 whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-36 overflow-x-auto overflow-y-auto">
+                  <pre className="w-full max-w-full p-2 rounded-md bg-black/[0.03] dark:bg-white/[0.04] font-mono text-xs leading-relaxed text-base-700 dark:text-base-300 whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-36 overflow-x-auto overflow-y-auto">
                     {tr.stdout ? maskTerminalDisplay(tr.stdout) : (tr.running ? '출력을 기다리는 중…' : '')}
                     {tr.stderr ? `\n${maskTerminalDisplay(tr.stderr)}` : ''}
                   </pre>

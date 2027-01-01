@@ -13,7 +13,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ request, onDecision 
   return (
     <section
       aria-label="작업 실행 승인 요청"
-      className={`rounded-2xl border p-4 space-y-3 ${
+      className={`rounded-xl border p-4 space-y-3 ${
         isHigh
           ? 'border-red-300 dark:border-red-800 bg-red-50/60 dark:bg-red-950/20'
           : 'border-base-200 dark:border-base-800 bg-base-50 dark:bg-base-850/60'
@@ -24,22 +24,22 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ request, onDecision 
           {isHigh ? (
             <AlertTriangle size={15} className="text-red-600 dark:text-red-400" aria-hidden="true" />
           ) : (
-            <ShieldAlert size={15} className="text-brand" aria-hidden="true" />
+            <ShieldAlert size={15} className="text-amber-500" aria-hidden="true" />
           )}
           <span>{request.title}</span>
         </span>
         <span
-          className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+          className={`px-2 py-0.5 rounded-lg text-[11px] font-medium ${
             isHigh
               ? 'bg-red-500/15 text-red-700 dark:text-red-300'
-              : 'bg-brand/10 text-brand'
+              : 'bg-base-100 dark:bg-base-800 text-base-700 dark:text-base-200'
           }`}
         >
           {isHigh ? '주의 작업 확인' : '실행 전 확인'}
         </span>
       </div>
 
-      <div className="px-3 py-2 rounded-xl bg-base-0 dark:bg-base-900 border border-base-200/70 dark:border-base-800 font-mono text-xs text-base-800 dark:text-base-200 break-all">
+      <div className="max-h-52 overflow-y-auto whitespace-pre-wrap px-3 py-2 rounded-xl bg-base-0 dark:bg-base-900 border border-base-200/70 dark:border-base-800 font-mono text-xs text-base-800 dark:text-base-200 break-all">
         {request.detail}
       </div>
 
@@ -66,20 +66,20 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ request, onDecision 
         <button
           type="button"
           onClick={() => onDecision('approve')}
-          className={`px-3.5 py-1.5 rounded-full inline-flex items-center gap-1.5 text-xs font-medium transition-opacity hover:opacity-90 ${
+          className={`px-3.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium transition-opacity hover:opacity-90 ${
             isHigh
               ? 'bg-red-600 text-white'
               : 'bg-base-900 text-base-0 dark:bg-base-0 dark:text-base-950'
           }`}
         >
           <Check size={13} aria-hidden="true" />
-          <span>승인</span>
+          <span>허용</span>
         </button>
-        {!isHigh && (
+        {!isHigh && !request.threadId.startsWith('project:') && request.toolCall.name !== 'act_on_control' && (
           <button
             type="button"
             onClick={() => onDecision('approve_session')}
-            className="px-3.5 py-1.5 rounded-full border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-900 text-xs font-medium text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-800 transition-colors"
+            className="px-3.5 py-1.5 rounded-lg border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-900 text-xs font-medium text-base-700 dark:text-base-200 hover:bg-base-100 dark:hover:bg-base-800 transition-colors"
           >
             이 대화에서 자동 허용
           </button>
@@ -88,7 +88,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ request, onDecision 
         <button
           type="button"
           onClick={() => onDecision('deny')}
-          className="px-3 py-1.5 rounded-full inline-flex items-center gap-1 text-xs text-base-500 hover:bg-base-200/60 dark:hover:bg-base-800 transition-colors"
+          className="px-3 py-1.5 rounded-lg inline-flex items-center gap-1 text-xs text-base-500 hover:bg-base-200/60 dark:hover:bg-base-800 transition-colors"
         >
           <X size={13} aria-hidden="true" />
           <span>취소</span>

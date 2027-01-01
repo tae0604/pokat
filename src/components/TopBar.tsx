@@ -1,15 +1,20 @@
 import React from 'react';
 import {
-  Bookmark,
+  Bookmark, FolderKanban,
+  ListChecks,
   Minus,
   PanelRight,
   Settings,
   Square,
   X,
 } from 'lucide-react';
+import symbol from '../assets/pokat-symbol.svg';
 import { PokatSidebarLogo } from './PokatWordmark';
 
 interface TopBarProps {
+  onProjects:()=>void; attention:number;
+  onTasks: () => void;
+  taskCount: number;
   hubOpen: boolean;
   inspectorOpen: boolean;
   isMaximized: boolean;
@@ -24,6 +29,7 @@ interface TopBarProps {
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
+  onTasks, taskCount, onProjects, attention,
   hubOpen,
   inspectorOpen,
   isMaximized,
@@ -43,19 +49,22 @@ export const TopBar: React.FC<TopBarProps> = ({
     >
       <div className="pointer-events-auto flex items-center gap-2 min-w-0">
         <div className="flex items-center px-1.5 py-1 opacity-85 hover:opacity-100 transition-opacity">
-          <PokatSidebarLogo
-            height={17}
-            working={isAgentBusy}
-            className="text-base-950 dark:text-base-0"
-          />
+          {isAgentBusy ? (
+            <PokatSidebarLogo height={17} working className="text-base-950 dark:text-base-0" />
+          ) : (
+            <img src={symbol} width={22} height={19} alt="Pokat" />
+          )}
         </div>
 
+        <button type="button" className="btn-ghost h-7 px-2 text-xs" onClick={onProjects} aria-label="프로젝트">
+          <FolderKanban size={16}/>프로젝트{attention>0&&<span className="rounded-full bg-blue-600 text-white px-1.5">{attention}</span>}
+        </button>
         {availableUpdate && onOpenUpdate && (
           <button
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={onOpenUpdate}
-            className="h-6 px-2 rounded-full bg-brand/10 hover:bg-brand/18 text-brand text-[11px] font-medium whitespace-nowrap transition-colors"
+            className="h-6 px-2 rounded-full bg-base-100 dark:bg-base-800 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] text-base-700 dark:text-base-200 text-[11px] font-medium whitespace-nowrap transition-colors"
           >
             v{availableUpdate} 업데이트
           </button>
@@ -65,6 +74,9 @@ export const TopBar: React.FC<TopBarProps> = ({
       <div className="pointer-events-auto flex-1 h-full" data-tauri-drag-region />
 
       <div className="pointer-events-auto flex items-center gap-0.5">
+        <button type="button" className="btn-ghost h-7 px-2 text-xs" onClick={onTasks} title="작업 관리" aria-label="작업 관리">
+          <ListChecks size={16}/>작업{taskCount>0 && <span className="tabular-nums">{taskCount}</span>}
+        </button>
         <button
           type="button"
           onMouseDown={(e) => e.preventDefault()}
@@ -81,7 +93,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 ? 'Pokat 허브 (일시 중지됨)'
                 : 'Pokat 허브'
           }
-          className={`relative size-8 rounded-lg flex items-center justify-center transition-colors ${
+          className={`relative size-7 rounded-md flex items-center justify-center transition-colors ${
             hubOpen
               ? 'bg-base-100/90 dark:bg-white/[0.09] text-base-950 dark:text-white'
               : 'text-base-600 hover:bg-base-100/80 hover:text-base-900 dark:text-base-400 dark:hover:bg-white/[0.07] dark:hover:text-base-100'
@@ -95,7 +107,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             />
           ) : unreadActivityCount > 0 ? (
             <span
-              className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-brand"
+              className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-base-700 dark:bg-base-200"
               aria-hidden="true"
             />
           ) : null}
@@ -107,7 +119,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={onToggleInspector}
           title="PC 제어 패널"
           aria-label="PC 제어 패널 토글"
-          className={`size-8 rounded-lg flex items-center justify-center transition-colors ${
+          className={`size-7 rounded-md flex items-center justify-center transition-colors ${
             inspectorOpen
               ? 'bg-base-100/90 dark:bg-white/[0.09] text-base-950 dark:text-white'
               : 'text-base-600 hover:bg-base-100/80 hover:text-base-900 dark:text-base-400 dark:hover:bg-white/[0.07] dark:hover:text-base-100'
@@ -122,7 +134,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={onOpenSettings}
           title="설정"
           aria-label="설정"
-          className="size-8 rounded-lg flex items-center justify-center text-base-600 hover:bg-base-100/80 hover:text-base-900 dark:text-base-400 dark:hover:bg-white/[0.07] dark:hover:text-base-100 transition-colors"
+          className="size-7 rounded-md flex items-center justify-center text-base-600 hover:bg-base-100/80 hover:text-base-900 dark:text-base-400 dark:hover:bg-white/[0.07] dark:hover:text-base-100 transition-colors"
         >
           <Settings size={15} aria-hidden="true" />
         </button>
