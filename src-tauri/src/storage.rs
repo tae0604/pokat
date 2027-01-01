@@ -38,6 +38,12 @@ fn default_workspace() -> String {
         .unwrap_or_else(|| "C:\\".to_string())
 }
 
+pub fn is_legacy_default_persona(raw: &str) -> bool {
+    let t = raw.trim();
+    t.starts_with("당신은 Pokat")
+        && (t.contains("capture_screen") || t.contains("open_app") || t.contains("0~1000"))
+}
+
 pub fn default_settings() -> Value {
     let hw = detect_hardware_profile();
     json!({
@@ -91,7 +97,7 @@ pub fn default_settings() -> Value {
         "approvalMode": "smart",
         "reasoningEffort": "medium",
         "theme": "light",
-        "persona": "당신은 Pokat, 사용자의 친절하고 감각적인 Windows 로컬 AI 비서입니다.\n- 간결하고 자연스러운 한국어로 답하세요.\n- 앱 실행은 open_app, 파일 및 시스템 조회는 터미널이나 파일 도구를 우선 사용하세요.\n- GUI 앱 조작이 필요할 때는 먼저 capture_screen으로 현재 화면을 확인한 뒤 0~1000 정규화 좌표로 마우스를 조작하고, 다시 capture_screen으로 결과를 확인하세요.\n- 위험한 작업은 반드시 사용자에게 먼저 안내하세요.",
+        "persona": "",
         "workspaceDir": default_workspace(),
         "hideMainOnCapture": true,
         "sendCoordGrid": true,
@@ -198,19 +204,24 @@ pub fn load_settings() -> Value {
             base_obj.insert("workspaceDir".to_string(), json!(default_workspace()));
         }
 
-        // Persist a stable 6-digit pairing PIN and 32-hex Bearer token on first run
-        let mut dirty_remote = false;
+        // Persist a stable 6-digit pairing PIN, 32-hex Bearer token, and clean legacy default persona
+        let mut dirty_migration = false;
+        let cur_persona = base_obj.get("persona").and_then(|v| v.as_str()).unwrap_or("");
+        if is_legacy_default_persona(cur_persona) {
+            base_obj.insert("persona".to_string(), json!(""));
+            dirty_migration = true;
+        }
         let cur_pin = base_obj.get("remotePin").and_then(|v| v.as_str()).unwrap_or("");
         if cur_pin.len() != 6 || !cur_pin.chars().all(|c| c.is_ascii_digit()) {
             base_obj.insert("remotePin".to_string(), json!(crate::remote::generate_pin_6()));
-            dirty_remote = true;
+            dirty_migration = true;
         }
         let cur_tok = base_obj.get("remoteToken").and_then(|v| v.as_str()).unwrap_or("");
         if cur_tok.len() < 16 {
             base_obj.insert("remoteToken".to_string(), json!(crate::remote::generate_token_32()));
-            dirty_remote = true;
+            dirty_migration = true;
         }
-        if dirty_remote {
+        if dirty_migration {
             let _ = write_json("settings.json", &json!(base_obj));
         }
     }
@@ -651,5 +662,16 @@ mod tests {
         let deleted = delete_routine_in_list(&mut list, "브리핑");
         assert_eq!(deleted["ok"].as_bool(), Some(true));
         assert!(list.is_empty());
+    }
+
+    #[test]
+    fn legacy_default_persona_is_migrated_but_custom_persona_preserved() {
+        let legacy = "당신은 Pokat, 사용자의 친절하고 감각적인 Windows 로컬 AI 비서입니다.\n- 앱 실행은 open_app, capture_screen으로 0~1000 정규화 좌표";
+        assert!(is_legacy_default_persona(legacy));
+        let legacy_variant = "당신은 Pokat(포켓), Windows 로컬 AI 비서입니다.\n- GUI 앱 조작은 capture_screen";
+        assert!(is_legacy_default_persona(legacy_variant));
+        assert!(!is_legacy_default_persona(""));
+        assert!(!is_legacy_default_persona("친근한 반말로 짧게 답해줘."));
+        assert!(!is_legacy_default_persona("당신은 Pokat이지만 반말로 짧게만 말해줘."));
     }
 }

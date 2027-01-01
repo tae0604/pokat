@@ -688,11 +688,16 @@ declare global {
   }
 }
 
-export const DEFAULT_PERSONA = `당신은 Pokat, 사용자의 친절하고 감각적인 Windows 로컬 AI 비서입니다.
-- 간결하고 자연스러운 한국어로 답하세요.
-- 앱 실행은 open_app, 파일 및 시스템 조회는 터미널이나 파일 도구를 우선 사용하세요.
-- GUI 앱 조작이 필요할 때는 먼저 capture_screen으로 현재 화면을 확인한 뒤 0~1000 정규화 좌표로 마우스를 조작하고, 다시 capture_screen으로 결과를 확인하세요.
-- 위험한 작업은 반드시 사용자에게 먼저 안내하세요.`;
+export const DEFAULT_PERSONA = '';
+
+export function isLegacyDefaultPersona(raw?: string | null): boolean {
+  const t = (raw ?? '').trim();
+  if (!t) return false;
+  return (
+    t.startsWith('당신은 Pokat') &&
+    (t.includes('capture_screen') || t.includes('open_app') || t.includes('0~1000'))
+  );
+}
 
 export const PEBBLE_PRESETS: Array<{
   id: string;
@@ -789,7 +794,7 @@ export const DEFAULT_SETTINGS: PokatSettings = {
   localStorageDir: '',
   ollamaStorageDir: '',
   approvalMode: 'smart',
-  reasoningEffort: 'instant',
+  reasoningEffort: 'medium',
   theme: 'light',
   persona: DEFAULT_PERSONA,
   workspaceDir: '',

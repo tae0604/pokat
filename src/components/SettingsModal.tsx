@@ -35,6 +35,7 @@ import type {
 import {
   dedupeOllamaModels,
   formatModelDisplayName,
+  isLegacyDefaultPersona,
   normalizeEffort,
   normalizeModelId,
   PROVIDER_META,
@@ -201,7 +202,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab = 'general',
   onClose,
 }) => {
-  const [draft, setDraft] = useState<PokatSettings>(() => JSON.parse(JSON.stringify(settings)));
+  const [draft, setDraft] = useState<PokatSettings>(() => {
+    const cloned = JSON.parse(JSON.stringify(settings)) as PokatSettings;
+    if (isLegacyDefaultPersona(cloned.persona)) {
+      cloned.persona = '';
+    }
+    return cloned;
+  });
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [localEngineTab, setLocalEngineTab] = useState<'local' | 'ollama'>(
     settings.provider === 'ollama' ? 'ollama' : 'local',
@@ -1701,15 +1708,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </SettingRow>
                 </Section>
 
-                <Section title="비서 행동 지침">
+                <Section title="맞춤 지침 (선택)">
+                  <p className="text-[11px] leading-snug text-base-500 dark:text-base-400">
+                    Pokat의 말투나 답변 스타일, 선호하는 작업 방식을 자유롭게 적어둘 수 있습니다. 비워두면 기본 동작으로 실행됩니다.
+                  </p>
                   <textarea
                     id="persona-textarea"
                     name="persona"
-                    rows={5}
-                    aria-label="비서 행동 지침"
+                    rows={4}
+                    aria-label="맞춤 지침"
+                    placeholder="예: 친근한 반말로 짧게 답해줘 / 파일 작업 결과는 표로 정리해줘"
                     value={draft.persona}
                     onChange={(e) => setDraft((p) => ({ ...p, persona: e.target.value }))}
-                    className="w-full p-2.5 rounded-xl border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-850 text-xs leading-relaxed text-base-900 dark:text-base-100 resize-y"
+                    className="w-full p-3 rounded-xl border border-base-200 dark:border-base-700 bg-base-0 dark:bg-base-850 text-xs leading-relaxed text-base-900 dark:text-base-100 placeholder:text-base-400 dark:placeholder:text-base-500 resize-y"
                   />
                 </Section>
               </>

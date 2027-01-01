@@ -446,6 +446,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 e.preventDefault();
                 setSelectedIndex((prev) => Math.max(0, prev - 1));
               } else if (e.key === 'Enter') {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 e.preventDefault();
                 if (e.shiftKey && query.trim()) {
                   onClose();

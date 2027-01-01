@@ -1508,26 +1508,28 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
           const side = p.crouchSide;
           p.crouchKind = 'none';
           if (kind === 'double') {
-            p.omegaY += 14.5 * side;
-            p.velPosY -= 220;
-            p.scaleX = 0.89;
-            p.scaleY = 1.13;
-            p.armL = 0.05;
-            p.armR = 0.05;
-            p.waveTimer = 1.15;
-            flashMood('happy', 1150);
+            p.omegaZ += 3.0 * side;
+            p.omegaY += 2.0 * side;
+            p.velPosY -= 230;
+            p.scaleX = 0.88;
+            p.scaleY = 1.14;
+            p.armL = 0.055;
+            p.armR = 0.055;
+            p.waveTimer = 1.2;
+            flashMood('happy', 1200);
           } else if (kind === 'done') {
-            p.omegaY += 11.5;
-            p.velPosY -= 195;
+            p.omegaZ += 2.2;
+            p.omegaY += 1.6;
+            p.velPosY -= 200;
             p.scaleX = 0.9;
             p.scaleY = 1.12;
             p.armL = 0.05;
             p.armR = 0.05;
-            p.waveTimer = 1.3;
+            p.waveTimer = 1.25;
           } else if (kind === 'tap') {
-            p.omegaZ += 2.6 * side;
-            p.omegaY += 3.8 * side;
-            p.velPosY -= 185;
+            p.omegaZ += 2.2 * side;
+            p.omegaY += 1.6 * side;
+            p.velPosY -= 180;
             p.scaleX = 0.91;
             p.scaleY = 1.11;
             p.armL = 0.042;
@@ -1675,9 +1677,9 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
         }
         const dampRot = omegaMag > 3.0 ? 2.4 : p.hovering ? 8.2 : 6.8;
         const rotDecay = Math.exp(-dampRot * dt);
-        p.omegaX *= rotDecay;
-        p.omegaY *= rotDecay;
-        p.omegaZ *= rotDecay;
+        p.omegaX = clamp(p.omegaX * rotDecay, -6.0, 6.0);
+        p.omegaY = clamp(p.omegaY * rotDecay, -6.0, 6.0);
+        p.omegaZ = clamp(p.omegaZ * rotDecay, -6.0, 6.0);
 
         const nextOmegaMag = Math.hypot(p.omegaX, p.omegaY, p.omegaZ);
         if (nextOmegaMag > 1e-4) {
@@ -2203,9 +2205,6 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
     if (p.dragging) {
       e.stopPropagation();
       const now = performance.now();
-      const dt = Math.max(0.004, Math.min(0.05, (now - p.lastMoveAt) / 1000));
-      const dx = e.clientX - p.lastPointerX;
-      const dy = e.clientY - p.lastPointerY;
       const totalDx = e.clientX - p.dragStartX;
       const totalDy = e.clientY - p.dragStartY;
       const pullDist = Math.hypot(totalDx, totalDy);
@@ -2214,56 +2213,39 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
         p.didDrag = true;
       }
 
-      // True 3D trackball rotation around perpendicular axis (dy, dx, 0) in Y-up view space
-      const stepDist = Math.hypot(dx, dy);
-      if (stepDist > 0.1) {
-        const angle = stepDist * 0.0175;
-        const incQ = quatFromAxisAngle(dy, dx, 0, angle);
-        p.quat = quatNormalize(quatMul(incQ, p.quat));
-        const instSpeed = clamp(angle / dt, 0, 20);
-        const ax = dy / stepDist;
-        const ay = dx / stepDist;
-        p.omegaX = p.omegaX * 0.55 + ax * instSpeed * 0.45;
-        p.omegaY = p.omegaY * 0.55 + ay * instSpeed * 0.45;
-        p.omegaZ *= 0.85;
-      }
+      // Elastic rubber-band follow that keeps the mascot anchored on screen
+      const maxFollow = Math.max(28, size * 0.44);
+      p.posX = maxFollow * Math.tanh(totalDx / 95);
+      p.posY = maxFollow * Math.tanh(totalDy / 95);
 
-      // Elastic pull follow + subtle resistance tremble before release launch
-      const maxFollow = Math.max(26, size * 0.42);
-      let fx = maxFollow * Math.tanh(totalDx / 110);
-      let fy = maxFollow * Math.tanh(totalDy / 110);
-      if (pullDist > 105) {
-        const tension = clamp((pullDist - 105) / 55, 0, 1);
-        fx += Math.sin(p.time * 42) * tension * 0.9;
-        fy += Math.cos(p.time * 46) * tension * 0.7;
-      }
-      p.posX = fx;
-      p.posY = fy;
+      // Bounded front-facing 3D tilt toward the pull vector (never flips backwards)
+      const tiltYaw = clamp(Math.tanh(totalDx / 110) * 0.56, -0.58, 0.58);
+      const tiltPitch = clamp(Math.tanh(totalDy / 110) * 0.42, -0.44, 0.44);
+      const tiltRoll = clamp(-Math.tanh(totalDx / 130) * 0.24, -0.26, 0.26);
+      const dragTargetQ = quatFromEulerYXZ(tiltYaw, tiltPitch, tiltRoll);
+      p.quat = quatSlerp(p.quat, dragTargetQ, 0.38);
+      p.omegaX = 0;
+      p.omegaY = 0;
+      p.omegaZ = 0;
 
-      if (pullDist > 26) {
-        const str = Math.min(0.16, ((pullDist - 26) / 145) * 0.16);
+      // Smooth mochi stretch, gaze, and arm flare along pull direction
+      if (pullDist > 10) {
+        const str = Math.min(0.22, Math.tanh((pullDist - 10) / 130) * 0.22);
         p.stretchX = (totalDx / pullDist) * str;
         p.stretchY = (-totalDy / pullDist) * str;
       } else {
         p.stretchX = 0;
         p.stretchY = 0;
       }
-      p.pullingMood = pullDist > 72;
+      p.pullingMood = pullDist > 58;
+      p.targetLookX = clamp(Math.tanh(totalDx / 100) * 0.044, -0.048, 0.048);
+      p.targetLookY = clamp(-Math.tanh(totalDy / 100) * 0.036, -0.042, 0.042);
+      p.armL = clamp(-Math.tanh(totalDy / 110) * 0.038 + Math.tanh(totalDx / 120) * 0.022, -0.055, 0.055);
+      p.armR = clamp(-Math.tanh(totalDy / 110) * 0.038 - Math.tanh(totalDx / 120) * 0.022, -0.055, 0.055);
 
       p.lastPointerX = e.clientX;
       p.lastPointerY = e.clientY;
       p.lastMoveAt = now;
-
-      // Auto-snap away only if pulled extreme distance while still holding
-      if (pullDist > 220) {
-        try {
-          e.currentTarget.releasePointerCapture(e.pointerId);
-        } catch {
-          // ignore
-        }
-        triggerLaunch(totalDx, totalDy);
-        return;
-      }
 
       renderFrame();
       return;
@@ -2323,15 +2305,17 @@ export const PokatMascot: React.FC<PokatMascotProps> = ({
       // ignore
     }
 
-    if (p.didDrag && pullDist > 155) {
-      triggerLaunch(totalDx, totalDy);
-      return;
-    }
-
     if (p.didDrag) {
-      if (Math.hypot(p.omegaX, p.omegaY) > 7.5) {
-        p.waveTimer = 0.85;
-        flashMood('happy', 1000);
+      p.velPosX = -p.posX * 4.2;
+      p.velPosY = -p.posY * 4.2;
+      p.velStretchX = -p.stretchX * 5.0;
+      p.velStretchY = -p.stretchY * 5.0;
+      p.omegaX = 0;
+      p.omegaY = 0;
+      p.omegaZ = clamp(-p.posX * 0.075, -2.2, 2.2);
+      if (pullDist > 52) {
+        p.waveTimer = 0.9;
+        flashMood('happy', 1050);
       }
       startLoop();
       return;

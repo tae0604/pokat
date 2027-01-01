@@ -230,7 +230,7 @@ export const TurnActivity: React.FC<TurnActivityProps> = ({
   );
 
   return (
-    <div className="mb-1">
+    <div className="mb-1.5 w-full max-w-full min-w-0">
       <button
         type="button"
         onClick={() => canExpand && setOpen((v) => !v)}
@@ -273,7 +273,7 @@ export const TurnActivity: React.FC<TurnActivityProps> = ({
             const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
             stickToBottomRef.current = dist <= 18;
           }}
-          className="anim-tab mt-1.5 mb-0.5 max-h-60 overflow-y-auto border-s-2 border-base-200/90 dark:border-base-700/80 ps-3 pe-1 space-y-2"
+          className="anim-tab mt-1.5 mb-0.5 w-full max-w-full min-w-0 max-h-60 overflow-y-auto overflow-x-hidden border-s-2 border-base-200/90 dark:border-base-700/80 ps-3 pe-1 space-y-2"
         >
           {steps.length === 0 && isRunning && (
             <div className="text-xs text-base-400">추론을 시작하는 중…</div>
@@ -284,7 +284,7 @@ export const TurnActivity: React.FC<TurnActivityProps> = ({
               return (
                 <div
                   key={s.id}
-                  className="text-xs leading-relaxed text-base-500 dark:text-base-400 whitespace-pre-wrap break-words"
+                  className="w-full min-w-0 text-xs leading-relaxed text-base-500 dark:text-base-400 whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
                 >
                   {s.text}
                 </div>
@@ -299,11 +299,12 @@ export const TurnActivity: React.FC<TurnActivityProps> = ({
             const isImgExpanded = expandedImageId === s.id;
 
             return (
-              <div key={s.id} className="space-y-1">
-                <div className="flex items-center gap-1.5 text-xs min-w-0">
+              <div key={s.id} className="space-y-1 w-full min-w-0">
+                <div className="flex items-center gap-1.5 text-xs w-full min-w-0 overflow-hidden">
                   {stepIcon(tr)}
                   <span
-                    className={`truncate ${
+                    title={headerText}
+                    className={`min-w-0 flex-1 truncate ${
                       !tr.ok
                         ? 'text-red-600 dark:text-red-400'
                         : isTerminal
@@ -321,14 +322,14 @@ export const TurnActivity: React.FC<TurnActivityProps> = ({
                 </div>
 
                 {(tr.stdout || tr.stderr || (isTerminal && tr.running)) && (
-                  <pre className="p-2 rounded-lg bg-base-50 dark:bg-base-850/70 font-mono text-[11px] leading-relaxed text-base-700 dark:text-base-300 whitespace-pre-wrap break-words max-h-36 overflow-y-auto">
+                  <pre className="w-full max-w-full p-2 rounded-lg bg-base-50 dark:bg-base-850/70 font-mono text-[11px] leading-relaxed text-base-700 dark:text-base-300 whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-36 overflow-x-auto overflow-y-auto">
                     {tr.stdout || (tr.running ? '출력을 기다리는 중…' : '')}
                     {tr.stderr ? `\n${tr.stderr}` : ''}
                   </pre>
                 )}
 
                 {tr.diff && (
-                  <div className="diff-well">
+                  <div className="diff-well w-full max-w-full">
                     {tr.diff.split('\n').map((line, i) => {
                       const cls =
                         line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')

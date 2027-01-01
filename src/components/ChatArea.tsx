@@ -156,6 +156,14 @@ const QUICK_ACTIONS = [
   },
 ] as const;
 
+function hasRichMarkdownBlock(content: string): boolean {
+  if (content.length > 220) return true;
+  if (/```/.test(content)) return true;
+  if (/^\s*#{1,3}\s/m.test(content)) return true;
+  if (/\n\s*\|.+\|/.test(content) || /^\s*\|.+\|/.test(content)) return true;
+  return false;
+}
+
 function formatTime(ts: number): string {
   try {
     return new Date(ts).toLocaleTimeString('ko-KR', {
@@ -372,6 +380,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [text, setText] = useState('');
   const [attached, setAttached] = useState<{ base64: string; mimeType: string } | null>(null);
   const [attachedFiles, setAttachedFiles] = useState<AttachedFileItem[]>([]);
+  const [attachNotice, setAttachNotice] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -637,6 +646,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     return `${(bytes / 1024).toFixed(bytes < 10240 ? 1 : 0)} KB`;
   };
 
+  const showAttachNotice = (msg: string) => {
+    setAttachNotice(msg);
+    window.setTimeout(() => {
+      setAttachNotice((prev) => (prev === msg ? null : prev));
+    }, 3500);
+  };
+
   const handleFilesSelected = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     Array.from(fileList).forEach((file) => {
@@ -655,13 +671,23 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         reader.readAsDataURL(file);
         return;
       }
-      if (file.size > 64 * 1024) return;
+      if (file.size > 256 * 1024) {
+        showAttachNotice(`${file.name}은(는) 256 KB를 초과해 첨부하지 못했습니다.`);
+        return;
+      }
       const reader = new FileReader();
       reader.onload = () => {
-        const content = typeof reader.result === 'string' ? reader.result : '';
-        if (!content) return;
+        const rawContent = typeof reader.result === 'string' ? reader.result : '';
+        if (!rawContent) return;
+        const content =
+          rawContent.length > 48_000
+            ? `${rawContent.slice(0, 48_000)}\n\n[이후 내용은 길이 제한으로 생략됨]`
+            : rawContent;
         setAttachedFiles((prev) => {
-          if (prev.length >= 4) return prev;
+          if (prev.length >= 4) {
+            showAttachNotice('텍스트 파일은 한 번에 최대 4개까지 첨부할 수 있습니다.');
+            return prev;
+          }
           return [
             ...prev,
             {
@@ -1038,6 +1064,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             : 'relative z-20 max-w-[740px] w-full mx-auto rounded-[26px] border border-base-200/85 dark:border-base-700/75 bg-base-0/95 dark:bg-base-850/92 backdrop-blur-xl shadow-[0_4px_16px_rgba(0,0,0,0.05),0_12px_32px_-10px_rgba(0,0,0,0.09)] dark:shadow-[0_10px_32px_-8px_rgba(0,0,0,0.55)] px-4 pt-3 pb-2.5 transition-[border-color,box-shadow] duration-150 focus-within:border-base-300 dark:focus-within:border-base-600'
         }
       >
+        {attachNotice && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mb-2 px-2.5 py-1.5 rounded-xl bg-amber-500/12 text-amber-700 dark:text-amber-300 text-[11.5px]"
+          >
+            {attachNotice}
+          </div>
+        )}
+
         {(attached || attachedFiles.length > 0) && (
           <div className="mb-2 flex flex-wrap items-center gap-1.5">
             {attached && (
@@ -1109,6 +1145,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           }}
           onPaste={handlePaste}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
               submit();
@@ -1379,7 +1416,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               <button
                 type="button"
                 onClick={submit}
-                disabled={!text.trim() && !attached}
+                disabled={!text.trim() && !attached && attachedFiles.length === 0}
                 aria-label="메시지 전송"
                 className="size-8 rounded-full flex items-center justify-center bg-brand text-white hover:bg-[#0066dd] active:scale-95 disabled:bg-brand/45 disabled:text-white/80 transition-[transform,background-color,color,opacity] duration-150 shrink-0"
               >
@@ -1519,6 +1556,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Escape') {
                 e.preventDefault();
                 onCloseChatSearch?.();
@@ -1578,7 +1616,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       {/* Top fade behind floating mascot */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute top-0 inset-x-0 h-24 z-20 bg-gradient-to-b from-base-0 via-base-0/88 to-transparent dark:from-base-900 dark:via-base-900/88 dark:to-transparent"
+        className="pointer-events-none absolute top-0 inset-x-0 h-28 z-20 bg-gradient-to-b from-base-0 via-base-0/88 to-transparent dark:from-base-900 dark:via-base-900/88 dark:to-transparent"
       />
 
       {/* Floating top-center interactive 3D mascot + separate status pill trigger */}
@@ -1937,13 +1975,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       <div
                         className={
                           turn.source === 'proactive'
-                            ? `w-full min-w-0 rounded-2xl px-4 py-3 border border-amber-500/25 bg-amber-500/[0.06] text-base-900 dark:text-base-100 ${
+                            ? `w-full min-w-0 rounded-[22px] rounded-bl-[6px] px-4.5 py-3.5 border border-amber-500/25 bg-amber-500/[0.06] text-base-900 dark:text-base-100 ${
                                 activeSearchId === turn.id ? 'ring-2 ring-brand/55' : ''
                               }`
-                            : `w-full min-w-0 py-0.5 text-base-900 dark:text-base-100 ${
-                                activeSearchId === turn.id
-                                  ? 'rounded-xl px-2.5 py-2 -mx-2.5 ring-2 ring-brand/55'
-                                  : ''
+                            : `chat-bubble-ai ${
+                                hasRichMarkdownBlock(turn.content) ? 'w-full' : 'w-fit max-w-[min(88%,620px)]'
+                              } min-w-0 max-w-full rounded-[22px] rounded-bl-[6px] px-4.5 py-3 text-base-900 dark:text-base-100 ${
+                                activeSearchId === turn.id ? 'ring-2 ring-brand/55' : ''
                               }`
                         }
                       >
@@ -1955,7 +1993,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                           {turn.isStreaming && <span className="stream-caret" aria-hidden="true" />}
                         </div>
                       </div>
-                    ) : turnIsRunning ? (
+                    ) : turnIsRunning && !turn.activeTool ? (
                       <div
                         className="inline-flex items-center gap-1.5 rounded-[22px] rounded-bl-[6px] px-4 py-3.5 bg-base-50 dark:bg-base-850/90 border border-base-200/70 dark:border-base-800/85"
                         aria-label="답변 작성 중"

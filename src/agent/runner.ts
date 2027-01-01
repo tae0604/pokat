@@ -832,6 +832,10 @@ export async function runAgentTurn(params: {
 
           toolResults[resultIdx] = result;
           upsertToolMessage();
+          if (callbacks.shouldAbort()) {
+            abortedDuringTools = true;
+            break;
+          }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           toolResults[resultIdx] = {
@@ -1070,7 +1074,9 @@ async function executeToolCall(
         name: tc.name,
         ok,
         summary: res.killed
-          ? `시간 초과로 중단됨 (${command.slice(0, 40)})`
+          ? ctx.shouldAbort()
+            ? '사용자가 중단함'
+            : `시간 초과로 중단됨 (${command.slice(0, 40)})`
           : `종료 코드 ${res.exitCode} (${res.durationMs}\u00A0ms)`,
         command: res.command,
         stdout: res.stdout,

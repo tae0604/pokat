@@ -18,6 +18,7 @@ import {
   type ProviderId,
   type ReasoningEffort,
   type ThemeMode,
+  type ToolResult,
   type UpdateCheckResult,
   type UpdateProgressEvent,
 } from '../shared/types';
@@ -65,11 +66,90 @@ function createMainThread(seedMessages: ChatMessage[] = []): ChatThread {
   };
 }
 
+function sanitizeMessagesOnLoad(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((m) => {
+    const next: ChatMessage = { ...m };
+    if (next.status === 'streaming') {
+      next.status = next.content?.trim() ? 'done' : 'stopped';
+    }
+    if (next.toolResults && next.toolResults.some((tr) => tr.running)) {
+      next.toolResults = next.toolResults.map((tr) =>
+        tr.running
+          ? {
+              ...tr,
+              running: false,
+              ok: false,
+              summary: tr.summary.endsWith('중…') ? '중단됨' : tr.summary,
+            }
+          : tr,
+      );
+    }
+    return next;
+  });
+}
+
+function stripMarkdownForSummary(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/^[#>*\-\s|]+/gm, ' ')
+    .replace(/[|*_~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 130);
+}
+
+function classifyTurnActivity(tools: ToolResult[]): {
+  kind: DotActivityItem['kind'];
+  title: string;
+} {
+  const names = new Set(tools.map((t) => t.name));
+  if (names.has('create_schedule')) {
+    return { kind: 'reminder', title: '포켓이 예약을 추가함' };
+  }
+  if (names.has('toggle_schedule') || names.has('delete_schedule')) {
+    return { kind: 'schedule', title: '포켓이 예약을 변경함' };
+  }
+  if (names.has('save_memory')) {
+    return { kind: 'turn', title: '장기 기억 저장됨' };
+  }
+  if (names.has('get_pc_history')) {
+    return { kind: 'turn', title: 'PC 활동 기록 분석' };
+  }
+  if (
+    names.has('run_terminal') ||
+    names.has('write_file') ||
+    names.has('read_file') ||
+    names.has('list_files') ||
+    names.has('search_files')
+  ) {
+    return { kind: 'turn', title: 'PC 파일 및 터미널 작업' };
+  }
+  if (
+    names.has('open_app') ||
+    names.has('play_youtube') ||
+    names.has('browser_search') ||
+    names.has('batch_actions') ||
+    names.has('system_control') ||
+    names.has('close_window') ||
+    names.has('focus_window') ||
+    Array.from(names).some((n) => n.startsWith('mouse_') || n.startsWith('keyboard_'))
+  ) {
+    return { kind: 'turn', title: 'PC 앱 및 화면 제어' };
+  }
+  if (names.has('web_search') || names.has('web_fetch')) {
+    return { kind: 'turn', title: '웹 정보 확인 완료' };
+  }
+  return { kind: 'turn', title: '포켓 작업 완료' };
+}
+
 function unifyMainThread(loaded: ChatThread[]): ChatThread {
   const existingMain = loaded.find((t) => t.id === MAIN_THREAD_ID);
   if (existingMain) {
     return {
       ...existingMain,
+      messages: sanitizeMessagesOnLoad(existingMain.messages ?? []),
       enableTerminal: existingMain.enableTerminal ?? true,
       enableComputerUse: existingMain.enableComputerUse ?? true,
       enableWebSearch: existingMain.enableWebSearch !== false,
@@ -80,7 +160,7 @@ function unifyMainThread(loaded: ChatThread[]): ChatThread {
     .sort((a, b) => b.updatedAt - a.updatedAt)[0];
   if (latestNonEmpty) {
     return {
-      ...createMainThread(latestNonEmpty.messages),
+      ...createMainThread(sanitizeMessagesOnLoad(latestNonEmpty.messages)),
       createdAt: latestNonEmpty.createdAt,
       updatedAt: latestNonEmpty.updatedAt,
       enableTerminal: latestNonEmpty.enableTerminal ?? true,
@@ -127,6 +207,16 @@ export const App: React.FC = () => {
     null,
   );
   const abortRef = useRef(false);
+  const pendingTriggersRef = useRef<
+    Array<{
+      prompt: string;
+      enableTerminal: boolean;
+      enableComputerUse: boolean;
+      source: 'schedule' | 'proactive';
+      sourceLabel: string;
+      routineId?: string;
+    }>
+  >([]);
 
   const [terminalLog, setTerminalLog] = useState('');
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
@@ -232,7 +322,9 @@ export const App: React.FC = () => {
 
   const updateSettings = useCallback(
     async (next: PokatSettings) => {
+      settingsRef.current = next;
       const saved = await window.pokat.saveSettings(next);
+      settingsRef.current = saved;
       setSettings(saved);
       if (saved.provider === 'ollama') {
         void refreshOllama(saved.providers.ollama.baseUrl);
@@ -241,6 +333,14 @@ export const App: React.FC = () => {
       }
     },
     [refreshLocalEngine, refreshOllama],
+  );
+
+  const patchSettings = useCallback(
+    async (patch: Partial<PokatSettings>) => {
+      const merged: PokatSettings = { ...settingsRef.current, ...patch };
+      await updateSettings(merged);
+    },
+    [updateSettings],
   );
 
   const handleSendInMain = useCallback(
@@ -325,11 +425,11 @@ export const App: React.FC = () => {
           .reverse()
           .find((m) => m.role === 'assistant' && (m.content || m.errorText));
         const ok = Boolean(lastAsst && !lastAsst.errorText && lastAsst.status !== 'error');
-        const summary = (lastAsst?.content || lastAsst?.errorText || '작업을 마쳤습니다.')
-          .replace(/\s+/g, ' ')
-          .slice(0, 140);
+        const summary = stripMarkdownForSummary(
+          lastAsst?.content || lastAsst?.errorText || '작업을 마쳤습니다.',
+        ) || '작업을 마쳤습니다.';
 
-        // Record scheduled / briefing results into Dot Activity feed and routine summary
+        // Record scheduled / briefing results into activity feed and routine summary
         if (overrides?.source === 'schedule' || overrides?.source === 'proactive') {
           const kind = overrides.source === 'proactive' ? 'briefing' : 'schedule';
           const title = overrides.sourceLabel || (kind === 'briefing' ? '아침 데일리 브리핑' : '예약 실행');
@@ -358,6 +458,24 @@ export const App: React.FC = () => {
                 .catch(() => {});
             }
           }
+        } else {
+          // Auto-populate activity feed for regular user turns that executed real tools
+          const turnTools = result.messages
+            .slice(baseMessages.length)
+            .flatMap((m) => (m.role === 'tool' && m.toolResults ? m.toolResults : []));
+          if (turnTools.length > 0) {
+            const meta = classifyTurnActivity(turnTools);
+            const nextAct = await window.pokat
+              .appendActivity({
+                kind: meta.kind,
+                title: meta.title,
+                summary,
+                status: ok ? 'ok' : 'error',
+                read: true,
+              })
+              .catch(() => null);
+            if (nextAct) setActivity(nextAct);
+          }
         }
 
         // Smart desktop notification policy (background / always / never)
@@ -377,6 +495,22 @@ export const App: React.FC = () => {
         }
       } finally {
         persistThreads(threadsRef.current, true);
+        if (!abortRef.current && !settingsRef.current.dotPaused && pendingTriggersRef.current.length > 0) {
+          const nextTrig = pendingTriggersRef.current.shift();
+          if (nextTrig) {
+            window.setTimeout(() => {
+              if (!isAgentBusyRef.current && !settingsRef.current.dotPaused) {
+                void handleSendInMain(nextTrig.prompt, null, {
+                  enableTerminal: nextTrig.enableTerminal,
+                  enableComputerUse: nextTrig.enableComputerUse,
+                  source: nextTrig.source,
+                  sourceLabel: nextTrig.sourceLabel,
+                  routineId: nextTrig.routineId,
+                });
+              }
+            }, 250);
+          }
+        }
       }
     },
     [persistThreads],
@@ -522,81 +656,74 @@ export const App: React.FC = () => {
         {
           id: 'sm_u0',
           role: 'user',
-          content: '엔믹스가 누구야?',
+          content: '다운로드 폴더에서 오래된 sha256 임시 파일 확인해줘',
           createdAt: now - 12 * 60_000,
         },
         {
-          id: 'sm_asst_ws',
+          id: 'sm_asst_t0',
           role: 'assistant',
+          thinking:
+            '사용자가 다운로드 폴더에서 원본 파일 없이 남아 있는 sha256 임시 파일 목록을 확인해 달라고 요청했습니다. 안전한 조회를 위해 삭제 없이 먼저 PowerShell로 경로와 크기를 집계해 비교표로 정리하겠습니다.',
+          thinkingMs: 1800,
           content: '',
           createdAt: now - 12 * 60_000 + 800,
           toolCalls: [
             {
-              id: 'ws_1',
-              name: 'web_search',
-              args: { query: '엔믹스', maxResults: 5 },
+              id: 't_long',
+              name: 'run_terminal',
+              args: { command: 'Get-ChildItem' },
             },
           ],
           status: 'done',
         },
         {
-          id: 'sm_tool_ws',
+          id: 'sm_tool_t0',
           role: 'tool',
           content: '',
           createdAt: now - 12 * 60_000 + 1800,
           toolResults: [
             {
-              callId: 'ws_1',
-              name: 'web_search',
+              callId: 't_long',
+              name: 'run_terminal',
               ok: true,
-              summary: '“엔믹스” 검색 결과 5건',
+              command:
+                "Get-ChildItem -Path C:\\Users\\aeyey\\Downloads -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'sha256-*' -and $_.Length -gt 1048576 } | Select-Object Name, @{Name='SizeMB';Expression={[math]::Round($_.Length/1MB,1)}}, LastWriteTime | Sort-Object SizeMB -Descending | Format-Table -AutoSize",
+              summary: '종료 코드 0 (68\u00A0ms)',
+              stdout:
+                'sha256-9a3f11c40be8.tmp  142.4 MB\nsha256-0c772e89d112.tmp   88.0 MB\nsha256-4f218c10aa9e.tmp   31.2 MB\n',
+              exitCode: 0,
             },
           ],
         },
         {
           id: 'sm_a0',
           role: 'assistant',
-          thinking: '검색 결과에서 소속사와 데뷔 시점, 멤버 구성을 정확히 확인해 정리합니다.',
-          thinkingMs: 2000,
-          content:
-            '웹 검색 결과 기준으로 **NMIXX(엔믹스)**는 **JYP엔터테인먼트** 소속 6인조 걸그룹입니다. 2022년 2월 데뷔했으며 **릴리, 해원, 설윤, 배이, 지우, 규진**으로 구성되어 있습니다.',
+          content: '확인 완료했습니다. 총 **3개(261.6 MB)**의 임시 파일이 남아 있습니다.',
           createdAt: now - 12 * 60_000 + 3500,
           status: 'done',
         },
         {
           id: 'sm_u1',
           role: 'user',
-          content: '내 PC 그래픽카드 확인하고 메모장 열어줘',
+          content: '모델별 차이랑 정리 스크립트 알려줘',
           createdAt: now - 45_000,
-        },
-        {
-          id: 'sm_t1',
-          role: 'tool',
-          content: '',
-          createdAt: now - 40_000,
-          toolResults: [
-            {
-              callId: 'c1',
-              name: 'run_terminal',
-              ok: true,
-              command: 'nvidia-smi --query-gpu=name,memory.total --format=csv,noheader',
-              summary: '종료 코드 0 (42\u00A0ms)',
-              stdout: 'NVIDIA GeForce RTX 5070, 12227 MiB\n',
-              exitCode: 0,
-            },
-            {
-              callId: 'c2',
-              name: 'open_app',
-              ok: true,
-              summary: 'notepad.exe 실행했습니다',
-            },
-          ],
         },
         {
           id: 'sm_a1',
           role: 'assistant',
-          content:
-            '현재 PC의 **RTX 5070 (12\u00A0GB VRAM)** 사양을 확인하고 메모장을 열었습니다. 지금은 내장 `Pebble 1.0 Pro` 모델로 빠르게 실행 중입니다.',
+          content: `현재 PC(RTX 5070, 12 GB VRAM) 기준 권장 구성 비교입니다.
+
+| 모델 | 권장 용량 | 속도 | 특징 |
+| --- | --- | --- | --- |
+| Pebble 1.0 Mini | 0.7 GB | 120 tok/s | 저사양 공통 초경량 |
+| Pebble 1.0 Lite | 1.8 GB | 82 tok/s | 노트북 균형형 |
+| Pebble 1.0 Pro | 3.2 GB | 54 tok/s | 기본 올라운더 추천 |
+
+\`\`\`powershell
+Get-ChildItem "$HOME\\Downloads" -Filter "sha256-*" | Remove-Item -WhatIf
+\`\`\`
+
+삭제 전에 \`-WhatIf\`로 대상을 먼저 확인하면 안전합니다.`,
           createdAt: now - 35_000,
           status: 'done',
         },
@@ -633,6 +760,40 @@ export const App: React.FC = () => {
 
     window.__pokatSmokePreviewActivity = (tab) => {
       setSettingsOpen(false);
+      const now = Date.now();
+      setActivity((prev) =>
+        prev.length > 0
+          ? prev
+          : [
+              {
+                id: 'sm_act_1',
+                kind: 'turn',
+                title: 'PC 파일 및 터미널 작업',
+                summary: '다운로드 폴더 임시 파일 3개(261.6 MB)를 안전하게 조회하고 목록을 정리했습니다.',
+                createdAt: now - 2 * 60_000,
+                read: true,
+                status: 'ok',
+              },
+              {
+                id: 'sm_act_2',
+                kind: 'reminder',
+                title: '포켓이 예약을 추가함',
+                summary: '30분 뒤 스트레칭 알림을 등록했습니다.',
+                createdAt: now - 14 * 60_000,
+                read: false,
+                status: 'ok',
+              },
+              {
+                id: 'sm_act_3',
+                kind: 'briefing',
+                title: '아침 데일리 브리핑',
+                summary: '서울 맑음 2도, 주요 IT 뉴스 3건 및 C 드라이브 여유 공간 점검 완료.',
+                createdAt: now - 2 * 3_600_000,
+                read: true,
+                status: 'ok',
+              },
+            ],
+      );
       setActivityInitialTab(tab ?? 'activity');
       setRoutinesOpen(true);
     };
@@ -714,13 +875,30 @@ export const App: React.FC = () => {
       setActionLogs((prev) => [...prev.slice(-80), entry]);
     });
     const uRoutine = window.pokat.onRoutineTrigger((rt) => {
-      if (isAgentBusyRef.current || settingsRef.current.dotPaused) return;
-      void handleSendInMain(rt.prompt, null, {
+      if (settingsRef.current.dotPaused) return;
+      const item = {
+        prompt: rt.prompt,
         enableTerminal: rt.enableTerminal ?? true,
         enableComputerUse: rt.enableComputerUse ?? false,
-        source: 'schedule',
+        source: 'schedule' as const,
         sourceLabel: rt.name,
         routineId: rt.id,
+      };
+      if (isAgentBusyRef.current) {
+        const exists = pendingTriggersRef.current.some((q) =>
+          q.routineId ? q.routineId === item.routineId : q.sourceLabel === item.sourceLabel,
+        );
+        if (!exists && pendingTriggersRef.current.length < 5) {
+          pendingTriggersRef.current.push(item);
+        }
+        return;
+      }
+      void handleSendInMain(item.prompt, null, {
+        enableTerminal: item.enableTerminal,
+        enableComputerUse: item.enableComputerUse,
+        source: item.source,
+        sourceLabel: item.sourceLabel,
+        routineId: item.routineId,
       });
     });
     const uRoutinesUpdated = window.pokat.onRoutinesUpdated((next) => {
@@ -752,17 +930,27 @@ export const App: React.FC = () => {
           [{ ...current, id: MAIN_THREAD_ID, messages: [...current.messages, cardMsg], updatedAt: Date.now() }],
           true,
         );
-      } else if (ev.kind === 'briefing' && !isAgentBusyRef.current) {
-        void handleSendInMain(
-          ev.prompt || '오늘 날짜의 주요 뉴스, 날씨, 내 PC 상태를 간단히 정리해줘.',
-          null,
-          {
-            enableTerminal: true,
-            enableComputerUse: false,
-            source: 'proactive',
-            sourceLabel: ev.title,
-          },
-        );
+      } else if (ev.kind === 'briefing') {
+        const item = {
+          prompt: ev.prompt || '오늘 날짜의 주요 뉴스, 날씨, 내 PC 상태를 간단히 정리해줘.',
+          enableTerminal: true,
+          enableComputerUse: false,
+          source: 'proactive' as const,
+          sourceLabel: ev.title,
+        };
+        if (isAgentBusyRef.current) {
+          const exists = pendingTriggersRef.current.some((q) => q.sourceLabel === item.sourceLabel);
+          if (!exists && pendingTriggersRef.current.length < 5) {
+            pendingTriggersRef.current.push(item);
+          }
+          return;
+        }
+        void handleSendInMain(item.prompt, null, {
+          enableTerminal: item.enableTerminal,
+          enableComputerUse: item.enableComputerUse,
+          source: item.source,
+          sourceLabel: item.sourceLabel,
+        });
       }
     });
     const uDotPause = window.pokat.onDotPauseToggled((paused) => {
@@ -814,6 +1002,7 @@ export const App: React.FC = () => {
       abortRef.current = true;
       void window.pokat.emergencyStop();
     }
+    setChatSearchOpen(false);
     const cleared = createMainThread();
     persistThreads([cleared], true);
     setStatus({ state: 'idle', text: '대기 중' });
@@ -944,7 +1133,7 @@ export const App: React.FC = () => {
           }}
           onPickWorkspace={async () => {
             const picked = await window.pokat.pickFolder();
-            if (picked) void updateSettings({ ...settings, workspaceDir: picked });
+            if (picked) void patchSettings({ workspaceDir: picked });
           }}
           onClearTimeline={handleClearTimeline}
           onOpenUpdate={() => {
@@ -958,9 +1147,8 @@ export const App: React.FC = () => {
           }}
           onToggleInspector={() => setInspectorOpen((v) => !v)}
           onToggleTheme={() =>
-            void updateSettings({
-              ...settings,
-              theme: settings.theme === 'light' ? 'dark' : 'light',
+            void patchSettings({
+              theme: settingsRef.current.theme === 'light' ? 'dark' : 'light',
             })
           }
           onOpenSettings={() => setSettingsOpen(true)}
@@ -990,7 +1178,7 @@ export const App: React.FC = () => {
               setPaletteOpen(true);
             }}
             onToggleDotPaused={(paused) =>
-              void updateSettings({ ...settings, dotPaused: paused })
+              void patchSettings({ dotPaused: paused })
             }
             onOpenDotActivity={(tab) => {
               setActivityInitialTab(tab ?? 'activity');
@@ -1012,16 +1200,15 @@ export const App: React.FC = () => {
               ]);
             }}
             onSelectProvider={(pid: ProviderId) =>
-              void updateSettings({ ...settings, provider: pid })
+              void patchSettings({ provider: pid })
             }
             onSelectLocalModel={(model: string) => {
               if (normalizeModelId(model) === 'pebble-ultra') return;
-              void updateSettings({
-                ...settings,
+              void patchSettings({
                 provider: 'local',
                 providers: {
-                  ...settings.providers,
-                  local: { ...settings.providers.local, model },
+                  ...settingsRef.current.providers,
+                  local: { ...settingsRef.current.providers.local, model },
                 },
               });
             }}
@@ -1031,20 +1218,19 @@ export const App: React.FC = () => {
             }}
             onSelectOllamaModel={(model: string) => {
               if (normalizeModelId(model) === 'pebble-ultra') return;
-              void updateSettings({
-                ...settings,
+              void patchSettings({
                 provider: 'ollama',
                 providers: {
-                  ...settings.providers,
-                  ollama: { ...settings.providers.ollama, model },
+                  ...settingsRef.current.providers,
+                  ollama: { ...settingsRef.current.providers.ollama, model },
                 },
               });
             }}
             onSelectReasoningEffort={(effort: ReasoningEffort) =>
-              void updateSettings({ ...settings, reasoningEffort: effort })
+              void patchSettings({ reasoningEffort: effort })
             }
             onSelectApprovalMode={(mode: ApprovalMode) =>
-              void updateSettings({ ...settings, approvalMode: mode })
+              void patchSettings({ approvalMode: mode })
             }
             onRegenerateLast={() => {
               if (isAgentBusy) return;
@@ -1220,10 +1406,10 @@ export const App: React.FC = () => {
           activity={activity}
           routines={routines}
           onToggleDotPaused={(paused) =>
-            void updateSettings({ ...settings, dotPaused: paused })
+            void patchSettings({ dotPaused: paused })
           }
           onToggleComputerHistory={(enabled) =>
-            void updateSettings({ ...settings, computerHistoryEnabled: enabled })
+            void patchSettings({ computerHistoryEnabled: enabled })
           }
           onMarkAllRead={() => {
             void window.pokat
@@ -1294,36 +1480,34 @@ export const App: React.FC = () => {
             setRoutinesOpen(true);
           }}
           onTogglePause={(paused) =>
-            void updateSettings({ ...settings, dotPaused: paused })
+            void patchSettings({ dotPaused: paused })
           }
           onToggleInspector={() => setInspectorOpen((v) => !v)}
           onToggleTheme={() =>
-            void updateSettings({
-              ...settings,
-              theme: settings.theme === 'light' ? 'dark' : 'light',
+            void patchSettings({
+              theme: settingsRef.current.theme === 'light' ? 'dark' : 'light',
             })
           }
           onOpenSettings={() => setSettingsOpen(true)}
           onPickWorkspace={() => {
             void window.pokat.pickFolder().then((picked) => {
-              if (picked) void updateSettings({ ...settings, workspaceDir: picked });
+              if (picked) void patchSettings({ workspaceDir: picked });
             });
           }}
           onClearTimeline={handleClearTimeline}
           onOpenChatSearch={() => setChatSearchOpen(true)}
           onSelectModel={(model) => {
             if (normalizeModelId(model) === 'pebble-ultra') return;
-            void updateSettings({
-              ...settings,
+            void patchSettings({
               provider: 'local',
               providers: {
-                ...settings.providers,
-                local: { ...settings.providers.local, model },
+                ...settingsRef.current.providers,
+                local: { ...settingsRef.current.providers.local, model },
               },
             });
           }}
           onSelectEffort={(effort) =>
-            void updateSettings({ ...settings, reasoningEffort: effort })
+            void patchSettings({ reasoningEffort: effort })
           }
           onRunRoutine={(rt) => {
             if (isAgentBusyRef.current) return;
